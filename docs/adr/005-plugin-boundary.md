@@ -1,0 +1,65 @@
+# ADR-005 — Plugin boundary
+
+Status: Accepted
+
+Önerilen karar: plugin'ler ayrı süreç olarak çalışır ve stdio üzerinden JSON konuşur. MCP'nin bu sözleşme için yeterli olup olmadığı sözleşme dondurulmadan önce kısa bir spike ile ölçülür.
+
+**Context.** “Herkes kendine göre şekillendirir” vaadi, plugin yazmak için Rust bilmeyi gerektirmemelidir. Bir plugin çöktüğünde veya takıldığında motor ve scheduler etkilenmemelidir.
+
+**Options.**
+
+- A) Süreç içi Rust trait: hızlı, ama plugin çökmesi motoru düşürür ve yalnızca Rust ile yazılır.
+- B) Ayrı süreç, stdio üzerinde JSON: dil bağımsız, yalıtılmış, zaman aşımında öldürülebilir.
+- C) WASM bileşeni: güçlü sandbox, ama araç zinciri ağır ve I/O desteği ek iş gerektirir.
+- D) Plugin = MCP server: mevcut ekosistemi kullanır, ama adım yaşam döngüsü (timeout, iptal, idempotency bildirimi) MCP'nin kapsamında değildir.
+
+**Decision.**
+
+- B seçilir. Plugin = çalıştırılabilir dosya + manifest (`id`, `version`, `protocol`, bildirilen capability'ler, `idempotent` varsayılanı).
+- Sözleşme: bir istek, bir sonuç (veya event akışı). stdout yalnızca protokoldur, stderr run log'a gider.
+- Her adımın bir `timeout` değeri vardır (motor varsayılanı, adımda geçersiz kılınır). Aşımda process grubu öldürülür.
+- Plugin çökmesi adımı `failed` yapar, `reason: plugin_crashed`.
+- Yerleşik plugin'ler (`shell` dahil) aynı sözleşmeyi süreç içinde uygular. Böylece sözleşme ilk günden kullanılarak denenir.
+- Sık kullanılan servis entegrasyonları ayrı bir mekanizma değil, aynı sözleşmeyi kullanan first-party plugin'lerdir. v1: `shell`, `http` (webhook ve REST), `notify`, `git` (ADR-009). GitHub ve takvim sonraki aşamadadır.
+- Plugin isteğe bağlı `progress` event'i gönderebilir: oran (0–1) ve kısa bir mesaj. Çekirdek bunu UI'ya saniyede en fazla birkaç kez iletir. Bildirmeyen adım belirsiz ilerleme olarak gösterilir (ADR-010).
+
+**Consequences.**
+
+- Her çağrı bir süreç başlatma maliyeti taşır. Sık çağrılan işler için uzun ömürlü plugin modu sonraki aşamaya bırakılır.
+- Spike sonucu D lehine çıkarsa B'nin manifest ve yaşam döngüsü kısmı MCP üzerine taşınabilir.
+
+**Laz'ın kararı gereken nokta.** MCP spike'ı (yarım gün) yapılsın mı, yoksa B doğrudan dondurulsun mu?
+
+-Seçimini onaylıyorum dondurulmasın? Birde Plugin desteğinin yanı sıra plugin gerektirmeden sık kullanılan servislerle entegrasyonu düşünebiliriz.
+
+**Karar (2026-12-10).** B kabul, ama sözleşme henüz dondurulmaz: önce yarım günlük MCP spike'ı yapılır, sonuca göre dondurulur. Status bu yüzden Proposed.
+
+MCP spike'ı yapılsın. Ama bana önce onun ne olduğunu açıklaman lazım.
+
+**Spike planı (yarım gün, atılık kod).** Soru: plugin'ler kendi protokolümüz yerine MCP server olabilir mi?
+
+1. Rust MCP istemcisiyle 1–2 hazır MCP server'a bağlan, bir tool çağrısını Rutin adımı olarak çalıştır.
+2. Ölç: timeout ve süreci öldürme, iptal, `progress` bildirimi, hata eşleme, süreç başlatma maliyeti.
+3. Tool annotation'larının (read-only, destructive, idempotent ipuçları) ADR-002'deki `idempotent` varsayılanına eşlenip eşlenemeyeceğine bak. Bunlar güvenilmeyen ipuçlarıdır; procedure geçersiz kılabilmelidir.
+
+Olası sonuçlar: A) plugin = MCP server, kendi protokolümüz kalkar; B) kendi küçük protokolümüz kalır, üstüne her MCP server'ı adım olarak çalıştıran bir `plugin:mcp` köprüsü eklenir; C) yalnızca kendi protokolümüz.
+
+**Spike sonuçları (2026-12-12).** El yazımı bir Rust JSON-RPC istemcisi, resmi örnek MCP server'larına (everything ve filesystem, protokol 2025-06-18) stdio üzerinden bağlandı. rmcp SDK'si test edilmedi, ölçülen protokolün kendisiydi.
+
+| Test | Sonuç | Rutin için anlamı |
+| --- | --- | --- |
+| Başlatma maliyeti | Başlatma + initialize 162–269 ms (5 deneme) | Adım başına yeni süreç kabul edilebilir |
+| Annotation'lar | 13/13 ve 14/14 araçta var | ADR-002 `idempotent` varsayılanı doğrudan türetilebilir |
+| Başarılı sonuç | Metin ve `structuredContent` dönüyor | `structuredContent` adım `outputs`'u olur, `when:` koşulları kullanır (ADR-011) |
+| Hata | Hatalı argüman ve bilinmeyen araç `isError` sonucu olarak geldi | `failed`, `reason: tool_error`; JSON-RPC hatası da ayrıca eşlenmeli |
+| İlerleme | 4 bildirim, 0.25 → 1.00 | Doğrudan `progress` event'ine eşlenir (ADR-010) |
+| İptal | Server iptali yok saydı; 8 bildirim gelmeye devam etti, süreç yaşıyordu | MCP iptaline güvenilemez; timeout'ta süreç grubu öldürülür |
+| Süreç öldürme | 5 ms, temiz | Timeout uygulaması güvenilir |
+| Çökme | EOF'ta bekleyen çağrı kapandı | `failed`, `reason: plugin_crashed` |
+| Yol kısıtı | filesystem server izinli klasör dışını reddetti | Procedure `capabilities` yolları server başlatma argümanlarına çevrilebilir; bu protokol değil, server'a özgü bir kural |
+
+**Değerlendirme.** MCP; istek, sonuç, yapılandırılmış çıktı, hata, ilerleme ve idempotency ipuçlarını zaten karşılıyor. Eksikleri protokol düzeyinde değil: kesin iptal (süreci öldürerek biz sağlıyoruz) ve başlatma bilgisi, secret bildirimi, sürüm gibi kurulum verisi. Bu yüzden ikinci bir protokolü sürdürmek gereksiz bakım olur.
+
+**Önerilen karar (spike sonrası).** A'nın bir türevi: plugin = MCP server + ince bir Rutin manifest'i (`command`, `env`, `secrets`, `capabilities` → başlatma argümanı eşlemesi, sürüm). Her adım kendi server sürecinde çalışır; timeout'ta süreç grubu öldürülür. Yerleşik plugin'ler (`shell`, `http`, `notify`, `git`) çekirdek içindedir ve aynı adım modelini kullanır. Yazım kolaylığı için tek dosyalık basit betikler `plugin:shell` ile çalışır. rmcp istemcisi uygulama başında ayrıca doğrulanır.
+
+**Karar (2026-12-12).** Kabul: plugin = MCP server + ince Rutin manifest'i. Ayrı bir plugin protokolü yazılmaz; sözleşme MCP üzerine dondurulur.
