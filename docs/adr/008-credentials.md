@@ -1,0 +1,35 @@
+# ADR-008 — Credentials
+
+Status: Accepted
+
+Önerilen karar: secret değerleri OS keychain'inde saklanır, workspace dosyaları yalnızca secret adlarını taşır. Tüm dosyaları şifreleme bu ADR'nin kapsamı dışındadır ve ertelenmiştir.
+
+**Context.** Plugin'ler ve agent'lar token ile OAuth bilgisine ihtiyaç duyar. Markdown dosyaları ve log'lar git'e, senkronizasyona ve yedeğe gider. Gözetimsiz scheduler secret'a parola sormadan erişebilmelidir.
+
+**Options.**
+
+- Secret'ı düz dosyada tutmak: basit, ama repo ve yedek sızıntısına açık.
+- Tüm workspace'i şifrelemek: düz Markdown değerini, editör uyumunu ve gözetimsiz çalışmayı bozar; anahtar kaybı veri kaybı demektir.
+- OS keychain + dosyada yalnızca ad referansı.
+
+**Decision.**
+
+- Değerler OS keychain'inde durur: macOS Keychain, Windows Credential Manager, Linux Secret Service.
+- Procedure secret'ı yalnızca adıyla anar, örneğin `secret: github_token`.
+- Yönetim `rutin secret set | list | rm` komutları ve UI ile yapılır. Listeleme yalnızca adları gösterir.
+- MCP ve HTTP yüzleri secret değerini asla döndürmez. Agent secret'ı kullanabilir ama okuyamaz.
+- Plugin secret'ı yalnızca adımın `capabilities` bloğunda bildirildiyse alır. İletim stdin veya ortam değişkeniyle olur, komut satırı argümanıyla olmaz.
+- Çekirdek, bilinen secret değerlerini log'a yazmadan önce `***` ile maskeler.
+- OAuth refresh token'larını yalnızca çekirdek yeniler ve keychain'e yazar.
+- Keychain yoksa (headless Linux) yalnızca kullanıcının okuyabildiği (`0600`) bir dosyaya düşülür ve açık uyarı verilir.
+
+**Consequences.**
+
+- Tehdit modeli: repo, yedek, log ve agent sızıntısını önler. Aynı kullanıcıyla çalışan zararlı yazılıma karşı koruma vaat etmez.
+- Şifreli export ve post-quantum şifreleme ileride eklenirse dosya başlığında sürüm ve algoritma alanı bulunur, format kırılmaz.
+
+**Laz'ın kararı gereken nokta.** Headless ortam için `0600` dosya + uyarı yedeği kabul mü?
+
+-kabul
+
+**Karar (2026-12-11).** Kabul: secret değerleri OS keychain'inde; headless ortamda `0600` dosya ve açık uyarı.

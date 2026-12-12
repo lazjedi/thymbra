@@ -1,0 +1,41 @@
+# Thymbra — project context for Claude
+
+Thymbra is a local-first engine that turns Markdown files into scheduled, recurring
+procedures run by a human, an agent or a plugin. Every run is logged as Markdown.
+Earlier working name: "Rutin" / "Rutin.md" (still used inside the ADR text).
+
+## Status
+
+Pre-implementation. All decisions live in `docs/adr/` (001–011, all Accepted).
+Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
+
+## Fixed decisions (summary — the ADRs are authoritative)
+
+- Rust core runs as a daemon, independent of the UI. Three thin faces: MCP (stdio), CLI, local HTTP (loopback + token + Host/Origin check).
+- Desktop only, single runner device per workspace. No mobile, no multi-device scheduling, no full-file encryption in v1.
+- Procedure files are written only by the user's editor; run logs only by the core (ADR-007). The one exception: `new` creates a procedure file once and writes its `id:`.
+- Run logs: one Markdown file per run in a central `runs/` folder, immutable frontmatter + append-only event blocks; state is derived from events. SQLite is a rebuildable index only (ADR-006).
+- Steps run strictly top to bottom. `when:` may skip a step; conditions read only earlier step outputs. `on_failure: stop | continue`. No loops, no jumps (ADR-011).
+- Executors per step: `human`, `agent`, `plugin:<id>`. Approval per step: `approval: none | before | after` (ADR-003).
+- Agents: plan-then-approve; the approved plan becomes a run-scoped permission that can only narrow the procedure's `capabilities` (ADR-004). In v1 the core never launches agents.
+- Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on (ADR-005, spike in `spikes/mcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
+- `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true (ADR-002).
+- Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
+- Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
+- v1 UI (Tauri): read-only. Procedure list, validation errors, live run monitor fed by SSE; live step logs open by default. No editors in v1 (ADR-010).
+
+## Conventions
+
+- Code, identifiers, file formats and docs terminology in English. Conversation with Laz is in Turkish.
+- Laz writes vanilla JavaScript; keep Rust code small, well commented and well tested so he can review it.
+- Test scheduling with a fake clock (DST, sleep/wake, clock changes, overlap).
+
+## Implementation order
+
+See the end of `docs/adr/README.md`.
+
+## Open items
+
+- Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
+- Spike a condition language for `when:` (CEL candidate).
+- CLI binary name (`thymbra`?) is not decided; ADRs still say `rutin`.
