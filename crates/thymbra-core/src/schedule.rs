@@ -1,12 +1,21 @@
 //! The `schedule:` field: a 5-field cron expression or `every <duration>`
 //! (ADR-001, `docs/spec/procedure-format.md`).
 //!
-//! This module only parses and checks the expression. Computing occurrences
-//! (time zones, DST, the `every` epoch alignment) is the scheduler's job and
-//! comes with implementation step 3.
+//! Parsing and checking the expression, and computing its occurrences:
+//!
+//! - `every <duration>` fires at `k × duration` after the Unix epoch, in UTC.
+//!   Time zones and DST do not touch it.
+//! - Cron fires on local wall-clock times in the procedure's `tz`. A local
+//!   time that does not exist (DST forward gap) moves to the first valid
+//!   instant after the gap; a local time that occurs twice (DST backward) fires
+//!   once, at its first instant (ADR-001).
 
 use std::fmt;
 use std::str::FromStr;
+
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use crate::duration::Duration;
 
@@ -89,6 +98,123 @@ impl fmt::Display for Schedule {
         match self {
             Schedule::Cron(c) => f.write_str(&c.source),
             Schedule::Every(d) => write!(f, "every {d}"),
+        }
+    }
+}
+
+impl Schedule {
+    /// The first occurrence strictly after `after`, in `tz` (ignored by
+    /// `every`). `None` if there is none (a cron that never fires, or the end
+    /// of the supported time range).
+    pub fn next_after(&self, after: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
+        match self {
+            Schedule::Every(d) => {
+                let step = i64::try_from(d.as_secs()).ok()?;
+                let k = after.as_second().div_euclid(step) + 1;
+                Timestamp::from_second(k.checked_mul(step)?).ok()
+            }
+            Schedule::Cron(c) => c.next_after(after, tz),
+        }
+    }
+
+    /// Occurrences after `after` up to and including `until`, in order.
+    pub fn between<'a>(
+        &'a self,
+        after: Timestamp,
+        until: Timestamp,
+        tz: &'a TimeZone,
+    ) -> impl Iterator<Item = Timestamp> + 'a {
+        let mut last = after;
+        std::iter::from_fn(move || {
+            let next = self.next_after(last, tz).filter(|t| *t <= until)?;
+            last = next;
+            Some(next)
+        })
+    }
+}
+
+/// How far ahead [`Cron::next_civil`] looks for a matching day: long enough
+/// for `0 0 29 2 *` across a century year without a leap day (2100).
+const SEARCH_DAYS: u32 = 366 * 9;
+
+impl Cron {
+    fn next_after(&self, after: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
+        if !self.can_fire() {
+            return None;
+        }
+        // Local times map to instants in the same order (a gap's times all go
+        // to its end, a fold's to their first instant), so the answer is the
+        // first matching local time from `after`'s own local time on whose
+        // instant is later than `after`. Inside a fold, some local times
+        // after it still map before it; they are passed over.
+        let mut from = after.to_zoned_datetime(tz.clone()).datetime();
+        loop {
+            let civil = self.next_civil(from)?;
+            let instant = instant_of(civil, tz)?;
+            if instant > after {
+                return Some(instant);
+            }
+            from = civil.checked_add(jiff::SignedDuration::from_mins(1)).ok()?;
+        }
+    }
+
+    /// The first whole minute at or after `from` that the expression matches,
+    /// as a local (civil) time.
+    fn next_civil(&self, from: DateTime) -> Option<DateTime> {
+        let mut date = from.date();
+        // Minutes into the day from which a match counts; 0 after the first day.
+        let mut start = u32::from(from.hour() as u8) * 60
+            + u32::from(from.minute() as u8)
+            + u32::from(from.second() > 0 || from.subsec_nanosecond() > 0);
+        for _ in 0..SEARCH_DAYS {
+            if self.matches_day(date) {
+                for h in (start / 60)..24 {
+                    if self.hours & (1 << h) == 0 {
+                        continue;
+                    }
+                    let first_minute = if h == start / 60 { start % 60 } else { 0 };
+                    if let Some(m) = (first_minute..60).find(|m| self.minutes & (1 << m) != 0) {
+                        return Some(date.at(h as i8, m as i8, 0, 0));
+                    }
+                }
+            }
+            date = date.tomorrow().ok()?;
+            start = 0;
+        }
+        None
+    }
+
+    /// The month matches, and the day under the Vixie rule: day of month OR
+    /// day of week when both fields are restricted, otherwise AND (a `*`
+    /// field allows every day, `*/2` only its own days).
+    fn matches_day(&self, date: Date) -> bool {
+        let bit = |set: u64, v: i8| set & (1 << v) != 0;
+        if !bit(self.months, date.month()) {
+            return false;
+        }
+        let dom = bit(self.days_of_month, date.day());
+        let dow = bit(self.days_of_week, date.weekday().to_sunday_zero_offset());
+        if self.dom_restricted && self.dow_restricted {
+            dom || dow
+        } else {
+            dom && dow
+        }
+    }
+}
+
+/// The instant a local time stands for, by the DST rules above.
+fn instant_of(civil: DateTime, tz: &TimeZone) -> Option<Timestamp> {
+    let ambiguous = tz.to_ambiguous_timestamp(civil);
+    match ambiguous.offset() {
+        // In a gap, `earlier` is the same wall-clock time read with the old
+        // offset, an instant before the gap; the first transition after it is
+        // where the gap ends.
+        AmbiguousOffset::Gap { .. } => {
+            let before = ambiguous.earlier().ok()?;
+            tz.following(before).next().map(|t| t.timestamp())
+        }
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+            ambiguous.earlier().ok()
         }
     }
 }
@@ -343,5 +469,297 @@ mod tests {
             "0  9 * *   MON".parse::<Schedule>().unwrap().to_string(),
             "0 9 * * MON"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Occurrences (docs/testing/scheduling-test-plan.md)
+
+    fn ts(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn tz(name: &str) -> TimeZone {
+        TimeZone::get(name).unwrap()
+    }
+
+    fn sched(s: &str) -> Schedule {
+        s.parse().unwrap()
+    }
+
+    /// Occurrences in `(after, until]`, as UTC strings.
+    fn list(s: &str, zone: &str, after: &str, until: &str) -> Vec<String> {
+        let (schedule, zone) = (sched(s), tz(zone));
+        schedule
+            .between(ts(after), ts(until), &zone)
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn s1_monday_nine_in_istanbul() {
+        // 2026-12-14 is a Monday; Istanbul is UTC+3 all year.
+        assert_eq!(
+            list(
+                "0 9 * * MON",
+                "Europe/Istanbul",
+                "2026-12-10T00:00:00Z",
+                "2026-12-22T00:00:00Z"
+            ),
+            ["2026-12-14T06:00:00Z", "2026-12-21T06:00:00Z"]
+        );
+    }
+
+    #[test]
+    fn s2_every_is_aligned_to_the_epoch() {
+        let s = sched("every 6h");
+        let utc = TimeZone::UTC;
+        let next = s.next_after(ts("2026-12-14T07:13:00Z"), &utc).unwrap();
+        assert_eq!(next, ts("2026-12-14T12:00:00Z"));
+        assert_eq!(s.next_after(next, &utc), Some(ts("2026-12-14T18:00:00Z")));
+        // An occurrence itself is not "after" itself.
+        assert_eq!(
+            s.next_after(ts("2026-12-14T12:00:00Z"), &utc),
+            Some(ts("2026-12-14T18:00:00Z"))
+        );
+        // The zone does not matter.
+        assert_eq!(
+            s.next_after(ts("2026-12-14T07:13:00Z"), &tz("Europe/Istanbul")),
+            Some(next)
+        );
+    }
+
+    #[test]
+    fn s3_a_time_in_the_spring_gap_moves_to_the_gap_end() {
+        // New York, 2026-03-08: 02:00 EST jumps to 03:00 EDT (07:00Z).
+        assert_eq!(
+            list(
+                "30 2 * * *",
+                "America/New_York",
+                "2026-03-07T12:00:00Z",
+                "2026-03-09T12:00:00Z"
+            ),
+            [
+                "2026-03-08T07:00:00Z", // 03:00 EDT, the first instant after the gap
+                "2026-03-09T06:30:00Z", // 02:30 EDT
+            ]
+        );
+        // Several times inside the gap still give one occurrence.
+        assert_eq!(
+            list(
+                "*/20 2 * * *",
+                "America/New_York",
+                "2026-03-08T05:00:00Z",
+                "2026-03-08T08:00:00Z"
+            ),
+            ["2026-03-08T07:00:00Z"]
+        );
+    }
+
+    #[test]
+    fn s4_a_time_in_the_autumn_fold_runs_once() {
+        // New York, 2026-11-01: 02:00 EDT falls back to 01:00 EST; 01:30 occurs
+        // at 05:30Z and again at 06:30Z.
+        assert_eq!(
+            list(
+                "30 1 * * *",
+                "America/New_York",
+                "2026-10-31T12:00:00Z",
+                "2026-11-02T12:00:00Z"
+            ),
+            ["2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"]
+        );
+        // Asked from inside the second pass, the second 01:30 is not offered.
+        assert_eq!(
+            list(
+                "30 1 * * *",
+                "America/New_York",
+                "2026-11-01T06:10:00Z",
+                "2026-11-01T23:00:00Z"
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn s5_every_hour_ignores_dst() {
+        for (zone, day) in [
+            ("America/New_York", "2026-03-08"),
+            ("America/New_York", "2026-11-01"),
+            ("Europe/Berlin", "2026-03-29"),
+            ("Europe/Berlin", "2026-10-25"),
+        ] {
+            let start = format!("{day}T00:00:00Z");
+            let end = format!("{day}T23:59:59Z");
+            let n = list("every 1h", zone, &start, &end).len() + 1; // + 00:00 itself
+            assert_eq!(n, 24, "{zone} {day}");
+        }
+        // Local times shift by an hour: 12:00Z is 08:00 EDT, 07:00 EST.
+        let ny = tz("America/New_York");
+        let local = |s: &str| ts(s).to_zoned_datetime(ny.clone()).hour();
+        assert_eq!(local("2026-10-31T12:00:00Z"), 8);
+        assert_eq!(local("2026-11-02T12:00:00Z"), 7);
+    }
+
+    #[test]
+    fn s21_never_firing_cron_has_no_occurrences() {
+        let s = sched("0 0 30 2 *");
+        assert_eq!(
+            s.next_after(ts("2026-01-01T00:00:00Z"), &TimeZone::UTC),
+            None
+        );
+    }
+
+    #[test]
+    fn s22_leap_day_only_in_leap_years() {
+        assert_eq!(
+            list(
+                "0 0 29 2 *",
+                "UTC",
+                "2026-01-01T00:00:00Z",
+                "2033-01-01T00:00:00Z"
+            ),
+            ["2028-02-29T00:00:00Z", "2032-02-29T00:00:00Z"]
+        );
+        // 2100 is not a leap year: the next one after 2096 is 2104.
+        let s = sched("0 0 29 2 *");
+        assert_eq!(
+            s.next_after(ts("2096-03-01T00:00:00Z"), &TimeZone::UTC),
+            Some(ts("2104-02-29T00:00:00Z"))
+        );
+        // Month ends: the 31st only in long months.
+        assert_eq!(
+            list(
+                "0 12 31 * *",
+                "UTC",
+                "2026-01-01T00:00:00Z",
+                "2026-06-01T00:00:00Z"
+            )
+            .len(),
+            3 // January, March, May
+        );
+    }
+
+    #[test]
+    fn vixie_day_rules() {
+        // Both day fields restricted: the 1st OR a Monday.
+        // 2026-06-01 is a Monday, and excluded: occurrences are after `after`.
+        assert_eq!(
+            list(
+                "0 0 1 * MON",
+                "UTC",
+                "2026-06-01T00:00:00Z",
+                "2026-07-07T00:00:00Z"
+            ),
+            [
+                "2026-06-08T00:00:00Z",
+                "2026-06-15T00:00:00Z",
+                "2026-06-22T00:00:00Z",
+                "2026-06-29T00:00:00Z",
+                "2026-07-01T00:00:00Z", // a Wednesday, the 1st
+                "2026-07-06T00:00:00Z",
+            ]
+        );
+        // `*/2` counts as unrestricted, so it is AND: odd days that are Mondays.
+        assert_eq!(
+            list(
+                "0 0 */2 * MON",
+                "UTC",
+                "2026-06-01T00:00:00Z",
+                "2026-07-01T00:00:00Z"
+            ),
+            ["2026-06-15T00:00:00Z", "2026-06-29T00:00:00Z"]
+        );
+    }
+
+    #[test]
+    fn cron_matches_minutes_and_skips_seconds() {
+        assert_eq!(
+            list(
+                "*/15 * * * *",
+                "UTC",
+                "2026-01-01T00:07:30Z",
+                "2026-01-01T01:00:00Z"
+            ),
+            [
+                "2026-01-01T00:15:00Z",
+                "2026-01-01T00:30:00Z",
+                "2026-01-01T00:45:00Z",
+                "2026-01-01T01:00:00Z"
+            ]
+        );
+        // `after` with seconds inside a matching minute: that minute is past.
+        assert_eq!(
+            sched("* * * * *").next_after(ts("2026-01-01T00:00:00.5Z"), &TimeZone::UTC),
+            Some(ts("2026-01-01T00:01:00Z"))
+        );
+    }
+
+    /// For many expressions, zones and start times: occurrences strictly
+    /// increase and agree with a minute-by-minute check.
+    #[test]
+    fn occurrences_increase_and_match_brute_force() {
+        let exprs = [
+            "* * * * *",
+            "*/7 * * * *",
+            "30 2 * * *",
+            "0,30 1-3 * * *",
+            "15 */5 * * MON-FRI",
+            "0 0 1,15 * *",
+            "45 23 * 3,10,11 SUN",
+            "0 12 13 * FRI",
+        ];
+        let zones = [
+            "UTC",
+            "America/New_York",
+            "Europe/Berlin",
+            "Europe/Istanbul",
+        ];
+        // Spans the 2026 DST changes of both zones.
+        let starts = [
+            "2026-03-07T00:00:00Z",
+            "2026-03-28T00:00:00Z",
+            "2026-10-24T00:00:00Z",
+            "2026-10-31T00:00:00Z",
+        ];
+        let mut seed: u64 = 0x5eed;
+        for _ in 0..40 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let expr = exprs[(seed >> 33) as usize % exprs.len()];
+            let zone = tz(zones[(seed >> 40) as usize % zones.len()]);
+            let start = ts(starts[(seed >> 50) as usize % starts.len()]);
+            let end = start + jiff::SignedDuration::from_hours(72);
+            let s = sched(expr);
+            let got: Vec<Timestamp> = s.between(start, end, &zone).collect();
+            assert!(got.windows(2).all(|w| w[0] < w[1]), "{expr}: {got:?}");
+
+            // Brute force: every UTC minute whose local time matches, mapped
+            // through the same DST rules, deduplicated.
+            let Schedule::Cron(c) = &s else {
+                unreachable!()
+            };
+            let mut want: Vec<Timestamp> = Vec::new();
+            let mut civil = start.to_zoned_datetime(zone.clone()).datetime()
+                - jiff::SignedDuration::from_hours(3);
+            let civil_end = end.to_zoned_datetime(zone.clone()).datetime()
+                + jiff::SignedDuration::from_hours(3);
+            while civil <= civil_end {
+                let matches = c.matches_day(civil.date())
+                    && c.hours & (1 << civil.hour()) != 0
+                    && c.minutes & (1 << civil.minute()) != 0;
+                if matches
+                    && let Some(t) = instant_of(civil, &zone)
+                    && t > start
+                    && t <= end
+                    && !want.contains(&t)
+                {
+                    want.push(t);
+                }
+                civil += jiff::SignedDuration::from_mins(1);
+            }
+            want.sort();
+            assert_eq!(got, want, "{expr} in {zone:?} from {start}");
+        }
     }
 }
