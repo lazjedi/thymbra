@@ -130,6 +130,21 @@ Day of month and day of week follow classic cron: when both fields are restricte
 
 Quote the value in YAML: `schedule: "0 9 * * MON"` (a value starting with `*` is a YAML alias).
 
+### Missed and overlapping occurrences
+
+How the scheduler applies `missed` and `overlap` (ADR-001). It reads everything it needs from the run logs (`docs/spec/run-log.md`).
+
+- **Handled.** An occurrence is handled once a run log accounts for it: the `scheduled_for` of a `schedule` or `late` run, or a `run_skipped` / `occurrence_skipped` record. The scheduler only looks at occurrences after the latest handled one. For a procedure without such logs it starts from the time the core loaded it. After a restart with still no logs, it starts from the restart time.
+- **On time or missed.** When the scheduler wakes, every occurrence after the last handled one up to now is due. The newest is on time (`trigger: schedule`) if it is less than 60 seconds old. All other due occurrences are missed.
+- `missed: skip`: no missed occurrence runs. Each wake writes one run file for them: `trigger: late`, `scheduled_for` = the newest missed occurrence, and `run_skipped` as its only event.
+- `missed: once`: one run per wake. It is the on-time occurrence if there is one, otherwise a `late` run for the newest missed occurrence. The occurrences it does not run are one `occurrence_skipped` (`reason: missed`) in that run's log. If an overlap blocks that run, they go into the blocking run's log instead.
+- `missed: all`: one `late` run for each missed occurrence, oldest first.
+- **Blocking.** Any run of the procedure that has not ended blocks, whatever its trigger, so a manual run blocks too.
+- **One wake is one batch.** If nothing blocks, the first run of the wake starts. The others are created as pending runs and start one after another as each ends. This is how `missed: all` runs every missed occurrence under `overlap: skip`. A pending run is a log file with only its header, so the order survives a restart.
+- `overlap: skip`: an occurrence that is blocked becomes `occurrence_skipped` (`reason: overlap`) in the blocking run's log. A notification is raised once per blocking run.
+- `overlap: queue`: like `skip`, except that one blocked run may wait as a pending run. It starts when the blocking run ends.
+- `overlap: allow`: every run starts at once.
+
 ### Conditions (`when`)
 
 Expression language: CEL, evaluated with the `cel` crate (spike in `spikes/cel/`, ADR-011). Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`; functions from the CEL standard library such as `has()`, `size()`, `startsWith()`, `contains()`. No extensions. Available names:
