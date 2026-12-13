@@ -1,6 +1,6 @@
 # Run log format — v1
 
-Status: Draft for implementation. Decisions: ADR-002 (states), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-012 (agent claims).
+Status: Draft for implementation. Decisions: ADR-002 (states), ADR-003 (approval), ADR-004 (procedure and plan approval), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-011 (conditions), ADR-012 (agent claims), ADR-015 (interpolation), ADR-018 (agent tool calls).
 
 ## Location and naming
 
@@ -13,6 +13,8 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 - `run_id`: ULID (time-sortable, 26 chars).
 - Sidecar folder: `procedure.md` (snapshot of the procedure that ran) and step output files `<step>.<attempt>.log`.
 
+The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own.
+
 Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
 
 ## Frontmatter (written once, never changed)
@@ -24,7 +26,7 @@ run_id: 01JF8Z6Q3H7C2Y4B9K0M5N1P2R
 procedure_id: weekly-photo-backup
 procedure_hash: sha256:…
 trigger: schedule        # schedule | late | manual | api | agent
-scheduled_for: 2026-12-14T06:00:00Z
+scheduled_for: 2026-12-14T06:00:00Z   # manual / api / agent runs: the time the run was requested
 tz: Europe/Istanbul
 inputs: {}
 ---
@@ -57,24 +59,38 @@ attempt: 1
 | `type` | Extra fields |
 | --- | --- |
 | `run_started` | — |
-| `run_skipped` | `reason`: `overlap` \| `missed` |
+| `run_skipped` | `reason`: `missed`, `count`, `first`, `last` — the only event of a run file that records occurrences skipped under `missed: skip` on one wake (ADR-001) |
+| `occurrence_skipped` | `reason`: `overlap` with `scheduled_for`, appended to the run that blocked the occurrence; or `reason`: `missed` with `count`, `first`, `last`, appended to a `missed: once` late run for the occurrences it did not catch up (ADR-001) |
 | `step_started` | `step`, `attempt` |
-| `step_waiting` | `step`, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted` |
+| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step) |
 | `step_claimed` | `step`, `agent` (client name), `lease_until` |
+| `claim_expired` | `step`, `agent` |
 | `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
-| `approved` / `rejected` | `step`, `what`: `plan` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` |
+| `approved` / `rejected` | `step`?, `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` \| `stored` (`stored`: a `plan_approval: once` plan or a procedure approval already on record) |
+| `tool_called` | `step`, `plugin`, `tool`, `args` (secrets masked), `status`: `ok` \| `error` \| `denied`, `duration_ms` (ADR-018) |
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
+| `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
 | `step_succeeded` | `step`, `attempt`, `outputs`, `output_file`? |
-| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `interrupted` \| `rejected`, `message` |
+| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value` \| `condition_error` \| `agent_failed` (the agent called `fail_step`) \| `cancelled`, `message` |
 | `step_retry_scheduled` | `step`, `next_attempt`, `at` |
-| `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` |
+| `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` \| `rejected` |
+| `warning` | `step`?, `message` (e.g. a condition read a missing value) |
 | `run_succeeded` / `run_failed` / `run_cancelled` | `reason`? |
 
 `progress` events are sent live over SSE only and are not written to the log.
 
 ## State derivation
 
-Run and step states are computed by replaying events in `seq` order; they are never stored separately. On startup the core replays every unfinished run: a step left `started` without a result becomes `step_failed` with `reason: interrupted` if `idempotent: false`, or is retried if `idempotent: true` (ADR-002).
+Run and step states are computed by replaying events in `seq` order; they are never stored separately.
+
+On startup the core replays every unfinished run. A step left `started` without a result (ADR-002):
+
+- `idempotent: true` → `step_retry_scheduled`, then a new attempt (counts against `retry`).
+- `idempotent: false` → `step_waiting` with `reason: interrupted`. The run stays open until a human sends `interruption_resolved`: `retry` starts a new attempt, `mark_done` records `step_succeeded` with empty `outputs`, `cancel_run` ends the run with `run_cancelled`.
+
+Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`.
+
+Run result (ADR-002): `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
 
 ## Versioning
 

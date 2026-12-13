@@ -17,7 +17,7 @@ Status: Accepted (2026-12-13)
 
 - Plugin'ler yalnızca yerel bir klasörden kurulur.
 - İlk kurulumda güvenlik uyarısı gösterilir: plugin işletim sistemi düzeyinde kısıtlanmaz (ADR-005).
-- "Bu plugin için bir daha sorma" seçeneği vardır. Bu onay plugin `id`'si, sürümü ve manifest hash'ine bağlıdır; manifest veya sürüm değişirse uyarı yeniden gösterilir.
+- "Bu plugin için bir daha sorma" seçeneği vardır. Bu onay plugin `id`'si, sürümü ve plugin klasörünün tamamının hash'ine bağlıdır (2026-12-13, B-13); manifest, sürüm veya klasördeki herhangi bir dosya (ör. `index.js`, `node_modules`) değişirse uyarı yeniden gösterilir. Büyük klasörlerde hash her seferinde baştan hesaplanmaz: dosya başına boyut ve değişiklik zamanıyla `.thymbra/` içinde önbelleğe alınır, yalnızca değişen dosyalar yeniden okunur. Güven kaydı kullanıcı yapılandırma klasöründe durur.
 
 **Run log saklama.** Varsayılan 365 gün, ayarlardan değiştirilebilir. Süresi dolan log'ları çekirdek siler (log'ların tek yazarı çekirdektir, ADR-007). Hâlâ devam eden run'ların log'ları silinmez.
 

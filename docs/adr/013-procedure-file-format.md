@@ -46,4 +46,12 @@ run: restic backup ~/Photos
 
 **Neden.** Seçenek olarak madde işaretli alanlar (`- executor: human`) da değerlendirildi. Daha doğal görünse de kullanıcının kendi listeleriyle karışır, iç içe değerler için kendi sözdizimimizi gerektirir ve ayrıştırıcıyı kırılgan yapar. Fenced blok hazır YAML ayrıştırıcısıyla çalışır ve ayar ile açıklamayı kesin olarak ayırır.
 
+**YAML ayrıştırıcısı (2026-12-13).** Üç serde tabanlı crate aynı vakalarla karşılaştırıldı (`spikes/yaml/`): `serde_norway`, `serde-saphyr`, `marked-yaml`.
+
+- Yalnızca `serde-saphyr` hem değerlerin konumunu (`Spanned<T>`, satır ve sütun) hem de bilinmeyen alan, yanlış tip ve yinelenen anahtar hatalarının konumunu veriyor. Doğrulayıcı böylece ayrıştırmadan sonraki kontrollerde de ("`when` sonraki bir adıma bakıyor") satır numarası verebilir.
+- `serde_norway`, `when: !inputs.dry_run` satırını hata vermeden boş metin olarak okudu; koşul sessizce kayboluyordu. `marked-yaml` ise serde hatalarında konum vermedi.
+- `choice: [Yes, No]` üç crate'te de metin olarak kaldı (YAML 1.1'deki "Norway" sorunu yok).
+
+**Karar (2026-12-13).** Ayrıştırıcı `serde-saphyr` 3.0'dır. Step bloğu ve frontmatter `deny_unknown_fields` ile okunur; satır numaraları bloğun Markdown dosyasındaki başlangıç satırına eklenerek raporlanır. `!` ile başlayan bir değer için doğrulayıcı kendi ipucunu gösterir (`docs/spec/procedure-format.md`).
+
 **Sonraki adım.** Alanların tam listesi ve tipleri `docs/spec/procedure-format.md` içinde yazılır.

@@ -1,0 +1,24 @@
+# Temporary: runs the throwaway IPC spike (ADR-017) on all three OSes.
+# Delete together with spikes/ipc once the core's own CI exists (ADR-016).
+name: spike-ipc
+on:
+  pull_request:
+    paths: ["spikes/ipc/**", ".github/workflows/spike-ipc.yml"]
+  workflow_dispatch:
+jobs:
+  ipc:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/ipc
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: cargo run --release | tee result.txt
+        shell: bash
+      - run: "! grep -q '^FAIL' result.txt"
+        shell: bash

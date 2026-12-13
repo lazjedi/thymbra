@@ -31,7 +31,7 @@ Status: Accepted
 
 - Adımları birleştiren çizgi tamamlandıkça dolar.
 - Genel ilerleme, run'ın izlediği yoldaki tamamlanan adım sayısına göre hesaplanır. Atlanan dallar paydadan düşer.
-- Agent adımlarında onaylanan plan ve ajanın her araç çağrısı alt satırlar olarak akar.
+- Agent adımlarında onaylanan plan ve ajanın Thymbra üzerinden yaptığı her araç çağrısı (`tool_called` event'leri, ADR-018) alt satırlar olarak akar. Agent'ın kendi araçları burada görünmez.
 - Pencere kapalıyken tepsi simgesi çalışan run sayısını gösterir. `waiting` veya `failed` durumunda OS bildirimi gelir.
 - Animasyonlar CSS transition ile yapılır. “Hareketi azalt” ayarı açıksa yalnızca renk ve ikon değişir.
 

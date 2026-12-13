@@ -2,24 +2,37 @@
 
 Thymbra is a local-first engine that turns Markdown files into scheduled, recurring
 procedures run by a human, an agent or a plugin. Every run is logged as Markdown.
-Earlier working name: "Rutin" / "Rutin.md" (still used inside the ADR text).
+Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs).
 
 ## Status
 
-Pre-implementation. Decisions live in `docs/adr/` (001–014, all Accepted); file formats and interfaces in `docs/spec/`.
+Pre-implementation. Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
 
 - Rust core runs as a daemon, independent of the UI. Three thin faces: MCP (stdio), CLI, local HTTP (loopback + token + Host/Origin check).
+- CLI and `thymbra mcp` reach the daemon over local IPC (Unix socket `.thymbra/daemon.sock` / Windows named pipe, JSON-RPC 2.0 with a version handshake). Local HTTP is for the UI only. Without a daemon, read-only commands read files directly (no lock, no writes); commands that start or advance a run, and `thymbra mcp`, start the daemon. `thymbra daemon install` registers it at login (ADR-017).
 - Desktop only, single runner device per workspace. No mobile, no multi-device scheduling, no full-file encryption in v1.
 - Procedure files are written only by the user's editor; run logs only by the core (ADR-007). The one exception: `new` creates a procedure file once and writes its `id:`.
 - Run logs: one Markdown file per run in a central `runs/` folder, immutable frontmatter + append-only event blocks; state is derived from events. SQLite is a rebuildable index only (ADR-006).
 - Steps run strictly top to bottom. `when:` may skip a step; conditions read only earlier step outputs. `on_failure: stop | continue`. No loops, no jumps (ADR-011).
 - Executors per step: `human`, `agent`, `plugin:<id>`. Approval per step: `approval: none | before | after` (ADR-003).
 - Agents: plan-then-approve; the approved plan becomes a run-scoped permission that can only narrow the procedure's `capabilities` (ADR-004). In v1 the core never launches agents.
-- Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on (ADR-005, spike in `spikes/mcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
-- `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true (ADR-002).
+- Agents call Thymbra plugins through the MCP tool `call_tool`: lease, plan and capabilities are checked there, secrets injected by the core, each call logged as `tool_called`. The agent's own tools and `plugin:shell` are outside enforcement; approval screens say so (ADR-018, ADR-004).
+- Procedure approvals, stored `once` plans and plugin trust live in the user config folder, never in the workspace. `plan_approval: once` auto-passes only a subset of the stored plan. Plugin trust hashes the whole plugin folder (ADR-004, ADR-014).
+- An expired agent lease follows the interrupted-step rule: idempotent → re-claimable, otherwise a human decides (ADR-012).
+- Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on. Client is `rmcp`; servers start via `process-wrap` (process group / Job Object); the core kills the tree itself, it does not wait for rmcp's ~3 s drop cleanup (ADR-005, `spikes/mcp/`, `spikes/rmcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
+- `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true; `retry` counts total attempts. An interrupted non-idempotent step waits for a human: retry, mark done or cancel the run (ADR-002).
+- A run with any failed step ends `failed`, even with `on_failure: continue`. A rejected `before` gate skips the step, a rejected `after` gate fails it (ADR-002, ADR-003). A condition reading a missing value is `false` with a warning (ADR-011).
+- Values reach steps through `${{ inputs.x }}`, `${{ steps.id.outputs.k }}`, `${{ secrets.n }}` — paths, not expressions. Shell steps run without a shell by default; `run` is split into arguments before substitution; secrets only via `env` or built-in plugins' `with` (ADR-015).
+- `schedule` requires `tz`; `every <duration>` is aligned to the Unix epoch in UTC (ADR-001).
+- A skipped occurrence never gets its own run file: overlap skips are `occurrence_skipped` events in the blocking run; `missed: skip` writes one `run_skipped` file per wake with `count`, `first`, `last` (ADR-001).
+- YAML is parsed with `serde-saphyr` (`deny_unknown_fields`, `Spanned<T>` for line numbers in validation errors). Not `serde_yaml`/`serde_norway`: it silently reads `when: !x` as `""` (ADR-013, `spikes/yaml/`).
+- `when:` is CEL via the `cel` crate, stdlib only. Missing value → `false` + warning; other evaluation errors → step `failed`, `reason: condition_error` (ADR-011, `spikes/cel/`).
+- IPC uses `interprocess` 2.4; the workspace lock is `std::fs::File::try_lock`. `.thymbra/` is `0700`; the daemon checks the peer euid; Windows pipe DACL is owner-only (ADR-017, `spikes/ipc/`).
+- `plugin:shell` steps are `idempotent: false` by default; per-executor defaults are in `docs/spec/procedure-format.md`.
+- Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows (ADR-016).
 - Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
 - Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
 - v1 UI (Tauri): read-only. Procedure list, validation errors, live run monitor fed by SSE; live step logs open by default. No editors in v1 (ADR-010).
@@ -36,6 +49,6 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
-- Spike a condition language for `when:` (CEL candidate).
+- No open decisions. Start with implementation order step 1.
+- Delete the temporary workflows `.github/workflows/spike-ipc.yml` and `spike-rmcp.yml` when the core's own CI is added (ADR-016).
 - CLI binary name is `thymbra` (ADR-014).

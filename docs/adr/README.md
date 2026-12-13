@@ -1,8 +1,8 @@
 # Architecture Decision Records
 
-Bu kararlar Rust çekirdeği yazılmadan önce alındı. Metinde geçen "Rutin" / "Rutin.md", projenin eski çalışma adıdır; ürün adı Thymbra.
+Bu kararlar Rust çekirdeği yazılmadan önce alındı. Projenin eski çalışma adı "Rutin" / "Rutin.md" idi; metinler Thymbra adıyla güncellendi, yalnızca Laz'ın alıntılanan notları olduğu gibi bırakıldı.
 
-Bu doküman, Rutin.md çekirdeğini (Rust) yazmaya başlamadan önce kapanması gereken çekirdeği şekillendiren kararları kayıt altına alır. Bir karar Laz kabul edene kadar çekirdeğe girmez. Güncel durum aşağıdaki tablodadır.
+Bu doküman, Thymbra çekirdeğini (Rust) yazmaya başlamadan önce kapanması gereken çekirdeği şekillendiren kararları kayıt altına alır. Bir karar Laz kabul edene kadar çekirdeğe girmez. Güncel durum aşağıdaki tablodadır.
 
 Kapsam: ilk aşama yalnızca desktop, mobil yok. Çekirdek ve özellik kapsamı daraltılmaz. Tek çekirdeğin üstünde üç ince yüz durur: MCP, CLI ve local HTTP. Felsefe local-first: dosyalar ve veri kullanıcıya aittir. Terimler İngilizce yazılır. Workspace'i tek cihaz çalıştırır; çok cihazlı zamanlama ve tam dosya şifreleme kapsam dışıdır.
 
@@ -24,24 +24,40 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 | [012](012-agent-step-claiming.md) | Agent step claiming | Accepted |
 | [013](013-procedure-file-format.md) | Procedure file format | Accepted |
 | [014](014-v1-product-defaults.md) | v1 product defaults | Accepted |
+| [015](015-value-interpolation.md) | Value interpolation | Accepted |
+| [016](016-repository-layout-and-tooling.md) | Repository layout and tooling | Accepted |
+| [017](017-daemon-ipc.md) | Daemon IPC | Accepted |
+| [018](018-agent-tool-calls.md) | Agent tool calls through Thymbra | Accepted |
 
 ## Rust çekirdeğine başlama kriterleri
 
 Çekirdeğe başlamak için tüm ADR'ler Accepted olmalı, ya da açıkça ertelenip belgelenmiş bir varsayılana bağlanmalıdır.
 
-- [x] Tüm ADR'ler (001–014) Accepted veya belgelenmiş varsayılanla ertelenmiş
+- [x] Tüm ADR'ler (001–018) Accepted veya belgelenmiş varsayılanla ertelenmiş
 - [x] Spec'ler yazılmış: `docs/spec/` (procedure format, workspace, run log, interfaces)
-- [ ] Scheduling için test planı yazılmış (DST, uyku/uyanma, saat değişimi, örtüşme)
-- [ ] Walking skeleton senaryosu tanımlanmış: bir `human` ve bir `plugin:shell` adımı, zamanlanır, çalışır, loglanır, CLI ile tamamlanır
+- [x] Scheduling için test planı yazılmış: [`docs/testing/scheduling-test-plan.md`](../testing/scheduling-test-plan.md)
+- [x] Walking skeleton senaryosu tanımlanmış: [`docs/testing/walking-skeleton.md`](../testing/walking-skeleton.md)
+- [x] A-6: CLI/MCP ↔ daemon bağlantısı (ADR-017)
+- [x] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma (ADR-017)
+- [x] B grubu: agent çağrıları (ADR-018), procedure onayı ve `once` planı (ADR-004), lease (ADR-012), plugin güveni (ADR-014), shell sınırı (ADR-004, ADR-005)
+- [x] CEL spike'ı: `cel` crate'i kabul (ADR-011, `spikes/cel/`)
+- [x] IPC crate'i: `interprocess` kabul, üç işletim sisteminde denendi (ADR-017, `spikes/ipc/`)
+- [x] YAML crate'i: `serde-saphyr` kabul (ADR-013, `spikes/yaml/`)
+- [x] `rmcp` istemcisi: kabul, üç işletim sisteminde denendi (ADR-005, `spikes/rmcp/`)
+- [x] C-1: atlanan occurrence'ların kaydı (ADR-001)
 
 **Önerilen uygulama sırası.**
 
 1. Workspace, procedure ve run log ayrıştırıcıları (ADR-006, ADR-007)
 2. Run state machine ve append-only log, scheduler olmadan (ADR-002)
 3. Fake clock'lu scheduler ve test matrisi (ADR-001)
-4. CLI yüzü ve `plugin:shell`. Tauri'den önce kendi gerçek rutinlerinle bir süre kullanımı öneririm
+4. CLI yüzü, daemon ve IPC (ADR-017), `plugin:shell`. Tauri'den önce kendi gerçek rutinlerinle bir süre kullanımı öneririm
 5. Plugin protokolü (ADR-005)
 6. Secrets store ve first-party plugin'ler: `http`, `notify`, `git` (ADR-008, ADR-009)
 7. Local HTTP yüzü, token ve Origin kontrolüyle (ADR-004)
-8. MCP yüzü
+8. MCP yüzü ve `call_tool` (ADR-012, ADR-018)
 9. Tauri UI: run izleme ve prosedür listesi (ADR-010)
+
+## Açık kararlar
+
+Şu an açık karar yok. Yeni bir karar gerektiğinde burada listelenir; kapandığında ilgili ADR'ye işlenir ve buradan silinir.

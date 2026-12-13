@@ -10,10 +10,11 @@ my-workspace/
 ├── procedures/         # procedure files (user-owned)
 ├── runs/               # run logs (core-owned)
 ├── plugins/            # local plugin folders
-└── .thymbra/           # index, cache, lock, state — rebuildable, git-ignored
+└── .thymbra/           # index, cache, lock, daemon socket and log — rebuildable, git-ignored
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
+- On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` and `.thymbra/daemon.json` points to it. On Windows a named pipe is used instead (ADR-017).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
 ## `thymbra.toml`
@@ -31,7 +32,7 @@ retention_days = 365        # 0 = keep forever
 plugin_timeout = "30m"      # plugin and shell steps
 agent_timeout = "2h"        # counted from claim
 human_remind_after = "24h"  # human steps have no timeout unless set
-retry_attempts = 3          # idempotent steps only
+retry_attempts = 3          # total attempts incl. the first; idempotent steps only
 retry_backoff = "30s"       # doubled after each attempt
 
 [agents]
@@ -59,7 +60,11 @@ os_notifications = true
 notify_on = ["waiting", "failed"]
 ```
 
-The same folder holds the local HTTP token (`http-token`, mode `0600`) and plugin trust records (ADR-014).
+The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
+
+- `http-token` (mode `0600`) — local HTTP token.
+- `approvals.toml` — procedure approvals: key = workspace path hash + procedure `id`, value = `capabilities` hash + time. Stored `plan_approval: once` plans live here too (ADR-004).
+- `plugin-trust.toml` — "don't ask again" records: plugin `id` + `version` + hash of the whole plugin folder (ADR-014). The per-file hash cache is in `.thymbra/` and is rebuildable.
 
 ## Plugin folder
 
@@ -74,7 +79,7 @@ id = "weather"
 version = "0.1.0"
 command = ["node", "index.js"]   # starts an MCP server on stdio
 env = { UNITS = "metric" }
-secrets = ["weather_api_key"]    # passed as env vars named in `secret_env`
+secrets = ["weather_api_key"]    # passed as env vars named in `secret_env`; each must be in the step's `secrets`
 secret_env = { weather_api_key = "WEATHER_API_KEY" }
 
 # Optional: map procedure capabilities onto server launch arguments
@@ -82,4 +87,4 @@ secret_env = { weather_api_key = "WEATHER_API_KEY" }
 read_args = ["{path}"]
 ```
 
-First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + manifest hash.
+First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + the hash of the whole plugin folder; changing any file shows the warning again (ADR-014).
