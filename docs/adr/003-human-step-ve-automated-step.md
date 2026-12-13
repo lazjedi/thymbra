@@ -24,7 +24,7 @@ Status: Accepted
 **Consequences.**
 
 - Aynı prosedürde “insan onaylar, agent çalıştırır” deseni doğrudan yazılabilir.
-- Uzun süre `waiting` kalan run, ADR-001'deki `overlap: skip` ile birleşince sonraki occurrence'lar atlanır. Bildirim bu durumu görünür kılmalıdır.
+- Uzun süre `waiting` kalan run, ADR-001'deki `overlap: skip` ile birleşince sonraki occurrence'lar atlanır ve bekleyen run'ın log'una `occurrence_skipped` olarak yazılır. Bildirim bu durumu görünür kılmalıdır.
 
 **Laz'ın kararı gereken nokta.** v1 executor listesi `human`, `agent`, `plugin:<id>` olarak yeterli mi, yoksa `shell` ayrı bir executor mu olsun?
 

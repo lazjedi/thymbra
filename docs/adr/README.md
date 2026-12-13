@@ -44,7 +44,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] IPC crate'i: `interprocess` kabul, üç işletim sisteminde denendi (ADR-017, `spikes/ipc/`)
 - [ ] YAML crate'i: hata mesajlarında alan düzeyinde satır numarası için kaynak konumu veren bir ayrıştırıcı seçilmeli (sıra 1'in ilk işi; `serde_yaml` artık bakımda değil)
 - [x] `rmcp` istemcisi: kabul, üç işletim sisteminde denendi (ADR-005, `spikes/rmcp/`)
-- [ ] Açık karar C-1 (sıra 3'ten önce)
+- [x] C-1: atlanan occurrence'ların kaydı (ADR-001)
 
 **Önerilen uygulama sırası.**
 
@@ -60,11 +60,4 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 
 ## Açık kararlar
 
-Yeni bir karar gerektiğinde burada listelenir; kapandığında ilgili ADR'ye işlenir ve buradan silinir.
-
-**C-1 — Atlanan occurrence'ların kaydı (sıra 3'ten önce).** ADR-001 "atlanan occurrence log'a yazılır, sessizce kaybolmaz" diyor, run log spec'i de `run_skipped` event'ini tanımlıyor. Ama her atlanan occurrence için ayrı bir run dosyası açılırsa, `every 1m` bir rutin bir gün boyunca insan adımında beklediğinde (`overlap: skip`) 1440 dosya oluşur; bilgisayar 8 saat uyuduğunda `missed: skip` ile 480 dosya daha.
-
-Öneri:
-- `overlap` ile atlanan occurrence, yeni dosya açmaz: onu engelleyen run'ın log'una bir `occurrence_skipped` event'i eklenir (`scheduled_for`, `reason: overlap`). UI bunu o run'ın üstünde gösterir.
-- `missed: skip` ile atlanan occurrence'lar her uyanışta tek bir `run_skipped` dosyasında toplanır: `reason: missed`, `count`, `first`, `last`.
-- Scheduler, "zaten değerlendirildi" bilgisini bu kayıtlardan da okur; böylece aynı aralık iki kez işlenmez.
+Şu an açık karar yok. Yeni bir karar gerektiğinde burada listelenir; kapandığında ilgili ADR'ye işlenir ve buradan silinir.

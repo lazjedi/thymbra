@@ -13,7 +13,7 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 - `run_id`: ULID (time-sortable, 26 chars).
 - Sidecar folder: `procedure.md` (snapshot of the procedure that ran) and step output files `<step>.<attempt>.log`.
 
-The scheduler only looks at runs with `trigger: schedule` or `late` when it decides what was missed or already ran (ADR-001).
+The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own.
 
 Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
 
@@ -59,7 +59,8 @@ attempt: 1
 | `type` | Extra fields |
 | --- | --- |
 | `run_started` | — |
-| `run_skipped` | `reason`: `overlap` \| `missed` |
+| `run_skipped` | `reason`: `missed`, `count`, `first`, `last` — the only event of a run file that records occurrences skipped under `missed: skip` on one wake (ADR-001) |
+| `occurrence_skipped` | `reason`: `overlap` with `scheduled_for`, appended to the run that blocked the occurrence; or `reason`: `missed` with `count`, `first`, `last`, appended to a `missed: once` late run for the occurrences it did not catch up (ADR-001) |
 | `step_started` | `step`, `attempt` |
 | `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step) |
 | `step_claimed` | `step`, `agent` (client name), `lease_until` |

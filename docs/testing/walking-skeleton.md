@@ -46,7 +46,7 @@ choice: [OK, Not OK]
 4. `thymbra daemon start` starts the core (ADR-017). At the next minute a run starts with `trigger: schedule`. A variant without step 4: `thymbra run hello` starts the daemon itself.
 5. `greet` succeeds; its stdout `hello world` is in `runs/hello/…/<run>.d/greet.1.log`.
 6. `confirm` waits: the run is `waiting`, `thymbra runs --status waiting` lists it, an OS notification is raised.
-7. Because `overlap: skip` is the default, the next minute's occurrence is logged as `run_skipped`.
+7. Because `overlap: skip` is the default, the next minute's occurrence opens no new run file: an `occurrence_skipped` event (`reason: overlap`) is appended to the waiting run (ADR-001).
 8. `thymbra complete <run> confirm --choice OK` finishes the step; the run ends `succeeded`.
 9. `thymbra show <run>` prints the steps, outputs and events; the log file parses back to the same state.
 10. `thymbra run hello --input name=Laz` starts a manual run with `trigger: manual`; `greet` prints `hello Laz` as a single argument.
