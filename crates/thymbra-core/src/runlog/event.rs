@@ -16,7 +16,7 @@
 
 use indexmap::IndexMap;
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// An event with its position in the log.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +33,7 @@ pub struct EventRecord {
 /// Step outputs and inputs are plain JSON-like values.
 pub type Values = IndexMap<String, serde_json::Value>;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
     RunStarted,
@@ -50,9 +50,13 @@ pub enum Event {
     /// appended to a `missed: once` late run (ADR-001).
     OccurrenceSkipped {
         reason: OccurrenceSkipReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
         scheduled_for: Option<Timestamp>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         count: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         first: Option<Timestamp>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         last: Option<Timestamp>,
     },
     StepStarted {
@@ -61,10 +65,18 @@ pub enum Event {
     },
     StepWaiting {
         /// Absent for `what: procedure`: the run waits before its first step.
+        #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<String>,
         reason: WaitReason,
         /// Set with `reason: needs_approval`.
+        #[serde(skip_serializing_if = "Option::is_none")]
         what: Option<ApprovalSubject>,
+        /// With `what: after`: the step's result under review. It becomes the
+        /// `step_succeeded` outputs when approved.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outputs: Option<Values>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
     },
     StepClaimed {
         step: String,
@@ -82,11 +94,13 @@ pub enum Event {
         plan: serde_json::Value,
     },
     Approved {
+        #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<String>,
         what: ApprovalSubject,
         by: Actor,
     },
     Rejected {
+        #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<String>,
         what: ApprovalSubject,
         by: Actor,
@@ -116,6 +130,7 @@ pub enum Event {
         #[serde(default)]
         outputs: Values,
         /// Sidecar file with the step's output, e.g. `greet.1.log`.
+        #[serde(skip_serializing_if = "Option::is_none")]
         output_file: Option<String>,
     },
     StepFailed {
@@ -135,16 +150,20 @@ pub enum Event {
         reason: SkipReason,
     },
     Warning {
+        #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<String>,
         message: String,
     },
     RunSucceeded {
+        #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     RunFailed {
+        #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     RunCancelled {
+        #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
 }
@@ -200,7 +219,19 @@ impl Event {
                     _ => Ok(()),
                 }
             }
-            Event::StepWaiting { step, reason, what } => match (reason, what) {
+            Event::StepWaiting {
+                what,
+                outputs,
+                output_file,
+                ..
+            } if (outputs.is_some() || output_file.is_some())
+                && *what != Some(ApprovalSubject::After) =>
+            {
+                Err("`outputs` and `output_file` belong to `what: after` only".into())
+            }
+            Event::StepWaiting {
+                step, reason, what, ..
+            } => match (reason, what) {
                 (WaitReason::NeedsApproval, None) => {
                     Err("`reason: needs_approval` needs `what`".into())
                 }
@@ -230,20 +261,20 @@ impl Event {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissedReason {
     Missed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OccurrenceSkipReason {
     Overlap,
     Missed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
     NeedsInput,
@@ -253,7 +284,7 @@ pub enum WaitReason {
 }
 
 /// What an approval is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalSubject {
     Procedure,
@@ -265,7 +296,7 @@ pub enum ApprovalSubject {
 
 /// Who acted. `stored`: a `plan_approval: once` plan or a procedure approval
 /// already on record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     Ui,
@@ -274,7 +305,7 @@ pub enum Actor {
     Stored,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallStatus {
     Ok,
@@ -282,7 +313,7 @@ pub enum ToolCallStatus {
     Denied,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Resolution {
     Retry,
@@ -290,7 +321,7 @@ pub enum Resolution {
     CancelRun,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailReason {
     ToolError,
@@ -304,7 +335,7 @@ pub enum FailReason {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     Condition,

@@ -51,6 +51,7 @@ attempt: 1
 
 - `seq` starts at 1 and increases by 1. A gap or duplicate marks the file `corrupt`.
 - An event whose closing fence is missing (torn write) is ignored and later events are not accepted after it.
+- Before the core appends to a log with a torn last block, it cuts that block off, so the file stays readable. The block never counted as an event.
 - The heading line is for humans only; the parser reads the block.
 - Secret values are masked as `***` before writing (ADR-008).
 
@@ -62,7 +63,7 @@ attempt: 1
 | `run_skipped` | `reason`: `missed`, `count`, `first`, `last` — the only event of a run file that records occurrences skipped under `missed: skip` on one wake (ADR-001) |
 | `occurrence_skipped` | `reason`: `overlap` with `scheduled_for`, appended to the run that blocked the occurrence; or `reason`: `missed` with `count`, `first`, `last`, appended to a `missed: once` late run for the occurrences it did not catch up (ADR-001) |
 | `step_started` | `step`, `attempt` |
-| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step) |
+| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step). With `what: after` also `outputs`? and `output_file`?: the result under review; it becomes the step's outputs only with `approved` (then `step_succeeded` repeats it) |
 | `step_claimed` | `step`, `agent` (client name), `lease_until` |
 | `claim_expired` | `step`, `agent` |
 | `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
@@ -85,8 +86,9 @@ Run and step states are computed by replaying events in `seq` order; they are ne
 
 On startup the core replays every unfinished run. A step left `started` without a result (ADR-002):
 
-- `idempotent: true` → `step_retry_scheduled`, then a new attempt (counts against `retry`).
+- `idempotent: true` → `step_retry_scheduled`, then a new attempt (counts against `retry`). With no attempts left: `step_failed`, `reason: plugin_crashed`.
 - `idempotent: false` → `step_waiting` with `reason: interrupted`. The run stays open until a human sends `interruption_resolved`: `retry` starts a new attempt, `mark_done` records `step_succeeded` with empty `outputs`, `cancel_run` ends the run with `run_cancelled`.
+- A `human` step goes back to `step_waiting` with `reason: needs_input`; an `agent` step follows its lease (ADR-012).
 
 Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`.
 

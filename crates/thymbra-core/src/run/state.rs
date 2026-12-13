@@ -1,0 +1,418 @@
+//! Run and step state, derived by replaying a run's events in `seq` order
+//! (`docs/spec/run-log.md`, *State derivation*; ADR-002). State is never stored
+//! anywhere else: the same events always give the same state.
+
+use indexmap::IndexMap;
+use jiff::Timestamp;
+
+use crate::procedure::Procedure;
+use crate::runlog::{
+    ApprovalSubject, Event, EventRecord, FailReason, SkipReason, Values, WaitReason,
+};
+
+/// The seven run states of ADR-002.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunStatus {
+    /// Created, `run_started` not written yet.
+    Pending,
+    Running,
+    /// Waiting for a person (input, approval, an interrupted step) or an agent.
+    Waiting,
+    Succeeded,
+    Failed,
+    Cancelled,
+    /// Recorded only to say occurrences were skipped (`missed: skip`).
+    Skipped,
+}
+
+impl RunStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled | RunStatus::Skipped
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunStatus::Pending => "pending",
+            RunStatus::Running => "running",
+            RunStatus::Waiting => "waiting",
+            RunStatus::Succeeded => "succeeded",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+            RunStatus::Skipped => "skipped",
+        }
+    }
+}
+
+/// Where a step is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepStatus {
+    /// Not reached yet.
+    Pending,
+    /// An attempt has started and has no result yet.
+    Running,
+    Waiting {
+        reason: WaitReason,
+        what: Option<ApprovalSubject>,
+    },
+    /// An agent holds the step (ADR-012).
+    Claimed {
+        agent: String,
+        lease_until: Timestamp,
+    },
+    /// A failed attempt of an idempotent step; the next one is due at `at`.
+    RetryScheduled {
+        at: Timestamp,
+    },
+    Succeeded,
+    Failed(FailReason),
+    Skipped(SkipReason),
+}
+
+impl StepStatus {
+    /// Succeeded, failed or skipped: the run moves past this step.
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            StepStatus::Succeeded | StepStatus::Failed(_) | StepStatus::Skipped(_)
+        )
+    }
+
+    /// The value `when:` conditions see as `steps.<id>.status`, for final
+    /// states.
+    pub fn condition_name(&self) -> Option<&'static str> {
+        match self {
+            StepStatus::Succeeded => Some("succeeded"),
+            StepStatus::Failed(_) => Some("failed"),
+            StepStatus::Skipped(_) => Some("skipped"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepState {
+    pub status: StepStatus,
+    /// The latest attempt (0: none yet).
+    pub attempt: u32,
+    /// Outputs of a succeeded step; for a human step, its input so far.
+    pub outputs: Values,
+    /// A result waiting for `approval: after` review: outputs and output file.
+    pub review: Option<(Values, Option<String>)>,
+    pub output_file: Option<String>,
+    /// The latest failure message.
+    pub message: Option<String>,
+    /// The `approval: before` gate was approved.
+    pub before_approved: bool,
+    /// The plan an agent submitted (ADR-004).
+    pub plan: Option<serde_json::Value>,
+    /// When the status last changed.
+    pub since: Option<Timestamp>,
+}
+
+impl Default for StepState {
+    fn default() -> Self {
+        StepState {
+            status: StepStatus::Pending,
+            attempt: 0,
+            outputs: Values::new(),
+            review: None,
+            output_file: None,
+            message: None,
+            before_approved: false,
+            plan: None,
+            since: None,
+        }
+    }
+}
+
+/// A `warning` event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub step: Option<String>,
+    pub message: String,
+}
+
+/// The whole run, as of the last applied event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunState {
+    /// Every step of the procedure, in run order.
+    pub steps: IndexMap<String, StepState>,
+    /// `run_started` was written.
+    pub started: bool,
+    /// Waiting for the procedure's `capabilities` to be approved (ADR-004).
+    pub awaiting_procedure_approval: bool,
+    /// Occurrences skipped while this run was open, or missed and not caught up.
+    pub skipped_occurrences: u64,
+    pub warnings: Vec<Warning>,
+    /// The `reason` of the run's last event, if it gave one.
+    pub end_reason: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    pub last_seq: u64,
+    terminal: Option<RunStatus>,
+}
+
+/// An event that does not fit the run's state: the log is damaged, was
+/// edited by hand, or belongs to another procedure.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("event {seq} (line {line}): {message}")]
+pub struct ReplayError {
+    pub seq: u64,
+    pub line: u64,
+    pub message: String,
+}
+
+impl RunState {
+    /// The state before any event: every step `Pending`.
+    pub fn new(procedure: &Procedure) -> RunState {
+        RunState {
+            steps: procedure
+                .steps
+                .iter()
+                .map(|s| (s.id.clone(), StepState::default()))
+                .collect(),
+            started: false,
+            awaiting_procedure_approval: false,
+            skipped_occurrences: 0,
+            warnings: Vec::new(),
+            end_reason: None,
+            started_at: None,
+            ended_at: None,
+            last_seq: 0,
+            terminal: None,
+        }
+    }
+
+    /// Replays `events` from the start.
+    pub fn replay(procedure: &Procedure, events: &[EventRecord]) -> Result<RunState, ReplayError> {
+        let mut state = RunState::new(procedure);
+        for e in events {
+            state.apply(e)?;
+        }
+        Ok(state)
+    }
+
+    /// The run status, derived from the steps.
+    pub fn status(&self) -> RunStatus {
+        if let Some(t) = self.terminal {
+            t
+        } else if !self.started {
+            RunStatus::Pending
+        } else if self.awaiting_procedure_approval
+            || self
+                .steps
+                .values()
+                .any(|s| matches!(s.status, StepStatus::Waiting { .. }))
+        {
+            RunStatus::Waiting
+        } else {
+            RunStatus::Running
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    pub fn step(&self, id: &str) -> Option<&StepState> {
+        self.steps.get(id)
+    }
+
+    /// Applies one event.
+    pub fn apply(&mut self, rec: &EventRecord) -> Result<(), ReplayError> {
+        let err = |message: String| ReplayError {
+            seq: rec.seq,
+            line: rec.line,
+            message,
+        };
+        if rec.seq != self.last_seq + 1 {
+            return Err(err(format!("expected seq {}", self.last_seq + 1)));
+        }
+        if let Some(t) = self.terminal {
+            return Err(err(format!("the run already ended `{}`", t.as_str())));
+        }
+        self.last_seq = rec.seq;
+        let at = rec.at;
+
+        let set = |st: &mut StepState, status: StepStatus| {
+            st.status = status;
+            st.since = Some(at);
+        };
+
+        match &rec.event {
+            Event::RunStarted => {
+                if self.started {
+                    return Err(err("`run_started` appears twice".into()));
+                }
+                self.started = true;
+                self.started_at = Some(at);
+            }
+            Event::RunSkipped { .. } => self.end(RunStatus::Skipped, None, at),
+            Event::OccurrenceSkipped { count, .. } => {
+                self.skipped_occurrences += count.unwrap_or(1);
+            }
+            Event::StepStarted { step: id, attempt } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                if *attempt != st.attempt + 1 {
+                    return Err(err(format!(
+                        "step `{id}` attempt {attempt} after attempt {}",
+                        st.attempt
+                    )));
+                }
+                if st.status.is_final() {
+                    return Err(err(format!("step `{id}` started again after it ended")));
+                }
+                st.attempt = *attempt;
+                st.message = None;
+                set(st, StepStatus::Running);
+            }
+            Event::StepWaiting { step: None, .. } => self.awaiting_procedure_approval = true,
+            Event::StepWaiting {
+                step: Some(id),
+                reason,
+                what,
+                outputs,
+                output_file,
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                if let Some(outputs) = outputs {
+                    st.review = Some((outputs.clone(), output_file.clone()));
+                }
+                set(
+                    st,
+                    StepStatus::Waiting {
+                        reason: *reason,
+                        what: *what,
+                    },
+                );
+            }
+            Event::StepClaimed {
+                step: id,
+                agent,
+                lease_until,
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                set(
+                    st,
+                    StepStatus::Claimed {
+                        agent: agent.clone(),
+                        lease_until: *lease_until,
+                    },
+                );
+            }
+            Event::ClaimExpired { step: id, .. } => {
+                // A `step_waiting` event follows with the rule's outcome (ADR-012).
+                let st = step_mut(&mut self.steps, id, rec)?;
+                set(
+                    st,
+                    StepStatus::Waiting {
+                        reason: WaitReason::NeedsAgent,
+                        what: None,
+                    },
+                );
+            }
+            Event::PlanSubmitted { step: id, plan } => {
+                step_mut(&mut self.steps, id, rec)?.plan = Some(plan.clone())
+            }
+            Event::Approved { step: None, .. } | Event::Rejected { step: None, .. } => {
+                self.awaiting_procedure_approval = false;
+            }
+            Event::Approved {
+                step: Some(id),
+                what,
+                ..
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                if *what == ApprovalSubject::Before {
+                    st.before_approved = true;
+                }
+            }
+            // The outcome of a rejection follows as its own event.
+            Event::Rejected { step: Some(id), .. } => {
+                step_mut(&mut self.steps, id, rec)?;
+            }
+            Event::ToolCalled { step: id, .. } | Event::InterruptionResolved { step: id, .. } => {
+                step_mut(&mut self.steps, id, rec)?;
+            }
+            Event::HumanInput {
+                step: id, outputs, ..
+            } => step_mut(&mut self.steps, id, rec)?.outputs = outputs.clone(),
+            Event::StepSucceeded {
+                step: id,
+                outputs,
+                output_file,
+                ..
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                st.outputs = outputs.clone();
+                st.output_file = output_file.clone();
+                st.review = None;
+                set(st, StepStatus::Succeeded);
+            }
+            Event::StepFailed {
+                step: id,
+                attempt,
+                reason,
+                message,
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                // A step can fail before any attempt started (a condition or
+                // a missing value); it then counts as attempt 1.
+                st.attempt = st.attempt.max(*attempt);
+                st.message = Some(message.clone());
+                st.review = None;
+                set(st, StepStatus::Failed(*reason));
+            }
+            Event::StepRetryScheduled {
+                step: id,
+                next_attempt,
+                retry_at,
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                if *next_attempt != st.attempt + 1 {
+                    return Err(err(format!(
+                        "step `{id}` retry {next_attempt} after attempt {}",
+                        st.attempt
+                    )));
+                }
+                set(st, StepStatus::RetryScheduled { at: *retry_at });
+            }
+            Event::StepSkipped { step: id, reason } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                set(st, StepStatus::Skipped(*reason));
+            }
+            Event::Warning { step, message } => {
+                self.warnings.push(Warning {
+                    step: step.clone(),
+                    message: message.clone(),
+                });
+            }
+            Event::RunSucceeded { reason } => self.end(RunStatus::Succeeded, reason.clone(), at),
+            Event::RunFailed { reason } => self.end(RunStatus::Failed, reason.clone(), at),
+            Event::RunCancelled { reason } => self.end(RunStatus::Cancelled, reason.clone(), at),
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, status: RunStatus, reason: Option<String>, at: Timestamp) {
+        self.terminal = Some(status);
+        self.end_reason = reason;
+        self.ended_at = Some(at);
+    }
+}
+
+/// The step an event is about, which must be one of the procedure's.
+fn step_mut<'a>(
+    steps: &'a mut IndexMap<String, StepState>,
+    id: &str,
+    rec: &EventRecord,
+) -> Result<&'a mut StepState, ReplayError> {
+    steps.get_mut(id).ok_or_else(|| ReplayError {
+        seq: rec.seq,
+        line: rec.line,
+        message: format!("unknown step `{id}`"),
+    })
+}

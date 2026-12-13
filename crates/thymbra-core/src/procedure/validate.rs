@@ -17,7 +17,7 @@ use super::raw::{RawCapabilities, RawFrontmatter, RawStep};
 use super::{Parsed, ValidationContext};
 use crate::condition;
 use crate::diagnostics::Diagnostics;
-use crate::interp::{Reference, Template};
+use crate::interp::{self, Reference, Template};
 use crate::schedule::Schedule;
 use crate::text::{self, FRONTMATTER_FIRST_LINE, FrontmatterError, key_line};
 use crate::workspace::DefaultsOverride;
@@ -543,7 +543,7 @@ fn check_step(
         .map(|e| e.referenced.line())
         .and_then(at);
     if let Executor::Plugin(pid) = &executor {
-        if !scope.ctx.plugins.contains(pid) {
+        if scope.ctx.check_installed && !scope.ctx.plugins.contains(pid) {
             d.error(
                 executor_line,
                 &f("executor"),
@@ -680,7 +680,7 @@ fn check_step(
     let with_secrets = (executor.is_external_plugin()).then_some(NO_SECRETS_IN_EXTERNAL_WITH);
     for (name, value) in &raw.with {
         let line = at(value.referenced.line());
-        for s in json_strings(&value.value) {
+        for s in interp::strings_in(&value.value) {
             refs.template(d, line, &format!("{}.{name}", f("with")), s, with_secrets);
         }
     }
@@ -785,16 +785,6 @@ fn path_within(path: &str, ceiling: &str) -> bool {
     let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_string();
     let (path, ceiling) = (norm(path), norm(ceiling));
     path == ceiling || path.starts_with(&format!("{ceiling}/"))
-}
-
-/// Every string inside a JSON value (keys excluded).
-fn json_strings(v: &serde_json::Value) -> Vec<&str> {
-    match v {
-        serde_json::Value::String(s) => vec![s],
-        serde_json::Value::Array(a) => a.iter().flat_map(json_strings).collect(),
-        serde_json::Value::Object(o) => o.values().flat_map(json_strings).collect(),
-        _ => vec![],
-    }
 }
 
 fn check_when(

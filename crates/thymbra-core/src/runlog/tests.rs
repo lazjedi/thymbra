@@ -38,7 +38,7 @@ fn header_fields() {
     assert_eq!(h.scheduled_for.to_string(), "2026-12-14T06:00:00Z");
     assert_eq!(h.tz, "Europe/Istanbul");
     assert!(log.events.is_empty());
-    assert_eq!(log.torn_at, None);
+    assert_eq!(log.torn, None);
 }
 
 #[test]
@@ -138,7 +138,14 @@ fn torn_last_block_is_ignored() {
     src.push_str("\n### 09:00:03 · greet · started\n```event\nseq: 2\nat: 2026-12-14T06:00:03Z\ntype: step_st");
     let log = parse(&src).unwrap();
     assert_eq!(log.events.len(), 1);
-    assert_eq!(log.torn_at, Some(21));
+    let torn = log.torn.unwrap();
+    assert_eq!(torn.line, 21);
+    // Everything up to the end of the accepted event is kept.
+    assert!(
+        src[..torn.keep_bytes].ends_with("type: run_started\n```\n"),
+        "{:?}",
+        &src[..torn.keep_bytes]
+    );
 }
 
 #[test]
@@ -150,7 +157,7 @@ fn nothing_is_accepted_after_a_torn_block() {
     ));
     let log = parse(&src).unwrap();
     assert_eq!(log.events.len(), 1);
-    assert!(log.torn_at.is_some());
+    assert!(log.torn.is_some());
 }
 
 #[test]

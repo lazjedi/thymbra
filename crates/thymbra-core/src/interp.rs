@@ -97,6 +97,44 @@ impl Template {
     pub fn has_refs(&self) -> bool {
         self.refs().next().is_some()
     }
+
+    /// Puts values in place of the references. `lookup` gives the text of a
+    /// reference, or `None` when the value does not exist; the first missing
+    /// reference is returned as the error (a step then fails with
+    /// `reason: missing_value`, ADR-015).
+    pub fn render(
+        &self,
+        lookup: impl Fn(&Reference) -> Option<String>,
+    ) -> Result<String, Reference> {
+        let mut out = String::new();
+        for segment in &self.segments {
+            match segment {
+                Segment::Literal(s) => out.push_str(s),
+                Segment::Ref(r) => out.push_str(&lookup(r).ok_or_else(|| r.clone())?),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Every string inside a JSON value, map keys excluded: where `${{ … }}` can
+/// appear in a step's `with`.
+pub fn strings_in(v: &serde_json::Value) -> Vec<&str> {
+    match v {
+        serde_json::Value::String(s) => vec![s],
+        serde_json::Value::Array(a) => a.iter().flat_map(strings_in).collect(),
+        serde_json::Value::Object(o) => o.values().flat_map(strings_in).collect(),
+        _ => vec![],
+    }
+}
+
+/// How a value is written into a field (ADR-015): text as it is, numbers and
+/// bools as text, lists and maps as JSON.
+pub fn value_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn parse_path(path: &str) -> Result<Reference, TemplateError> {
@@ -224,6 +262,30 @@ mod tests {
     fn single_braces_are_literal() {
         let t = Template::parse("echo ${HOME} {{x}}").unwrap();
         assert_eq!(t.segments, [lit("echo ${HOME} {{x}}")]);
+    }
+
+    #[test]
+    fn render_puts_values_in() {
+        let t = Template::parse("hello ${{ inputs.name }}, run ${{ run.id }}").unwrap();
+        let out = t.render(|r| match r {
+            Reference::Input(n) if n == "name" => Some("Ada".into()),
+            Reference::RunId => Some("01X".into()),
+            _ => None,
+        });
+        assert_eq!(out, Ok("hello Ada, run 01X".into()));
+        let missing = t.render(|_| None);
+        assert_eq!(missing, Err(Reference::Input("name".into())));
+    }
+
+    #[test]
+    fn value_text_rules() {
+        use serde_json::json;
+        assert_eq!(value_text(&json!("a b")), "a b");
+        assert_eq!(value_text(&json!(3)), "3");
+        assert_eq!(value_text(&json!(1.5)), "1.5");
+        assert_eq!(value_text(&json!(true)), "true");
+        assert_eq!(value_text(&json!(["a", 1])), r#"["a",1]"#);
+        assert_eq!(value_text(&json!({"k": "v"})), r#"{"k":"v"}"#);
     }
 
     #[test]
