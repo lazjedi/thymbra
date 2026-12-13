@@ -27,6 +27,10 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `migrate` | Upgrade run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (see below) |
 
+`<run>` is a run id or a unique start of it, in any case (like a short git commit id); an ambiguous start is an error.
+
+The daemon reads `procedures/` again every 10 seconds, so an edit takes effect within that time. A run in progress keeps its snapshot (ADR-007).
+
 The CLI reaches a running daemon over local IPC: a Unix socket at `.thymbra/daemon.sock` or a Windows named pipe, JSON-RPC 2.0, one message per line, version handshake first (ADR-017). The workspace is `--workspace`, else `THYMBRA_WORKSPACE`, else the nearest `thymbra.toml` above the current folder.
 
 When the daemon is not running (ADR-017):
