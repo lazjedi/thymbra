@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Implementation started. Steps 1–3 are in `crates/thymbra-core`: workspace, procedure and run log parsers; the run state machine (`run/`, sans-IO: events through an `EventSink`, work returned as `Effect`s), the append-only log writer (`runlog/writer.rs`); step 3: occurrences (`schedule.rs`), the scheduler (`scheduler/`, sans-IO like the run machine: `poll(now)` returns `Action`s) and the clock (`clock.rs`, `FakeClock` in tests); step 4a: `plugin:shell` (`plugins/shell.rs`), the workspace lock and `runlog::store::scan`; `thymbra-faces` and the `thymbra` binary are empty placeholders until step 4.
+Implementation started. Steps 1–3 are in `crates/thymbra-core`: workspace, procedure and run log parsers; the run state machine (`run/`, sans-IO: events through an `EventSink`, work returned as `Effect`s), the append-only log writer (`runlog/writer.rs`); step 3: occurrences (`schedule.rs`), the scheduler (`scheduler/`, sans-IO like the run machine: `poll(now)` returns `Action`s) and the clock (`clock.rs`, `FakeClock` in tests); step 4a: `plugin:shell` (`plugins/shell.rs`), the workspace lock and `runlog::store::scan`; step 4b: the engine (`engine.rs`, an actor: one task owns it, IPC sends it `Job`s), procedure approvals (`approvals.rs`) and read-only views without a daemon (`views.rs`); `thymbra-faces` and the `thymbra` binary are empty placeholders until step 4.
 Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the implementation order.
 
@@ -52,5 +52,5 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- No open decisions. Next: step 4 continues in parts: 4b the engine that drives scheduler, run machines and shell steps, plus procedure approvals; 4c IPC (`thymbra-faces`), the CLI and the daemon process, with the walking skeleton end to end; 4d `daemon install` and OS notifications.
+- No open decisions. Next: step 4 continues in parts: 4c IPC (`thymbra-faces`), the CLI and the daemon process, with the walking skeleton end to end; 4d `daemon install` and OS notifications.
 - CLI binary name is `thymbra` (ADR-014).

@@ -842,6 +842,26 @@ fn interpolation_allowed_places() {
 }
 
 #[test]
+fn a_scheduled_procedure_needs_input_defaults() {
+    // Line 7 is the `count` input: nobody supplies inputs to a scheduled run.
+    assert_error(
+        &doc(
+            "schedule: every 1h\ntz: UTC\ninputs:\n  count: {type: number}\n",
+            "# T\n",
+        ),
+        7,
+        "inputs.count",
+        "needs a `default` for every input",
+    );
+    valid(&doc(
+        "schedule: every 1h\ntz: UTC\ninputs:\n  count: {type: number, default: 1}\n",
+        "# T\n",
+    ));
+    // Without a schedule a required input is fine: manual runs supply it.
+    valid(&doc("inputs:\n  count: {type: number}\n", "# T\n"));
+}
+
+#[test]
 fn a_command_that_cannot_be_split() {
     assert_error(
         &shell_step("id: a\nexecutor: plugin:shell\nrun: echo 'not closed\n"),

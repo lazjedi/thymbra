@@ -1,0 +1,852 @@
+//! The engine: what the daemon runs (implementation step 4b).
+//!
+//! It owns the workspace lock and is the only writer of run logs (ADR-007).
+//! It ties together what the earlier steps built without IO:
+//!
+//! - procedures, read from `procedures/` (and read again by [`Engine::reload`]);
+//! - one [`ProcedureSchedule`] per scheduled procedure, whose [`Action`]s it
+//!   carries out: creating run files, appending events, starting runs;
+//! - one [`RunMachine`] per open run, whose [`Effect`]s it carries out:
+//!   running `plugin:shell` steps, killing them, announcing notices;
+//! - procedure approvals, from the user config folder (ADR-004).
+//!
+//! It is one value used by one task at a time (an actor): the IPC layer sends
+//! it [`Job`]s, [`Engine::serve`] runs them between timer ticks and finished
+//! steps. Time comes from a [`Clock`], so tests drive it with a fake clock and
+//! call [`Engine::tick`] themselves.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use jiff::Timestamp;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use ulid::Ulid;
+
+use crate::approvals::{ApprovalError, ApprovalStore};
+use crate::clock::Clock;
+use crate::interp::Reference;
+use crate::mask::Masker;
+use crate::plugins::shell::{self, PrepareError};
+use crate::run::{
+    self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, new_header,
+    resolve_inputs,
+};
+use crate::runlog::{
+    Actor, Event, EventRecord, EventSink, FailReason, RunLogWriter, Trigger, WriteError, store,
+};
+use crate::scheduler::{Action, ProcedureSchedule, RunInfo, RunPhase};
+use crate::views::{self, FindError};
+use crate::workspace::{LockError, ProcedureSet, Workspace, WorkspaceError, WorkspaceLock};
+
+/// How often [`Engine::serve`] reads the procedure files again. The longest
+/// it sleeps is [`MAX_SLEEP`], so a clock that jumps (sleep, NTP) is noticed
+/// within that time.
+pub const RELOAD_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+pub const MAX_SLEEP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Work sent to the engine, run with exclusive access to it.
+pub type Job = Box<dyn FnOnce(&mut Engine) + Send>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    #[error(transparent)]
+    Approval(#[from] ApprovalError),
+    #[error(transparent)]
+    Run(#[from] run::EngineError),
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    #[error(transparent)]
+    Find(#[from] FindError),
+    #[error(transparent)]
+    Input(#[from] InputError),
+    #[error("no valid procedure `{0}`")]
+    UnknownProcedure(String),
+    #[error("run {0} has already ended")]
+    Ended(Ulid),
+    #[error("run {0} has not started yet")]
+    NotStarted(Ulid),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A plugin step's attempt ended.
+#[derive(Debug)]
+pub struct Finished {
+    pub run_id: Ulid,
+    pub step: String,
+    pub attempt: u32,
+    pub outcome: Outcome,
+}
+
+/// What subscribers hear: every event written, and notices for people.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    Appended {
+        run_id: Ulid,
+        procedure_id: String,
+        record: EventRecord,
+    },
+    Notice {
+        run_id: Ulid,
+        procedure_id: String,
+        notice: EngineNotice,
+    },
+    /// Something went wrong that no request is waiting for, e.g. a log that
+    /// could not be written. Also kept in [`Engine::problems`].
+    Problem(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineNotice {
+    Run(Notice),
+    /// A human step is still waiting (`remind_after`).
+    Remind {
+        step: String,
+    },
+    /// An occurrence was skipped because this run had not ended (ADR-001).
+    OverlapSkipped {
+        scheduled_for: Timestamp,
+    },
+}
+
+/// Writes a run's events and tells subscribers about each one.
+struct RunSink {
+    run_id: Ulid,
+    procedure_id: String,
+    writer: RunLogWriter,
+    events: broadcast::Sender<EngineEvent>,
+}
+
+impl EventSink for RunSink {
+    fn append(
+        &mut self,
+        at: Timestamp,
+        event: Event,
+    ) -> std::result::Result<EventRecord, WriteError> {
+        let record = self.writer.append(at, event)?;
+        let _ = self.events.send(EngineEvent::Appended {
+            run_id: self.run_id,
+            procedure_id: self.procedure_id.clone(),
+            record: record.clone(),
+        });
+        Ok(record)
+    }
+}
+
+/// A run whose log is open for writing.
+struct OpenRun {
+    sink: RunSink,
+    setup: RunSetup,
+    /// `None` while the run is pending (created, not started).
+    machine: Option<RunMachine>,
+    /// Events written while pending; the machine starts from them.
+    pending_events: Vec<EventRecord>,
+    /// Running plugin steps: send to kill.
+    kills: HashMap<String, oneshot::Sender<()>>,
+}
+
+pub struct Engine {
+    ws: Workspace,
+    _lock: WorkspaceLock,
+    clock: Arc<dyn Clock>,
+    approvals: ApprovalStore,
+    procedures: ProcedureSet,
+    schedules: BTreeMap<String, ProcedureSchedule>,
+    runs: BTreeMap<Ulid, OpenRun>,
+    done_tx: mpsc::UnboundedSender<Finished>,
+    done_rx: mpsc::UnboundedReceiver<Finished>,
+    events: broadcast::Sender<EngineEvent>,
+    home: Option<PathBuf>,
+    /// The run's `tz` when the procedure has none (manual runs).
+    fallback_tz: String,
+    problems: Vec<String>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("workspace", &self.ws.root())
+            .field("schedules", &self.schedules.len())
+            .field("open_runs", &self.runs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Takes the workspace lock, reads procedures and run logs, and continues
+    /// the runs that were open (ADR-002: interrupted steps follow their rule).
+    /// Call it inside a tokio runtime: resumed steps start right away.
+    pub fn open(ws: Workspace, clock: Arc<dyn Clock>, approvals: ApprovalStore) -> Result<Engine> {
+        let lock = ws.lock()?;
+        let procedures = ws.load_procedures()?;
+        let (done_tx, done_rx) = mpsc::unbounded_channel();
+        let (events, _) = broadcast::channel(1024);
+        let fallback_tz = jiff::tz::TimeZone::system()
+            .iana_name()
+            .unwrap_or("UTC")
+            .to_string();
+        let mut engine = Engine {
+            ws,
+            _lock: lock,
+            clock,
+            approvals,
+            procedures,
+            schedules: BTreeMap::new(),
+            runs: BTreeMap::new(),
+            done_tx,
+            done_rx,
+            events,
+            home: std::env::home_dir(),
+            fallback_tz,
+            problems: Vec::new(),
+        };
+        let now = engine.clock.now();
+
+        let scan = store::scan(&engine.ws.runs_dir(), None);
+        for u in &scan.unreadable {
+            engine
+                .problems
+                .push(format!("{}: {}", u.path.display(), u.message));
+        }
+        let infos: Vec<RunInfo> = scan
+            .runs
+            .iter()
+            .map(|r| RunInfo::from_log(&r.log))
+            .collect();
+
+        // Open runs: reopen their logs; started ones resume, pending ones wait.
+        let mut resumed = Vec::new();
+        for (stored, info) in scan.runs.iter().zip(&infos) {
+            if info.phase == RunPhase::Ended {
+                continue;
+            }
+            if let Err(e) = engine.reopen(stored, info) {
+                engine
+                    .problems
+                    .push(format!("{}: {e}", stored.path.display()));
+            } else if info.phase == RunPhase::Active {
+                resumed.push(info.run_id);
+            }
+        }
+        for p in engine.procedures.valid() {
+            let own: Vec<RunInfo> = scan
+                .runs
+                .iter()
+                .zip(&infos)
+                .filter(|(r, _)| r.log.header.procedure_id == p.id)
+                .map(|(_, i)| i.clone())
+                .collect();
+            if let Some(s) = ProcedureSchedule::new(p, &own, now) {
+                engine.schedules.insert(p.id.clone(), s);
+            }
+        }
+        for run_id in resumed {
+            engine.start(run_id, now);
+        }
+        // A manual run left pending by a crash between create and start.
+        let manual_pending: Vec<Ulid> = engine
+            .runs
+            .iter()
+            .filter(|(_, r)| r.machine.is_none() && !is_scheduled(r.setup.header.trigger))
+            .map(|(id, _)| *id)
+            .collect();
+        for run_id in manual_pending {
+            engine.start(run_id, now);
+        }
+        // What came due while the core was not running (sleep, shutdown):
+        // the `missed` rules, and pending runs whose turn it is.
+        engine.tick();
+        Ok(engine)
+    }
+
+    fn reopen(
+        &mut self,
+        stored: &store::StoredRun,
+        info: &RunInfo,
+    ) -> std::result::Result<(), String> {
+        let (procedure, _) = views::run_state(stored)?;
+        let (writer, log) =
+            RunLogWriter::open(&stored.path, Masker::default()).map_err(|e| e.to_string())?;
+        let header = log.header.clone();
+        let setup = RunSetup {
+            procedure,
+            defaults: self.ws.config.defaults.clone(),
+            header,
+        };
+        let sink = RunSink {
+            run_id: info.run_id,
+            procedure_id: setup.header.procedure_id.clone(),
+            writer,
+            events: self.events.clone(),
+        };
+        self.runs.insert(
+            info.run_id,
+            OpenRun {
+                sink,
+                setup,
+                machine: None,
+                pending_events: log.events,
+                kills: HashMap::new(),
+            },
+        );
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Reading
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.ws
+    }
+
+    pub fn procedures(&self) -> &ProcedureSet {
+        &self.procedures
+    }
+
+    pub fn approvals(&self) -> &ApprovalStore {
+        &self.approvals
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    /// Problems found while starting or running, oldest first.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    /// Every event written from now on, and every notice.
+    pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
+        self.events.subscribe()
+    }
+
+    /// The open runs: pending, running or waiting.
+    pub fn open_runs(&self) -> impl Iterator<Item = (Ulid, Option<&RunMachine>)> {
+        self.runs.iter().map(|(id, r)| (*id, r.machine.as_ref()))
+    }
+
+    /// When [`Engine::tick`] next has something to do.
+    pub fn next_wake(&self) -> Option<Timestamp> {
+        let schedules = self
+            .schedules
+            .values()
+            .filter_map(ProcedureSchedule::next_wake);
+        let runs = self
+            .runs
+            .values()
+            .filter_map(|r| r.machine.as_ref()?.next_wake());
+        schedules.chain(runs).min()
+    }
+
+    // -----------------------------------------------------------------------
+    // Requests (the CLI's commands, ADR-017)
+
+    /// Starts a manual run of `procedure_id` with `inputs` given as text.
+    pub fn start_run(
+        &mut self,
+        procedure_id: &str,
+        inputs: &IndexMap<String, String>,
+    ) -> Result<Ulid> {
+        let now = self.clock.now();
+        let p = self
+            .procedures
+            .get(procedure_id)
+            .ok_or_else(|| Error::UnknownProcedure(procedure_id.into()))?;
+        let values = resolve_inputs(p, inputs)?;
+        let run_id = self.create(procedure_id, new_run_id(now), Trigger::Manual, now, values)?;
+        if let Some(s) = self.schedules.get_mut(procedure_id) {
+            let info = RunInfo {
+                run_id,
+                trigger: Trigger::Manual,
+                scheduled_for: now,
+                phase: RunPhase::Active,
+                covers: None,
+            };
+            s.track(&info);
+        }
+        self.start(run_id, now);
+        Ok(run_id)
+    }
+
+    /// A person's decision about run `run` (its id or the start of it).
+    pub fn command(&mut self, run: &str, command: Command) -> Result<()> {
+        let now = self.clock.now();
+        let run_id = self.find_open(run)?;
+        let r = self.runs.get_mut(&run_id).expect("found");
+        let machine = r.machine.as_mut().ok_or(Error::NotStarted(run_id))?;
+        let effects = machine.handle(&mut r.sink, now, command)?;
+        self.apply_effects(run_id, effects);
+        self.check_end(run_id);
+        Ok(())
+    }
+
+    /// Approves `procedure_id`'s current `capabilities` (ADR-004); its runs
+    /// that wait for this continue.
+    pub fn approve_procedure(&mut self, procedure_id: &str, by: Actor) -> Result<()> {
+        let now = self.clock.now();
+        let p = self
+            .procedures
+            .get(procedure_id)
+            .ok_or_else(|| Error::UnknownProcedure(procedure_id.into()))?;
+        self.approvals.approve(p, now)?;
+        let waiting: Vec<Ulid> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| {
+                r.setup.header.procedure_id == procedure_id
+                    && r.machine
+                        .as_ref()
+                        .is_some_and(|m| m.state().awaiting_procedure_approval)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for run_id in waiting {
+            self.command(&run_id.to_string(), Command::ApproveProcedure { by })?;
+        }
+        Ok(())
+    }
+
+    /// Reads the procedure files again. A procedure that became invalid has
+    /// its schedule paused; one that is valid again resumes, and what it
+    /// missed follows `missed:` (ADR-001, ADR-007).
+    pub fn reload(&mut self) -> Result<()> {
+        let now = self.clock.now();
+        self.procedures = self.ws.load_procedures()?;
+        let invalid: Vec<String> = self
+            .procedures
+            .entries
+            .iter()
+            .filter(|e| e.parsed.procedure.is_none())
+            .filter_map(|e| e.parsed.declared_id.clone())
+            .collect();
+        let mut keep = Vec::new();
+        for p in self.procedures.valid() {
+            keep.push(p.id.clone());
+            match self.schedules.get_mut(&p.id) {
+                Some(s) => {
+                    if !s.update(p) {
+                        self.schedules.remove(&p.id);
+                    }
+                }
+                None => {
+                    let scan = store::scan(&self.ws.runs_dir(), Some(&p.id));
+                    let infos: Vec<RunInfo> = scan
+                        .runs
+                        .iter()
+                        .map(|r| RunInfo::from_log(&r.log))
+                        .collect();
+                    if let Some(s) = ProcedureSchedule::new(p, &infos, now) {
+                        self.schedules.insert(p.id.clone(), s);
+                    }
+                }
+            }
+        }
+        self.schedules.retain(|id, s| {
+            if invalid.contains(id) {
+                s.pause();
+                true
+            } else {
+                keep.contains(id)
+            }
+        });
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Time and finished steps
+
+    /// Acts on the time: due occurrences, retries, human timeouts, reminders.
+    pub fn tick(&mut self) {
+        let now = self.clock.now();
+        let ids: Vec<String> = self.schedules.keys().cloned().collect();
+        for id in ids {
+            let mut new_id = || new_run_id(now);
+            let actions = self
+                .schedules
+                .get_mut(&id)
+                .expect("listed")
+                .poll(now, &mut new_id);
+            self.apply_actions(&id, actions);
+        }
+        let runs: Vec<Ulid> = self.runs.keys().copied().collect();
+        for run_id in runs {
+            let Some(r) = self.runs.get_mut(&run_id) else {
+                continue;
+            };
+            let Some(machine) = r.machine.as_mut() else {
+                continue;
+            };
+            match machine.tick(&mut r.sink, now) {
+                Ok(effects) => self.apply_effects(run_id, effects),
+                Err(e) => self.problem(format!("run {run_id}: {e}")),
+            }
+            self.check_end(run_id);
+        }
+    }
+
+    /// Waits for the next plugin step to end. Pass the result to
+    /// [`Engine::on_finished`].
+    pub async fn next_finished(&mut self) -> Finished {
+        self.done_rx
+            .recv()
+            .await
+            .expect("the engine holds a sender")
+    }
+
+    /// Records how a plugin step ended, and moves its run on.
+    pub fn on_finished(&mut self, f: Finished) {
+        let now = self.clock.now();
+        let Some(r) = self.runs.get_mut(&f.run_id) else {
+            return;
+        };
+        r.kills.remove(&f.step);
+        let Some(machine) = r.machine.as_mut() else {
+            return;
+        };
+        match machine.step_finished(&mut r.sink, now, &f.step, f.attempt, f.outcome) {
+            Ok(effects) => self.apply_effects(f.run_id, effects),
+            // The run moved on (cancelled): the late result is dropped.
+            Err(run::EngineError::Stale { .. }) => {}
+            Err(e) => self.problem(format!("run {}: {e}", f.run_id)),
+        }
+        self.check_end(f.run_id);
+    }
+
+    /// The daemon's loop: runs jobs, records finished steps, ticks on time
+    /// and reloads procedures, until `jobs` is closed.
+    pub async fn serve(mut self, mut jobs: mpsc::Receiver<Job>) {
+        let mut reload = tokio::time::interval(RELOAD_EVERY);
+        reload.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let wait = self
+                .next_wake()
+                .map(|t| {
+                    t.duration_since(self.clock.now())
+                        .try_into()
+                        .unwrap_or_default()
+                })
+                .unwrap_or(MAX_SLEEP)
+                .min(MAX_SLEEP);
+            tokio::select! {
+                job = jobs.recv() => match job {
+                    Some(job) => job(&mut self),
+                    None => break,
+                },
+                Some(f) = self.done_rx.recv() => self.on_finished(f),
+                _ = tokio::time::sleep(wait) => self.tick(),
+                _ = reload.tick() => {
+                    if let Err(e) = self.reload() {
+                        self.problem(e.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Carrying out actions and effects
+
+    /// Creates the log file of a new run; it does not start yet.
+    fn create(
+        &mut self,
+        procedure_id: &str,
+        run_id: Ulid,
+        trigger: Trigger,
+        scheduled_for: Timestamp,
+        inputs: crate::runlog::Values,
+    ) -> Result<Ulid> {
+        let now = self.clock.now();
+        let entry = self
+            .procedures
+            .entry(procedure_id)
+            .ok_or_else(|| Error::UnknownProcedure(procedure_id.into()))?;
+        let procedure = entry
+            .parsed
+            .procedure
+            .clone()
+            .expect("entry() returns valid ones");
+        let header = new_header(
+            &procedure,
+            &entry.src,
+            run_id,
+            trigger,
+            scheduled_for,
+            &self.fallback_tz,
+            inputs,
+        );
+        let writer = RunLogWriter::create(
+            &self.ws.runs_dir(),
+            &header,
+            now,
+            &entry.src,
+            Masker::default(),
+        )?;
+        let sink = RunSink {
+            run_id,
+            procedure_id: procedure_id.into(),
+            writer,
+            events: self.events.clone(),
+        };
+        let setup = RunSetup {
+            procedure,
+            defaults: self.ws.config.defaults.clone(),
+            header,
+        };
+        self.runs.insert(
+            run_id,
+            OpenRun {
+                sink,
+                setup,
+                machine: None,
+                pending_events: Vec::new(),
+                kills: HashMap::new(),
+            },
+        );
+        Ok(run_id)
+    }
+
+    /// Starts a pending run, from the events it has so far.
+    fn start(&mut self, run_id: Ulid, now: Timestamp) {
+        let Some(r) = self.runs.get_mut(&run_id) else {
+            return;
+        };
+        if r.machine.is_some() {
+            return;
+        }
+        let approved = self.approvals.is_approved(&r.setup.procedure);
+        let events = std::mem::take(&mut r.pending_events);
+        match RunMachine::resume(r.setup.clone(), &events, &mut r.sink, now, approved) {
+            Ok((machine, effects)) => {
+                r.machine = Some(machine);
+                self.apply_effects(run_id, effects);
+            }
+            Err(e) => self.problem(format!("run {run_id}: cannot start: {e}")),
+        }
+        self.check_end(run_id);
+    }
+
+    fn apply_actions(&mut self, procedure_id: &str, actions: Vec<Action>) {
+        let now = self.clock.now();
+        for action in actions {
+            match action {
+                Action::Create {
+                    run_id,
+                    trigger,
+                    scheduled_for,
+                } => {
+                    // Scheduled runs get the defaults; the validator makes sure
+                    // a scheduled procedure has one for every input.
+                    let inputs = self
+                        .procedures
+                        .get(procedure_id)
+                        .and_then(|p| resolve_inputs(p, &IndexMap::new()).ok())
+                        .unwrap_or_default();
+                    if let Err(e) =
+                        self.create(procedure_id, run_id, trigger, scheduled_for, inputs)
+                    {
+                        self.problem(format!("{procedure_id}: cannot create a run: {e}"));
+                    }
+                }
+                Action::Append { run_id, event } => self.append(run_id, now, event),
+                Action::Start { run_id } => self.start(run_id, now),
+                Action::NotifyOverlap {
+                    run_id,
+                    scheduled_for,
+                } => {
+                    self.notice(run_id, EngineNotice::OverlapSkipped { scheduled_for });
+                }
+            }
+        }
+    }
+
+    /// Appends a scheduler event to an open run's log.
+    fn append(&mut self, run_id: Ulid, now: Timestamp, event: Event) {
+        let Some(r) = self.runs.get_mut(&run_id) else {
+            self.problem(format!(
+                "run {run_id} is not open; event not written: {event:?}"
+            ));
+            return;
+        };
+        let ends = matches!(event, Event::RunSkipped { .. });
+        let written = match r.machine.as_mut() {
+            Some(m) => m.record(&mut r.sink, now, event).map_err(|e| e.to_string()),
+            None => r
+                .sink
+                .append(now, event)
+                .map(|rec| r.pending_events.push(rec))
+                .map_err(|e| e.to_string()),
+        };
+        if let Err(e) = written {
+            self.problem(format!("run {run_id}: {e}"));
+        }
+        if ends {
+            // A `run_skipped` file is complete with its one event.
+            self.runs.remove(&run_id);
+        }
+    }
+
+    fn apply_effects(&mut self, run_id: Ulid, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Execute { step, attempt } => self.execute(run_id, step, attempt),
+                Effect::Kill { step } => {
+                    if let Some(kill) = self
+                        .runs
+                        .get_mut(&run_id)
+                        .and_then(|r| r.kills.remove(&step))
+                    {
+                        let _ = kill.send(());
+                    }
+                }
+                Effect::Notify(n) => self.notice(run_id, EngineNotice::Run(n)),
+                Effect::Remind { step } => self.notice(run_id, EngineNotice::Remind { step }),
+            }
+        }
+    }
+
+    /// Starts a plugin step. Its result arrives through [`Engine::next_finished`].
+    fn execute(&mut self, run_id: Ulid, step_id: String, attempt: u32) {
+        let done = self.done_tx.clone();
+        let finish = {
+            let step = step_id.clone();
+            move |outcome: Outcome| {
+                let _ = done.send(Finished {
+                    run_id,
+                    step,
+                    attempt,
+                    outcome,
+                });
+            }
+        };
+        let Some(r) = self.runs.get_mut(&run_id) else {
+            return;
+        };
+        let Some(machine) = r.machine.as_ref() else {
+            return;
+        };
+        let Some(step) = machine
+            .procedure()
+            .steps
+            .iter()
+            .find(|s| s.id == step_id)
+            .cloned()
+        else {
+            return;
+        };
+        let failed = |reason, message: String| Outcome::Failed { reason, message };
+        match step.executor.plugin_id() {
+            Some("shell") => {
+                // Secrets come from the OS keychain with step 6; until then a
+                // step that uses one fails with `missing_value`.
+                let lookup = |r: &Reference| match r {
+                    Reference::Secret(_) => None,
+                    other => machine.lookup(other),
+                };
+                match shell::prepare(&step, &lookup, self.home.as_deref(), self.ws.root()) {
+                    Err(PrepareError::Missing(r)) => finish(failed(
+                        FailReason::MissingValue,
+                        format!("`${{{{ {r} }}}}` has no value in this run"),
+                    )),
+                    Err(e) => finish(failed(FailReason::ToolError, e.to_string())),
+                    Ok(cmd) => {
+                        let file = r
+                            .sink
+                            .writer
+                            .sidecar_dir()
+                            .join(format!("{}.{attempt}.log", step.id));
+                        let timeout = machine
+                            .attempt_timeout(&step.id)
+                            .unwrap_or(self.ws.config.defaults.plugin_timeout)
+                            .as_std();
+                        let masker = r.sink.writer.masker().clone();
+                        let (kill, cancel) = oneshot::channel();
+                        r.kills.insert(step.id.clone(), kill);
+                        tokio::spawn(async move {
+                            let outcome =
+                                shell::execute(&cmd, &file, timeout, &masker, cancel).await;
+                            finish(outcome);
+                        });
+                    }
+                }
+            }
+            Some(other) => finish(failed(
+                FailReason::ToolError,
+                format!("plugin:{other} is not available in this version of Thymbra yet"),
+            )),
+            None => {}
+        }
+    }
+
+    /// Removes a run that has ended and lets its schedule go on.
+    fn check_end(&mut self, run_id: Ulid) {
+        let ended = self
+            .runs
+            .get(&run_id)
+            .and_then(|r| r.machine.as_ref())
+            .is_some_and(|m| m.state().is_terminal());
+        if !ended {
+            return;
+        }
+        let r = self.runs.remove(&run_id).expect("checked");
+        let procedure_id = r.setup.header.procedure_id.clone();
+        if let Some(s) = self.schedules.get_mut(&procedure_id) {
+            let actions = s.run_ended(run_id);
+            self.apply_actions(&procedure_id, actions);
+        }
+    }
+
+    fn find_open(&self, query: &str) -> Result<Ulid> {
+        let q = query.trim().to_ascii_uppercase();
+        let mut hits = self
+            .runs
+            .keys()
+            .filter(|id| !q.is_empty() && id.to_string().starts_with(&q));
+        match (hits.next(), hits.next()) {
+            (Some(id), None) => Ok(*id),
+            (Some(_), Some(_)) => Err(FindError::Ambiguous(query.into()).into()),
+            (None, _) => {
+                // Not open: an ended run, or none at all.
+                let scan = store::scan(&self.ws.runs_dir(), None);
+                let run = views::find(&scan, query)?;
+                Err(Error::Ended(run.log.header.run_id))
+            }
+        }
+    }
+
+    fn notice(&mut self, run_id: Ulid, notice: EngineNotice) {
+        let procedure_id = self
+            .runs
+            .get(&run_id)
+            .map(|r| r.setup.header.procedure_id.clone())
+            .unwrap_or_default();
+        let _ = self.events.send(EngineEvent::Notice {
+            run_id,
+            procedure_id,
+            notice,
+        });
+    }
+
+    fn problem(&mut self, message: String) {
+        let _ = self.events.send(EngineEvent::Problem(message.clone()));
+        self.problems.push(message);
+    }
+}
+
+/// A new run id whose time part is `now` (ULIDs sort by time).
+fn new_run_id(now: Timestamp) -> Ulid {
+    Ulid::from_parts(
+        now.as_millisecond().max(0) as u64,
+        Ulid::generate().random(),
+    )
+}
+
+fn is_scheduled(t: Trigger) -> bool {
+    matches!(t, Trigger::Schedule | Trigger::Late)
+}

@@ -179,6 +179,10 @@ impl RunLogWriter {
         sidecar_dir(&self.path)
     }
 
+    pub fn masker(&self) -> &Masker {
+        &self.masker
+    }
+
     /// Adds secret values to mask from now on, e.g. when a step that uses
     /// them starts.
     pub fn masker_mut(&mut self) -> &mut Masker {

@@ -51,7 +51,7 @@ events = ["waiting", "failed"]
 ## User settings
 
 Stored outside the workspace, in the OS config folder:
-Linux `~/.config/thymbra/`, macOS `~/Library/Application Support/thymbra/`, Windows `%APPDATA%\thymbra\`.
+Linux `~/.config/thymbra/` (or `$XDG_CONFIG_HOME/thymbra/`), macOS `~/Library/Application Support/thymbra/`, Windows `%APPDATA%\thymbra\`. The environment variable `THYMBRA_CONFIG_DIR` replaces this folder (tests, portable setups).
 
 ```toml
 # settings.toml
@@ -63,7 +63,15 @@ notify_on = ["waiting", "failed"]
 The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
 
 - `http-token` (mode `0600`) — local HTTP token.
-- `approvals.toml` — procedure approvals: key = workspace path hash + procedure `id`, value = `capabilities` hash + time. Stored `plan_approval: once` plans live here too (ADR-004).
+- `approvals.toml` — procedure approvals: key = workspace path hash + procedure `id`, value = `capabilities` hash + time. Stored `plan_approval: once` plans live here too (ADR-004). Format:
+
+  ```toml
+  ["3f9a1c0d2b4e6a81/hello"]          # first 16 hex digits of SHA-256(canonical workspace path) / id
+  capabilities = "sha256:…"           # of the block's lists, each sorted: order does not matter
+  approved_at = "2026-12-14T09:00:00Z"
+  ```
+
+  A file that cannot be read approves nothing and is never overwritten.
 - `plugin-trust.toml` — "don't ask again" records: plugin `id` + `version` + hash of the whole plugin folder (ADR-014). The per-file hash cache is in `.thymbra/` and is rebuildable.
 
 ## Plugin folder
