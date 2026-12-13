@@ -1,0 +1,11 @@
+[package]
+name = "yaml_spike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+marked-yaml = { version = "0.8", features = ["serde"] }
+saphyr = "0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3"
+serde_norway = "0.9"

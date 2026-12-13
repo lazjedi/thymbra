@@ -28,6 +28,7 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - Values reach steps through `${{ inputs.x }}`, `${{ steps.id.outputs.k }}`, `${{ secrets.n }}` — paths, not expressions. Shell steps run without a shell by default; `run` is split into arguments before substitution; secrets only via `env` or built-in plugins' `with` (ADR-015).
 - `schedule` requires `tz`; `every <duration>` is aligned to the Unix epoch in UTC (ADR-001).
 - A skipped occurrence never gets its own run file: overlap skips are `occurrence_skipped` events in the blocking run; `missed: skip` writes one `run_skipped` file per wake with `count`, `first`, `last` (ADR-001).
+- YAML is parsed with `serde-saphyr` (`deny_unknown_fields`, `Spanned<T>` for line numbers in validation errors). Not `serde_yaml`/`serde_norway`: it silently reads `when: !x` as `""` (ADR-013, `spikes/yaml/`).
 - `when:` is CEL via the `cel` crate, stdlib only. Missing value → `false` + warning; other evaluation errors → step `failed`, `reason: condition_error` (ADR-011, `spikes/cel/`).
 - IPC uses `interprocess` 2.4; the workspace lock is `std::fs::File::try_lock`. `.thymbra/` is `0700`; the daemon checks the peer euid; Windows pipe DACL is owner-only (ADR-017, `spikes/ipc/`).
 - `plugin:shell` steps are `idempotent: false` by default; per-executor defaults are in `docs/spec/procedure-format.md`.
@@ -48,5 +49,6 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- Pick a YAML crate that gives source positions (validation errors report file, line and field); first task of step 1. `serde_yaml` is unmaintained.
+- No open decisions. Start with implementation order step 1.
+- Delete the temporary workflows `.github/workflows/spike-ipc.yml` and `spike-rmcp.yml` when the core's own CI is added (ADR-016).
 - CLI binary name is `thymbra` (ADR-014).

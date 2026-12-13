@@ -24,7 +24,7 @@ thymbra/
 - `thymbra-core` saati, dosya sistemini ve süreç başlatmayı trait arkasında soyutlar. Testler fake clock ve geçici klasörle çalışır (ADR-001).
 - `thymbra-core` hiçbir ağ yüzü bilmez. Yüzler yalnızca çekirdeğin public API'sini çağırır; böylece üç yüzün aynı kuralları uyguladığı yapı gereği garanti olur.
 - Crate sayısı bilinçli olarak küçük tutulur. Bir modül büyüdükçe ayrı crate'e ayırmak sonradan kolaydır; erken bölmek bakım yükü getirir.
-- Rust edition 2024. MSRV, `rust-toolchain.toml`'da sabitlenen stable sürümdür ve bilinçli olarak yükseltilir. Alt sınır 1.89'dur: workspace kilidi `std::fs::File::try_lock` kullanır (ADR-017); `cel` 1.86, `rmcp` 1.88 ister.
+- Rust edition 2024. MSRV, `rust-toolchain.toml`'da sabitlenen stable sürümdür ve bilinçli olarak yükseltilir. Alt sınır 1.89'dur: workspace kilidi `std::fs::File::try_lock` kullanır (ADR-017) ve `serde-saphyr` 1.89 ister (ADR-013); `cel` 1.86, `rmcp` 1.88 ister.
 - CI (GitHub Actions): `ubuntu-latest`, `macos-latest`, `windows-latest` üzerinde `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`. `spikes/` ana CI'ın dışındadır. Tek istisna, spike'ları üç işletim sisteminde doğrulamak için eklenen geçici `.github/workflows/spike-ipc.yml` ve `spike-rmcp.yml`; çekirdeğin kendi CI'ı kurulunca silinir.
 - Lisans: MIT (`LICENSE`).
 

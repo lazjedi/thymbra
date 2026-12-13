@@ -42,7 +42,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] B grubu: agent çağrıları (ADR-018), procedure onayı ve `once` planı (ADR-004), lease (ADR-012), plugin güveni (ADR-014), shell sınırı (ADR-004, ADR-005)
 - [x] CEL spike'ı: `cel` crate'i kabul (ADR-011, `spikes/cel/`)
 - [x] IPC crate'i: `interprocess` kabul, üç işletim sisteminde denendi (ADR-017, `spikes/ipc/`)
-- [ ] YAML crate'i: hata mesajlarında alan düzeyinde satır numarası için kaynak konumu veren bir ayrıştırıcı seçilmeli (sıra 1'in ilk işi; `serde_yaml` artık bakımda değil)
+- [x] YAML crate'i: `serde-saphyr` kabul (ADR-013, `spikes/yaml/`)
 - [x] `rmcp` istemcisi: kabul, üç işletim sisteminde denendi (ADR-005, `spikes/rmcp/`)
 - [x] C-1: atlanan occurrence'ların kaydı (ADR-001)
 
