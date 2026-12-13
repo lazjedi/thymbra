@@ -25,6 +25,9 @@ use crate::diagnostics::Diagnostic;
 pub struct ValidationContext {
     /// Plugin ids that can be used: the built-ins plus installed plugin folders.
     pub plugins: BTreeSet<String>,
+    /// `false` when reading a run's procedure snapshot: the run already
+    /// started, so a plugin removed since then must not make it unreadable.
+    pub check_installed: bool,
 }
 
 impl Default for ValidationContext {
@@ -32,11 +35,21 @@ impl Default for ValidationContext {
     fn default() -> Self {
         ValidationContext {
             plugins: BUILTIN_PLUGINS.iter().map(|s| s.to_string()).collect(),
+            check_installed: true,
         }
     }
 }
 
 impl ValidationContext {
+    /// For a run's procedure snapshot (`procedure.md` in the sidecar folder):
+    /// every check except "is the plugin installed".
+    pub fn for_snapshot() -> Self {
+        ValidationContext {
+            check_installed: false,
+            ..Self::default()
+        }
+    }
+
     /// The built-ins plus `installed` (plugin folder ids).
     pub fn with_installed<I, S>(installed: I) -> Self
     where

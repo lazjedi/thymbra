@@ -2,13 +2,14 @@
 //!
 //! The validator needs two things from a condition before any run: that it
 //! parses, and which names it reads, so that it can reject references to
-//! unknown inputs and to steps that are not above the current one. Evaluation
-//! comes with the run state machine.
+//! unknown inputs and to steps that are not above the current one
+//! ([`analyze`]). The run state machine then evaluates it ([`evaluate`]).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use cel::Env;
 use cel::common::ast::{EntryExpr, Expr, IdedExpr};
+use cel::{Context, Env, ExecutionError, Value};
 
 /// The names a condition reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,6 +51,46 @@ pub fn analyze(source: &str) -> Result<ConditionRefs, ConditionSyntaxError> {
     let mut refs = ConditionRefs::default();
     walk(program.expression(), &mut Vec::new(), &mut refs);
     Ok(refs)
+}
+
+/// Why a condition did not give `true` or `false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalError {
+    /// It read a value that does not exist (a skipped step's output, a key the
+    /// step did not produce). The rule: the condition is `false` and a
+    /// warning is logged (ADR-011).
+    Missing(String),
+    /// Anything else: a function on the wrong type, a result that is not a
+    /// bool, a syntax error. The step fails with `reason: condition_error`.
+    Failed(String),
+}
+
+/// Evaluates `source` with `inputs` (an object of run inputs) and `steps` (an
+/// object `{ <id>: { status, outputs } }` of the steps above).
+pub fn evaluate(
+    source: &str,
+    inputs: &serde_json::Value,
+    steps: &serde_json::Value,
+) -> Result<bool, EvalError> {
+    let env = Arc::new(Env::stdlib());
+    let program = env
+        .compile(source)
+        .map_err(|e| EvalError::Failed(e.to_string()))?;
+    let mut ctx = Context::with_env(Arc::clone(&env));
+    let add = |ctx: &mut Context, name: &str, v: &serde_json::Value| {
+        ctx.add_variable(name, v.clone())
+            .map_err(|e| EvalError::Failed(e.to_string()))
+    };
+    add(&mut ctx, "inputs", inputs)?;
+    add(&mut ctx, "steps", steps)?;
+    match program.execute(&ctx) {
+        Ok(Value::Bool(b)) => Ok(b),
+        Ok(other) => Err(EvalError::Failed(format!(
+            "the condition must give true or false, not {other:?}"
+        ))),
+        Err(ExecutionError::NoSuchKey(key)) => Err(EvalError::Missing(key.to_string())),
+        Err(e) => Err(EvalError::Failed(e.to_string())),
+    }
 }
 
 /// CEL type names that may appear as plain identifiers, e.g. `type(x) == int`.
@@ -199,6 +240,51 @@ mod tests {
     fn type_names_are_allowed() {
         let r = analyze("type(inputs.n) == int").unwrap();
         assert!(r.unknown.is_empty(), "{:?}", r.unknown);
+    }
+
+    fn ctx() -> (serde_json::Value, serde_json::Value) {
+        use serde_json::json;
+        (
+            json!({"name": "world", "count": 3, "dry_run": false}),
+            json!({
+                "approve": {"status": "succeeded", "outputs": {"choice": "Approve"}},
+                "lint": {"status": "skipped", "outputs": {}},
+            }),
+        )
+    }
+
+    #[test]
+    fn evaluates_conditions() {
+        let (inputs, steps) = ctx();
+        let eval = |s: &str| evaluate(s, &inputs, &steps);
+        assert_eq!(
+            eval(r#"steps.approve.outputs.choice == "Approve""#),
+            Ok(true)
+        );
+        assert_eq!(eval("!inputs.dry_run && inputs.count > 2"), Ok(true));
+        assert_eq!(eval(r#"steps.lint.status == "succeeded""#), Ok(false));
+        assert_eq!(eval("has(steps.lint.outputs.report)"), Ok(false));
+        // Different types compare as not equal, not as an error.
+        assert_eq!(eval(r#"inputs.count == "3""#), Ok(false));
+    }
+
+    #[test]
+    fn missing_values_and_errors() {
+        let (inputs, steps) = ctx();
+        let eval = |s: &str| evaluate(s, &inputs, &steps);
+        assert!(matches!(
+            eval(r#"steps.lint.outputs.report == "ok""#),
+            Err(EvalError::Missing(_))
+        ));
+        assert!(matches!(
+            eval(r#"steps.gone.status == "ok""#),
+            Err(EvalError::Missing(_))
+        ));
+        assert!(matches!(eval("inputs.name"), Err(EvalError::Failed(_))));
+        assert!(matches!(
+            eval("size(inputs.count) > 1"),
+            Err(EvalError::Failed(_))
+        ));
     }
 
     #[test]
