@@ -1,8 +1,8 @@
 # ADR-005 — Plugin boundary
 
-Status: Accepted
+Status: Accepted (2026-12-12)
 
-Önerilen karar: plugin'ler ayrı süreç olarak çalışır ve stdio üzerinden JSON konuşur. MCP'nin bu sözleşme için yeterli olup olmadığı sözleşme dondurulmadan önce kısa bir spike ile ölçülür.
+Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin protokolü yazılmaz. Her adım kendi server sürecinde çalışır ve timeout'ta süreç grubu öldürülür.
 
 **Context.** “Herkes kendine göre şekillendirir” vaadi, plugin yazmak için Rust bilmeyi gerektirmemelidir. Bir plugin çöktüğünde veya takıldığında motor ve scheduler etkilenmemelidir.
 
@@ -13,32 +13,40 @@ Status: Accepted
 - C) WASM bileşeni: güçlü sandbox, ama araç zinciri ağır ve I/O desteği ek iş gerektirir.
 - D) Plugin = MCP server: mevcut ekosistemi kullanır, ama adım yaşam döngüsü (timeout, iptal, idempotency bildirimi) MCP'nin kapsamında değildir.
 
-**Decision.**
+**Decision.** D seçeneğinin bir türevi (spike'taki olası sonuçlardan A); kararın gerekçesi ve ölçümler aşağıdaki *Tarihçe* bölümündedir.
 
-- B seçilir. Plugin = çalıştırılabilir dosya + manifest (`id`, `version`, `protocol`, bildirilen capability'ler, `idempotent` varsayılanı).
-- Sözleşme: bir istek, bir sonuç (veya event akışı). stdout yalnızca protokoldur, stderr run log'a gider.
-- Her adımın bir `timeout` değeri vardır (motor varsayılanı, adımda geçersiz kılınır). Aşımda process grubu öldürülür.
-- Plugin çökmesi adımı `failed` yapar, `reason: plugin_crashed`.
-- Yerleşik plugin'ler (`shell` dahil) aynı sözleşmeyi süreç içinde uygular. Böylece sözleşme ilk günden kullanılarak denenir.
-- Sık kullanılan servis entegrasyonları ayrı bir mekanizma değil, aynı sözleşmeyi kullanan first-party plugin'lerdir. v1: `shell`, `http` (webhook ve REST), `notify`, `git` (ADR-009). GitHub ve takvim sonraki aşamadadır.
-- Plugin isteğe bağlı `progress` event'i gönderebilir: oran (0–1) ve kısa bir mesaj. Çekirdek bunu UI'ya saniyede en fazla birkaç kez iletir. Bildirmeyen adım belirsiz ilerleme olarak gösterilir (ADR-010).
+- Plugin, stdio üzerinden konuşan bir MCP server'dır. Yanında ince bir manifest (`thymbra-plugin.toml`) durur: `id`, `version`, `command`, `env`, `secrets` ve `secret_env`, `capabilities` → başlatma argümanı eşlemesi (`docs/spec/workspace.md`).
+- Adımın bir tool çağrısıdır: `tool` + `with` argümanları. `structuredContent` adımın `outputs`'u olur (ADR-011).
+- Her adım kendi server sürecinde çalışır. stderr run log'a gider.
+- Her adımın bir `timeout` değeri vardır (workspace varsayılanı, adımda geçersiz kılınır). Aşımda süreç grubu öldürülür; MCP iptaline güvenilmez.
+- Hata eşleme: `isError` sonucu ve JSON-RPC hatası → `failed`, `reason: tool_error`. Süreç çökmesi veya EOF → `failed`, `reason: plugin_crashed`.
+- `idempotent` varsayılanı tool annotation'larından türetilir (`readOnlyHint` → `true`, aksi `false`); bunlar güvenilmeyen ipuçlarıdır ve procedure geçersiz kılabilir (ADR-002).
+- MCP `progress` bildirimi `progress` event'ine eşlenir: oran (0–1) ve kısa mesaj. Çekirdek bunu UI'ya saniyede en fazla birkaç kez iletir; bildirmeyen adım belirsiz ilerleme olarak gösterilir (ADR-010).
+- Yerleşik plugin'ler (`shell`, `http`, `notify`, `git`) çekirdek içindedir ve aynı adım modelini (girdi, `outputs`, hata nedeni, timeout, progress) kullanır. Sık kullanılan servis entegrasyonları ayrı bir mekanizma değil, aynı sözleşmeyi kullanan first-party plugin'lerdir; GitHub ve takvim sonraki aşamadadır.
+- Tek dosyalık basit betikler için plugin yazmak gerekmez: `plugin:shell` kullanılır.
+- `rmcp` istemci crate'i, plugin runner yazılmadan önce ayrıca doğrulanır (spike el yazımı JSON-RPC kullandı).
 
 **Consequences.**
 
-- Her çağrı bir süreç başlatma maliyeti taşır. Sık çağrılan işler için uzun ömürlü plugin modu sonraki aşamaya bırakılır.
-- Spike sonucu D lehine çıkarsa B'nin manifest ve yaşam döngüsü kısmı MCP üzerine taşınabilir.
+- Her adım bir süreç başlatma maliyeti taşır (spike: 162–269 ms). Sık çağrılan işler için uzun ömürlü server modu sonraki aşamaya bırakılır.
+- Plugin yazarı MCP ekosisteminin SDK'larını ve hazır server'larını kullanabilir; Rust bilmesi gerekmez.
+- Plugin'ler v1'de işletim sistemi düzeyinde kısıtlanmaz. `capabilities` yolları yalnızca server destekliyorsa başlatma argümanına çevrilerek uygulanır (ADR-014'teki güvenlik uyarısı bu yüzden vardır).
+
+## Tarihçe
+
+İlk öneri (2026-12-10) B seçeneğiydi: kendi stdio JSON protokolümüz ve `protocol`, `idempotent` alanları olan bir manifest. Sözleşme dondurulmadan önce MCP spike'ı yapılmasına karar verildi. Aşağıdaki notlar o sürecin kaydıdır.
 
 **Laz'ın kararı gereken nokta.** MCP spike'ı (yarım gün) yapılsın mı, yoksa B doğrudan dondurulsun mu?
 
 -Seçimini onaylıyorum dondurulmasın? Birde Plugin desteğinin yanı sıra plugin gerektirmeden sık kullanılan servislerle entegrasyonu düşünebiliriz.
 
-**Karar (2026-12-10).** B kabul, ama sözleşme henüz dondurulmaz: önce yarım günlük MCP spike'ı yapılır, sonuca göre dondurulur. Status bu yüzden Proposed.
+**Karar (2026-12-10).** B kabul, ama sözleşme henüz dondurulmaz: önce yarım günlük MCP spike'ı yapılır, sonuca göre dondurulur.
 
 MCP spike'ı yapılsın. Ama bana önce onun ne olduğunu açıklaman lazım.
 
 **Spike planı (yarım gün, atılık kod).** Soru: plugin'ler kendi protokolümüz yerine MCP server olabilir mi?
 
-1. Rust MCP istemcisiyle 1–2 hazır MCP server'a bağlan, bir tool çağrısını Rutin adımı olarak çalıştır.
+1. Rust MCP istemcisiyle 1–2 hazır MCP server'a bağlan, bir tool çağrısını Thymbra adımı olarak çalıştır.
 2. Ölç: timeout ve süreci öldürme, iptal, `progress` bildirimi, hata eşleme, süreç başlatma maliyeti.
 3. Tool annotation'larının (read-only, destructive, idempotent ipuçları) ADR-002'deki `idempotent` varsayılanına eşlenip eşlenemeyeceğine bak. Bunlar güvenilmeyen ipuçlarıdır; procedure geçersiz kılabilmelidir.
 
@@ -46,7 +54,7 @@ Olası sonuçlar: A) plugin = MCP server, kendi protokolümüz kalkar; B) kendi 
 
 **Spike sonuçları (2026-12-12).** El yazımı bir Rust JSON-RPC istemcisi, resmi örnek MCP server'larına (everything ve filesystem, protokol 2025-06-18) stdio üzerinden bağlandı. rmcp SDK'si test edilmedi, ölçülen protokolün kendisiydi.
 
-| Test | Sonuç | Rutin için anlamı |
+| Test | Sonuç | Thymbra için anlamı |
 | --- | --- | --- |
 | Başlatma maliyeti | Başlatma + initialize 162–269 ms (5 deneme) | Adım başına yeni süreç kabul edilebilir |
 | Annotation'lar | 13/13 ve 14/14 araçta var | ADR-002 `idempotent` varsayılanı doğrudan türetilebilir |
@@ -60,6 +68,6 @@ Olası sonuçlar: A) plugin = MCP server, kendi protokolümüz kalkar; B) kendi 
 
 **Değerlendirme.** MCP; istek, sonuç, yapılandırılmış çıktı, hata, ilerleme ve idempotency ipuçlarını zaten karşılıyor. Eksikleri protokol düzeyinde değil: kesin iptal (süreci öldürerek biz sağlıyoruz) ve başlatma bilgisi, secret bildirimi, sürüm gibi kurulum verisi. Bu yüzden ikinci bir protokolü sürdürmek gereksiz bakım olur.
 
-**Önerilen karar (spike sonrası).** A'nın bir türevi: plugin = MCP server + ince bir Rutin manifest'i (`command`, `env`, `secrets`, `capabilities` → başlatma argümanı eşlemesi, sürüm). Her adım kendi server sürecinde çalışır; timeout'ta süreç grubu öldürülür. Yerleşik plugin'ler (`shell`, `http`, `notify`, `git`) çekirdek içindedir ve aynı adım modelini kullanır. Yazım kolaylığı için tek dosyalık basit betikler `plugin:shell` ile çalışır. rmcp istemcisi uygulama başında ayrıca doğrulanır.
+**Spike sonrası öneri.** A'nın bir türevi: plugin = MCP server + ince bir Thymbra manifest'i (`command`, `env`, `secrets`, `capabilities` → başlatma argümanı eşlemesi, sürüm). Her adım kendi server sürecinde çalışır; timeout'ta süreç grubu öldürülür. Yerleşik plugin'ler (`shell`, `http`, `notify`, `git`) çekirdek içindedir ve aynı adım modelini kullanır. Yazım kolaylığı için tek dosyalık basit betikler `plugin:shell` ile çalışır. rmcp istemcisi uygulama başında ayrıca doğrulanır.
 
-**Karar (2026-12-12).** Kabul: plugin = MCP server + ince Rutin manifest'i. Ayrı bir plugin protokolü yazılmaz; sözleşme MCP üzerine dondurulur.
+**Karar (2026-12-12).** Kabul: plugin = MCP server + ince Thymbra manifest'i. Ayrı bir plugin protokolü yazılmaz; sözleşme MCP üzerine dondurulur.

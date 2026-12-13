@@ -2,11 +2,11 @@
 
 Thymbra is a local-first engine that turns Markdown files into scheduled, recurring
 procedures run by a human, an agent or a plugin. Every run is logged as Markdown.
-Earlier working name: "Rutin" / "Rutin.md" (still used inside the ADR text).
+Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs).
 
 ## Status
 
-Pre-implementation. Decisions live in `docs/adr/` (001–014, all Accepted); file formats and interfaces in `docs/spec/`.
+Pre-implementation. Decisions live in `docs/adr/` (001–016, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
@@ -19,7 +19,11 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - Executors per step: `human`, `agent`, `plugin:<id>`. Approval per step: `approval: none | before | after` (ADR-003).
 - Agents: plan-then-approve; the approved plan becomes a run-scoped permission that can only narrow the procedure's `capabilities` (ADR-004). In v1 the core never launches agents.
 - Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on (ADR-005, spike in `spikes/mcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
-- `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true (ADR-002).
+- `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true; `retry` counts total attempts. An interrupted non-idempotent step waits for a human: retry, mark done or cancel the run (ADR-002).
+- A run with any failed step ends `failed`, even with `on_failure: continue`. A rejected `before` gate skips the step, a rejected `after` gate fails it (ADR-002, ADR-003). A condition reading a missing value is `false` with a warning (ADR-011).
+- Values reach steps through `${{ inputs.x }}`, `${{ steps.id.outputs.k }}`, `${{ secrets.n }}` — paths, not expressions. Shell steps run without a shell by default; `run` is split into arguments before substitution; secrets only via `env` or built-in plugins' `with` (ADR-015).
+- `schedule` requires `tz`; `every <duration>` is aligned to the Unix epoch in UTC (ADR-001).
+- Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows (ADR-016).
 - Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
 - Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
 - v1 UI (Tauri): read-only. Procedure list, validation errors, live run monitor fed by SSE; live step logs open by default. No editors in v1 (ADR-010).
@@ -35,6 +39,8 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 See the end of `docs/adr/README.md`.
 
 ## Open items
+
+- Open decisions A-6 and B-9…B-14 are listed in `docs/adr/README.md` → *Açık kararlar*.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).

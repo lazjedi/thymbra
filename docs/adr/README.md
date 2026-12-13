@@ -1,8 +1,8 @@
 # Architecture Decision Records
 
-Bu kararlar Rust çekirdeği yazılmadan önce alındı. Metinde geçen "Rutin" / "Rutin.md", projenin eski çalışma adıdır; ürün adı Thymbra.
+Bu kararlar Rust çekirdeği yazılmadan önce alındı. Projenin eski çalışma adı "Rutin" / "Rutin.md" idi; metinler Thymbra adıyla güncellendi, yalnızca Laz'ın alıntılanan notları olduğu gibi bırakıldı.
 
-Bu doküman, Rutin.md çekirdeğini (Rust) yazmaya başlamadan önce kapanması gereken çekirdeği şekillendiren kararları kayıt altına alır. Bir karar Laz kabul edene kadar çekirdeğe girmez. Güncel durum aşağıdaki tablodadır.
+Bu doküman, Thymbra çekirdeğini (Rust) yazmaya başlamadan önce kapanması gereken çekirdeği şekillendiren kararları kayıt altına alır. Bir karar Laz kabul edene kadar çekirdeğe girmez. Güncel durum aşağıdaki tablodadır.
 
 Kapsam: ilk aşama yalnızca desktop, mobil yok. Çekirdek ve özellik kapsamı daraltılmaz. Tek çekirdeğin üstünde üç ince yüz durur: MCP, CLI ve local HTTP. Felsefe local-first: dosyalar ve veri kullanıcıya aittir. Terimler İngilizce yazılır. Workspace'i tek cihaz çalıştırır; çok cihazlı zamanlama ve tam dosya şifreleme kapsam dışıdır.
 
@@ -24,15 +24,20 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 | [012](012-agent-step-claiming.md) | Agent step claiming | Accepted |
 | [013](013-procedure-file-format.md) | Procedure file format | Accepted |
 | [014](014-v1-product-defaults.md) | v1 product defaults | Accepted |
+| [015](015-value-interpolation.md) | Value interpolation | Accepted |
+| [016](016-repository-layout-and-tooling.md) | Repository layout and tooling | Accepted |
 
 ## Rust çekirdeğine başlama kriterleri
 
 Çekirdeğe başlamak için tüm ADR'ler Accepted olmalı, ya da açıkça ertelenip belgelenmiş bir varsayılana bağlanmalıdır.
 
-- [x] Tüm ADR'ler (001–014) Accepted veya belgelenmiş varsayılanla ertelenmiş
+- [x] Tüm ADR'ler (001–016) Accepted veya belgelenmiş varsayılanla ertelenmiş
 - [x] Spec'ler yazılmış: `docs/spec/` (procedure format, workspace, run log, interfaces)
-- [ ] Scheduling için test planı yazılmış (DST, uyku/uyanma, saat değişimi, örtüşme)
-- [ ] Walking skeleton senaryosu tanımlanmış: bir `human` ve bir `plugin:shell` adımı, zamanlanır, çalışır, loglanır, CLI ile tamamlanır
+- [x] Scheduling için test planı yazılmış: [`docs/testing/scheduling-test-plan.md`](../testing/scheduling-test-plan.md)
+- [x] Walking skeleton senaryosu tanımlanmış: [`docs/testing/walking-skeleton.md`](../testing/walking-skeleton.md)
+- [ ] Açık karar A-6 kapanmış (CLI/MCP ↔ daemon bağlantısı, oturum açılışında başlatma)
+- [ ] B grubu kararları kapanmış veya belgelenmiş varsayılana bağlanmış (uygulama sırası 5'ten önce yeterli)
+- [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), `rmcp` istemcisi (sıra 5'ten önce)
 
 **Önerilen uygulama sırası.**
 
@@ -45,3 +50,18 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 7. Local HTTP yüzü, token ve Origin kontrolüyle (ADR-004)
 8. MCP yüzü
 9. Tauri UI: run izleme ve prosedür listesi (ADR-010)
+
+## Açık kararlar
+
+Kodlamaya başlamadan önce kapanacak kararlar. Kapanan her karar ilgili ADR'ye veya yeni bir ADR'ye işlenir ve buradan silinir.
+
+**A-6 — CLI ve MCP sürecinin daemon'a bağlanması, daemon'un başlatılması.** Daemon workspace kilidini tutarken kısa ömürlü `thymbra` komutlarının ve agent istemcisinin başlattığı `thymbra mcp` sürecinin daemon'a nasıl bağlanacağı; daemon çalışmıyorsa ne olacağı; daemon'u oturum açılışında kimin başlatacağı. Sıra 4'ten (CLI) önce kapanmalı.
+
+**B grubu — plugin, agent ve MCP aşamasından önce (sıra 5–8).**
+
+- **B-9 Agent planının denetimi.** Agent kendi araçlarını Thymbra'dan geçmeden kullanır; plan onayı ve "agent secret'ı kullanır ama okuyamaz" kuralı (ADR-004, ADR-008) şu an uygulanamıyor. Öneri: agent'ın plugin'leri Thymbra üzerinden çağırdığı bir `call_tool` MCP aracı; agent'ın kendi araçları için sınırın beyan niteliğinde olduğunun açıkça yazılması.
+- **B-10 Procedure onayı.** ADR-004'teki birinci seviye onayın komutu ve saklandığı yer. Öneri: kullanıcı yapılandırma klasörü, `thymbra approve-procedure <id>`, log'da `what: procedure`.
+- **B-11 `plan_approval: once` karşılaştırması.** Öneri: yeni plan onaylı planın alt kümesiyse otomatik geçer, değilse yeniden onay.
+- **B-12 Lease'i düşen agent adımı.** Öneri: yeniden üstlenilmeden önce ADR-002'deki yarım adım kuralı uygulanır (`idempotent: false` ise önce insana sorulur).
+- **B-13 Plugin güven hash'i.** Şu an yalnızca manifest hash'ine bağlı (ADR-014). Öneri: plugin klasörünün tamamı.
+- **B-14 `plugin:shell` ve capability'ler.** v1'de sandbox olmadığı için `read`/`write` shell adımında uygulanamaz. Öneri: spec ve UI bunu açıkça söyler; sandbox sonraki aşamada.

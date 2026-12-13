@@ -19,7 +19,8 @@ Karar: adımlar her zaman yukarıdan aşağı, sırayla çalışır. `when:` ko�
 - Koşul yalnızca kendinden önceki adımların çıktılarına ve run girdilerine bakabilir.
 - Koşul dili küçük ve yan etkisizdir: karşılaştırma ile `and`, `or`, `not`. Kendi dilimizi yazmak yerine hazır bir ifade dili (örneğin CEL) değerlendirilir; Rust desteği spike'ta doğrulanır.
 - İnsan adımı seçim alabilir (örneğin Onayla / Reddet). Seçim, sonraki adımların `when:` koşullarında kullanılır.
-- `on_failure: stop | continue`, varsayılan `stop`. Başka bir adıma yönlendiren hata handler'ı yoktur.
+- Var olmayan bir değere bakan koşul (atlanmış adımın çıktısı, adımın üretmediği bir anahtar) hata vermez, `false` döner ve log'a bir uyarı düşer. Böylece "önceki adım atlandıysa bu da atlansın" doğal olarak çalışır.
+- `on_failure: stop | continue`, varsayılan `stop`. Başka bir adıma yönlendiren hata handler'ı yoktur. `stop` ile kalan adımlar `skipped` olur (`reason: upstream_failed`). `continue` run sonucunu değiştirmez: başarısız adımı olan run `failed` biter (ADR-002).
 - Paralel adım grupları, `foreach` ve hata handler'ları sonraki aşamada değerlendirilir. Format, bunları sonradan kırılmadan eklemeye uygun tutulur.
 
 **Consequences.**

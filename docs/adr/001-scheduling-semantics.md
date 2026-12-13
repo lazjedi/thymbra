@@ -18,7 +18,9 @@ Status: Accepted
 - Procedure başına `overlap: skip | queue | allow`, varsayılan `skip`. Atlanan occurrence log'a `skipped` ve nedeniyle yazılır, sessizce kaybolmaz.
 - Schedule, yerel duvar saati + IANA tz id olarak dosyada açıkça yazılır. Run log UTC anını, tz id'yi ve yerel saati saklar.
 - DST: var olmayan yerel saat (ileri geçiş) boşluktan sonraki ilk geçerli ana kayar. Çift geçen saat (geri geçiş) bir kez çalışır.
-- v1 grammar yalnızca cron ve `every:` kısayoludur. rrule v1 dışıdır.
+- v1 grammar yalnızca cron ve `every <süre>` kısayoludur. rrule v1 dışıdır.
+- `schedule` yazılmış bir procedure'da `tz` zorunludur; yoksa doğrulama hatası verir (2026-12-13). Sistem saat dilimine sessizce düşmek, bilgisayarın saat dilimi değişince rutinin kaymasına yol açar.
+- `every <süre>` duvar saatine değil, mutlak süreye bağlıdır ve Unix epoch'una (UTC) hizalanır: occurrence'lar `k × süre` anlarıdır (ör. `every 6h` → 00:00, 06:00, 12:00, 18:00 UTC). DST'den etkilenmez, geç çalışan bir run sonraki anı kaydırmaz ve hiçbir durum saklamak gerekmez; çekirdek yeniden başlasa da aynı anları hesaplar. Kaçırılan anlar `missed` kuralına göre son run log'unun `scheduled_for` değerinden bulunur. Yerel saate bağlı bir zaman isteyen kullanıcı cron kullanır.
 
 **Consequences.**
 

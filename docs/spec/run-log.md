@@ -1,6 +1,6 @@
 # Run log format — v1
 
-Status: Draft for implementation. Decisions: ADR-002 (states), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-012 (agent claims).
+Status: Draft for implementation. Decisions: ADR-002 (states), ADR-003 (approval), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-011 (conditions), ADR-012 (agent claims), ADR-015 (interpolation).
 
 ## Location and naming
 
@@ -64,17 +64,28 @@ attempt: 1
 | `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
 | `approved` / `rejected` | `step`, `what`: `plan` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` |
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
+| `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
 | `step_succeeded` | `step`, `attempt`, `outputs`, `output_file`? |
-| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `interrupted` \| `rejected`, `message` |
+| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value`, `message` |
 | `step_retry_scheduled` | `step`, `next_attempt`, `at` |
-| `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` |
+| `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` \| `rejected` |
+| `warning` | `step`?, `message` (e.g. a condition read a missing value) |
 | `run_succeeded` / `run_failed` / `run_cancelled` | `reason`? |
 
 `progress` events are sent live over SSE only and are not written to the log.
 
 ## State derivation
 
-Run and step states are computed by replaying events in `seq` order; they are never stored separately. On startup the core replays every unfinished run: a step left `started` without a result becomes `step_failed` with `reason: interrupted` if `idempotent: false`, or is retried if `idempotent: true` (ADR-002).
+Run and step states are computed by replaying events in `seq` order; they are never stored separately.
+
+On startup the core replays every unfinished run. A step left `started` without a result (ADR-002):
+
+- `idempotent: true` → `step_retry_scheduled`, then a new attempt (counts against `retry`).
+- `idempotent: false` → `step_waiting` with `reason: interrupted`. The run stays open until a human sends `interruption_resolved`: `retry` starts a new attempt, `mark_done` records `step_succeeded` with empty `outputs`, `cancel_run` ends the run with `run_cancelled`.
+
+Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`.
+
+Run result (ADR-002): `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
 
 ## Versioning
 

@@ -12,4 +12,6 @@ Karar: çekirdek agent başlatmaz (ADR-004). Bir `executor: agent` adımına sı
 4. Onaydan sonra adım `running` olur. Agent ilerleme ve log gönderir, sonunda `outputs` ile sonucu bildirir.
 5. Bağlı agent yoksa adım bekler ve kullanıcıya bildirim gider (ADR-010).
 
-**Açık kalanlar.** Üstlenen agent'ın bağlantısı koparsa adımın ne kadar sonra yeniden üstlenilebilir hâle geleceği (lease süresi) spec'te belirlenir. Testlerde akış değişirse bu ADR revize edilir.
+**Lease.** Üstlenme bir lease'dir: varsayılan süre 5 dakika, agent 1 dakikada bir `heartbeat` gönderir (`thymbra.toml` → `[agents]`, `docs/spec/workspace.md`). Heartbeat gelmeyen lease düşer. Lease düştükten sonra adımın yeniden üstlenilip üstlenilemeyeceği, `idempotent` kuralıyla birlikte B grubunda kararlaştırılacak (bkz. `README.md` → Açık kararlar).
+
+Testlerde akış değişirse bu ADR revize edilir.

@@ -2,7 +2,7 @@
 
 Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`).
 
-All three faces call the same core API. Rule that holds everywhere: **approvals are never exposed over MCP.** An agent cannot approve its own plan; approvals come only from the UI, CLI or HTTP.
+All three faces call the same core API. Rule that holds everywhere: **human decisions are never exposed over MCP.** An agent cannot approve or reject a plan or gate, and cannot resolve an interrupted step; these come only from the UI, CLI or HTTP.
 
 ## CLI — `thymbra`
 
@@ -17,13 +17,14 @@ All three faces call the same core API. Rule that holds everywhere: **approvals 
 | `show <run>` | Show a run's steps, outputs and log |
 | `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan or `before`/`after` gate |
 | `complete <run> <step> [--choice x]` | Finish a human step |
+| `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
 | `cancel <run>` | Cancel a run |
 | `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
 | `plugin add <path> \| list \| trust <id>` | Install and trust local plugins |
 | `daemon start \| stop \| status` | Control the background core |
 | `migrate` | Upgrade run log schema after a backup |
 
-If the daemon is not running, commands that need the core take the workspace lock and run it in-process (ADR-007).
+If the daemon is not running, commands that need the core take the workspace lock and run it in-process (ADR-007). How the CLI and the MCP process reach a running daemon, and who starts the daemon at login, is an open decision (A-6 in `docs/adr/README.md`).
 
 ## MCP — stdio server for agents
 
@@ -45,5 +46,5 @@ Tools never return secret values. Tool annotations declare `readOnlyHint` accura
 ## Local HTTP
 
 - Binds to `127.0.0.1` only. Requires `Authorization: Bearer <token>` from the user config folder. Rejects requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>` or whose `Origin` is not the Thymbra UI (ADR-004).
-- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete}`, `/runs/{id}/cancel`, `/secrets` (names only).
+- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete|resolve}`, `/runs/{id}/cancel`, `/secrets` (names only).
 - `GET /events` — Server-Sent Events stream of all run events, including live `progress` and step output lines. Clients rebuild state from `GET /runs/{id}` after reconnecting (ADR-010).

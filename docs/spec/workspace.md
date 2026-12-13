@@ -31,7 +31,7 @@ retention_days = 365        # 0 = keep forever
 plugin_timeout = "30m"      # plugin and shell steps
 agent_timeout = "2h"        # counted from claim
 human_remind_after = "24h"  # human steps have no timeout unless set
-retry_attempts = 3          # idempotent steps only
+retry_attempts = 3          # total attempts incl. the first; idempotent steps only
 retry_backoff = "30s"       # doubled after each attempt
 
 [agents]
