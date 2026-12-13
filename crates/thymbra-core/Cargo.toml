@@ -17,12 +17,29 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
+shlex = "2.0.1"
 thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "macros", "process", "io-util", "time", "sync", "fs"] }
 toml = "1.2.3"
 ulid = { version = "3.0.0", features = ["serde"] }
 
 [lints]
 workspace = true
 
+# A helper program for the `plugin:shell` tests (tests/shell.rs); not part of
+# Thymbra itself.
+[[bin]]
+name = "thymbra-test-helper"
+path = "test-helper/main.rs"
+test = false
+doc = false
+
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "test-util"] }
+
+[target."cfg(unix)".dependencies]
+process-wrap = { version = "11.1.0", features = ["tokio1", "process-group"] }
+
+[target."cfg(windows)".dependencies]
+process-wrap = { version = "11.1.0", features = ["tokio1", "job-object"] }

@@ -7,6 +7,7 @@
 
 mod event;
 mod path;
+pub mod store;
 mod writer;
 
 pub use event::*;

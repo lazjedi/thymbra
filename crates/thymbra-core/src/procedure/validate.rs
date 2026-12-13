@@ -664,6 +664,11 @@ fn check_step(
             }
         } else {
             refs.template(d, line, &f("run"), &run.value, Some(NO_SECRETS_IN_RUN));
+            if let Err(e) = crate::plugins::shell::split_command(&run.value) {
+                d.error(line, &f("run"), e.to_string()).hint(
+                    "quote with ' or \", and write Windows paths with `/` or in single quotes: backslashes escape",
+                );
+            }
         }
     }
     for (name, value) in &raw.env {
