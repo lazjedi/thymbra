@@ -38,4 +38,4 @@ See the end of `docs/adr/README.md`.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).
-- CLI binary name (`thymbra`?) is not decided; ADRs still say `rutin`.
+- CLI binary name is `thymbra` (ADR-014).

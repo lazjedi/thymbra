@@ -16,7 +16,7 @@ Status: Accepted
 
 - Değerler OS keychain'inde durur: macOS Keychain, Windows Credential Manager, Linux Secret Service.
 - Procedure secret'ı yalnızca adıyla anar, örneğin `secret: github_token`.
-- Yönetim `rutin secret set | list | rm` komutları ve UI ile yapılır. Listeleme yalnızca adları gösterir.
+- Yönetim `thymbra secret set | list | rm` komutları ve UI ile yapılır. Listeleme yalnızca adları gösterir.
 - MCP ve HTTP yüzleri secret değerini asla döndürmez. Agent secret'ı kullanabilir ama okuyamaz.
 - Plugin secret'ı yalnızca adımın `capabilities` bloğunda bildirildiyse alır. İletim stdin veya ortam değişkeniyle olur, komut satırı argümanıyla olmaz.
 - Çekirdek, bilinen secret değerlerini log'a yazmadan önce `***` ile maskeler.
