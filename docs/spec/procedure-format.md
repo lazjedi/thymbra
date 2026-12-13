@@ -122,6 +122,14 @@ run: npm publish --access public | tee publish.txt
 
 `<number><unit>` with unit `s`, `m`, `h`, `d`, e.g. `90s`, `30m`, `2h`, `1d`.
 
+### Cron expressions
+
+Five fields separated by spaces: minute (`0–59`), hour (`0–23`), day of month (`1–31`), month (`1–12` or `JAN–DEC`), day of week (`0–7` or `SUN–SAT`; `0` and `7` are Sunday). Names are case-insensitive. Each field is `*`, a value, a range `a-b`, a step `*/n`, `a-b/n` or `a/n` (from `a` to the end), or a comma list of these. Ranges must not run backwards. Shortcuts such as `@daily` are not supported.
+
+Day of month and day of week follow classic cron: when both fields are restricted (neither starts with `*`), a day matches if **either** matches, so `0 0 1 * MON` fires on the 1st and on every Monday. Otherwise only the restricted field counts.
+
+Quote the value in YAML: `schedule: "0 9 * * MON"` (a value starting with `*` is a YAML alias).
+
 ### Conditions (`when`)
 
 Expression language: CEL, evaluated with the `cel` crate (spike in `spikes/cel/`, ADR-011). Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`; functions from the CEL standard library such as `has()`, `size()`, `startsWith()`, `contains()`. No extensions. Available names:

@@ -6,8 +6,9 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Pre-implementation. Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
-Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
+Implementation started. Step 1 (workspace, procedure and run log parsers) is in `crates/thymbra-core`; `thymbra-faces` and the `thymbra` binary are empty placeholders until step 4.
+Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
+Read `docs/adr/README.md` first; it has the index and the implementation order.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
 
@@ -43,6 +44,7 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - Code, identifiers, file formats and docs terminology in English. Conversation with Laz is in Turkish.
 - Laz writes vanilla JavaScript; keep Rust code small, well commented and well tested so he can review it.
 - Test scheduling with a fake clock (DST, sleep/wake, clock changes, overlap).
+- Before pushing: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (what CI runs, `.github/workflows/ci.yml`).
 
 ## Implementation order
 
@@ -50,6 +52,5 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- No open decisions. Start with implementation order step 1.
-- Delete the temporary workflows `.github/workflows/spike-ipc.yml` and `spike-rmcp.yml` when the core's own CI is added (ADR-016).
+- No open decisions. Next: implementation order step 2 (run state machine and append-only log writer).
 - CLI binary name is `thymbra` (ADR-014).
