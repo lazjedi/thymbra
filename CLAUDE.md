@@ -46,4 +46,5 @@ See the end of `docs/adr/README.md`.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).
+- Validate an IPC crate for Unix sockets and Windows named pipes (candidate `interprocess`, ADR-017).
 - CLI binary name is `thymbra` (ADR-014).

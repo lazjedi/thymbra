@@ -40,7 +40,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] A-6: CLI/MCP ↔ daemon bağlantısı (ADR-017)
 - [x] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma (ADR-017)
 - [x] B grubu: agent çağrıları (ADR-018), procedure onayı ve `once` planı (ADR-004), lease (ADR-012), plugin güveni (ADR-014), shell sınırı (ADR-004, ADR-005)
-- [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), `rmcp` istemcisi (sıra 5'ten önce)
+- [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), IPC crate'i (aday `interprocess`, sıra 4'ten önce, ADR-017), `rmcp` istemcisi (sıra 5'ten önce)
 
 **Önerilen uygulama sırası.**
 
