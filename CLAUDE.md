@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Implementation started. Step 1 (workspace, procedure and run log parsers) is in `crates/thymbra-core`; `thymbra-faces` and the `thymbra` binary are empty placeholders until step 4.
+Implementation started. Steps 1–2 are in `crates/thymbra-core`: workspace, procedure and run log parsers; the run state machine (`run/`, sans-IO: events through an `EventSink`, work returned as `Effect`s) and the append-only log writer (`runlog/writer.rs`); `thymbra-faces` and the `thymbra` binary are empty placeholders until step 4.
 Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the implementation order.
 
@@ -52,5 +52,5 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- No open decisions. Next: implementation order step 2 (run state machine and append-only log writer).
+- No open decisions. Next: implementation order step 3 (scheduler with a fake clock and the test matrix).
 - CLI binary name is `thymbra` (ADR-014).
