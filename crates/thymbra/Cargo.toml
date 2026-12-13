@@ -1,0 +1,19 @@
+[package]
+name = "thymbra"
+description = "Thymbra CLI and daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "thymbra"
+path = "src/main.rs"
+
+[dependencies]
+# Added with implementation step 4 (CLI, daemon, IPC).
+
+[lints]
+workspace = true

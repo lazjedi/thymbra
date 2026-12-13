@@ -72,7 +72,7 @@ attempt: 1
 | `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
 | `step_succeeded` | `step`, `attempt`, `outputs`, `output_file`? |
 | `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value` \| `condition_error` \| `agent_failed` (the agent called `fail_step`) \| `cancelled`, `message` |
-| `step_retry_scheduled` | `step`, `next_attempt`, `at` |
+| `step_retry_scheduled` | `step`, `next_attempt`, `retry_at` (when the next attempt is due; the event's own `at` is when it was recorded) |
 | `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` \| `rejected` |
 | `warning` | `step`?, `message` (e.g. a condition read a missing value) |
 | `run_succeeded` / `run_failed` / `run_cancelled` | `reason`? |

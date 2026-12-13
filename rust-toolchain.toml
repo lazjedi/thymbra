@@ -1,0 +1,4 @@
+# Pinned stable toolchain; raised deliberately (ADR-016).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
