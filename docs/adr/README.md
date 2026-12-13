@@ -22,6 +22,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 | [010](010-v1-ui-kapsami-ve-canli-run-izleme.md) | v1 UI kapsamı ve canlı run izleme | Accepted |
 | [011](011-kontrol-akisi-dogrusal-sira-ve-kosullu-adimlar.md) | Kontrol akışı: doğrusal sıra ve koşullu adımlar | Accepted |
 | [012](012-agent-step-claiming.md) | Agent step claiming | Accepted |
+| [013](013-procedure-file-format.md) | Procedure file format | Accepted |
 
 ## Rust çekirdeğine başlama kriterleri
 
