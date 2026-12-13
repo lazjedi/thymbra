@@ -1,0 +1,25 @@
+# The core's CI (ADR-016): fmt, clippy and tests on Linux, macOS and Windows.
+# spikes/ is outside the Cargo workspace and not built here.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # rustup is preinstalled; with no argument it installs the toolchain
+      # pinned in rust-toolchain.toml, with rustfmt and clippy.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

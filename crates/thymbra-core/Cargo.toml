@@ -1,0 +1,27 @@
+[package]
+name = "thymbra-core"
+description = "Thymbra core: file formats, validation, run state machine, scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+cel = "0.16"
+indexmap = { version = "2.15.0", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+toml = "1.2.3"
+ulid = { version = "3.0.0", features = ["serde"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,15 @@
+[package]
+name = "thymbra-faces"
+description = "Thymbra faces: MCP, local HTTP and daemon IPC on top of thymbra-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Added with implementation step 4 (CLI, daemon, IPC).
+
+[lints]
+workspace = true

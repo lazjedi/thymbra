@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/thymbra-core", "crates/thymbra-faces", "crates/thymbra"]
+# spikes/ is throwaway code and stays outside the workspace (ADR-016).
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"  # MSRV = the pinned toolchain (ADR-016)
+license = "Apache-2.0"
+repository = "https://github.com/lazjedi/thymbra"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Keep the default set; CI runs clippy with -D warnings (ADR-016).
