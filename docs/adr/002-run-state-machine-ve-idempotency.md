@@ -16,7 +16,7 @@ Status: Accepted
 
 - Run state'leri: `pending`, `running`, `waiting`, `succeeded`, `failed`, `cancelled`, `skipped`. `waiting` insan girdisi, onay, agent veya yarım kalan adım için karar beklemektir.
 - Her adım tamamlanınca run log'a eklenir (append-only). Çökme sonrası motor son tamamlanan adımdan sonrasını yeniden değerlendirir.
-- Adımın `idempotent` varsayılanı capability'lerinden türetilir: yalnızca okuyan adım `true`, yazan veya dış etkisi olan adım `false`. Adım bu değeri açıkça geçersiz kılabilir. Otomatik retry yalnızca `true` adımlarda çalışır.
+- Adımın `idempotent` varsayılanı capability'lerinden türetilir: yalnızca okuyan adım `true`, yazan veya dış etkisi olan adım `false`. Adım bu değeri açıkça geçersiz kılabilir. Otomatik retry yalnızca `true` adımlarda çalışır. Capability'ler uygulanamayan executor'larda varsayılan türetilmez, `false`'tur: `plugin:shell` her zaman `false` başlar (ADR-004, v1'de sandbox yok). Executor başına tam liste `docs/spec/procedure-format.md` içindedir.
 - Yarım kalan adım (çekirdek çöktü, süreç öldü, bilgisayar kapandı): `idempotent: true` ise yeni bir attempt ile yeniden denenir. `idempotent: false` ise adım `waiting` olur (`reason: interrupted`) ve insana üç seçenek sunulur: tekrar çalıştır, tamamlandı say, run'ı iptal et. Run bu sırada `failed` olmaz.
 - Her retry aynı run içinde yeni bir `attempt` olarak loglanır. `retry` toplam deneme sayısıdır, ilk deneme dahil.
 - Run sonucu: tüm adımlar `succeeded` veya `skipped` ise run `succeeded` olur. `on_failure: continue` ile geçilen başarısız bir adım dahil, en az bir adım `failed` ise run `failed` olur. `continue` yalnızca sonraki adımların çalışmasını sağlar, sonucu değiştirmez.

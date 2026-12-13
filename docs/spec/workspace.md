@@ -14,7 +14,7 @@ my-workspace/
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
-- On macOS and Linux the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` and `.thymbra/daemon.json` points to it. On Windows a named pipe is used instead (ADR-017).
+- On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` and `.thymbra/daemon.json` points to it. On Windows a named pipe is used instead (ADR-017).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
 ## `thymbra.toml`
@@ -79,7 +79,7 @@ id = "weather"
 version = "0.1.0"
 command = ["node", "index.js"]   # starts an MCP server on stdio
 env = { UNITS = "metric" }
-secrets = ["weather_api_key"]    # passed as env vars named in `secret_env`
+secrets = ["weather_api_key"]    # passed as env vars named in `secret_env`; each must be in the step's `secrets`
 secret_env = { weather_api_key = "WEATHER_API_KEY" }
 
 # Optional: map procedure capabilities onto server launch arguments

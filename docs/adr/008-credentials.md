@@ -17,7 +17,7 @@ Status: Accepted
 - Değerler OS keychain'inde durur: macOS Keychain, Windows Credential Manager, Linux Secret Service.
 - Procedure secret'ı yalnızca adıyla anar: adımın `secrets: [github_token]` listesi ve `${{ secrets.github_token }}` referansı (ADR-015).
 - Yönetim `thymbra secret set | list | rm` komutları ve UI ile yapılır. Listeleme yalnızca adları gösterir.
-- MCP ve HTTP yüzleri secret değerini asla döndürmez. Agent secret'ı kullanabilir ama okuyamaz.
+- MCP ve HTTP yüzleri secret değerini asla döndürmez. Agent secret'ı kullanabilir ama okuyamaz: secret yalnızca `call_tool` üzerinden yapılan çağrılara çekirdek tarafından yerleştirilir (ADR-018).
 - Plugin secret'ı yalnızca adımın `secrets` listesinde bildirildiyse ve liste procedure `capabilities.secrets` tavanının içindeyse alır. İletim stdin veya ortam değişkeniyle olur, komut satırı argümanıyla olmaz.
 - Çekirdek, bilinen secret değerlerini log'a yazmadan önce `***` ile maskeler.
 - OAuth refresh token'larını yalnızca çekirdek yeniler ve keychain'e yazar.

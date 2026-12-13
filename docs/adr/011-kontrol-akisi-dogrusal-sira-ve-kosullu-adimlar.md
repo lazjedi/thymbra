@@ -31,3 +31,15 @@ Karar: adımlar her zaman yukarıdan aşağı, sırayla çalışır. `when:` ko�
 - Test matrisine koşul kombinasyonları eklenir.
 
 **Karar (2026-12-11).** Doğrusal sıra, `when:` ile atlanabilir adımlar ve insan seçimi kabul edildi. Tam doğrusal model onay/ret akışını yazamadığı için, tam dallanma ise devam etme mantığını ve UI'yı gereksiz zorlaştırdığı için seçilmedi.
+
+**CEL spike (2026-12-13).** `cel` crate'i (cel-rust, 0.16; eski adı `cel-interpreter`) denendi, ayrıntılar `spikes/cel/README.md` içinde.
+
+- Tüm koşul biçimleri çalıştı: karşılaştırma, `&&`, `||`, `!`, `in [..]`, `has()`, `size()`, `startsWith()`. Sonuç her zaman `bool`.
+- Mantık operatörleri kelime değil semboldür: `and`/`or`/`not` sözdizimi hatası verir. Yukarıdaki "and, or, not" ifadesi kavramı anlatır; yazım `&&`, `||`, `!` şeklindedir.
+- `steps.<id>` referansları AST üzerinde ~30 satırlık bir yürüyüşle bulunur; böylece "yalnızca önceki adımlar" kuralı doğrulama anında denetlenir.
+- Eksik değer ayrı bir hata türüyle (`NoSuchKey`) gelir; yukarıdaki "`false` + uyarı" kuralı doğrudan uygulanır. Açık kontrol için `has()` vardır.
+- Farklı tiplerin karşılaştırması hata değil `false` verir (`inputs.count == "3"`). Bu bilinçli bir CEL kuralıdır; dokümanda yazılır.
+- Sözdizimi hataları satır ve sütunla raporlanır. Derleme + değerlendirme ≈ 42 µs, yalnızca değerlendirme ≈ 1 µs.
+- YAML tarafında iki tuzak çıktı: `!` ile başlayan koşul YAML tag'i, içinde `: ` geçen koşul mapping sanılır. Bu koşullar tırnak içinde yazılır; doğrulayıcı ipucu verir.
+
+**Karar (2026-12-13).** `when:` dili CEL'dir, `cel` crate'i ile, yalnızca standart kütüphane (eklenti yok). Eksik değer dışındaki değerlendirme hataları (ör. yanlış tipe uygulanan fonksiyon) adımı `failed` yapar, `reason: condition_error`; sessizce `false` sayılmaz.

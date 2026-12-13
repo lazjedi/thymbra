@@ -6,7 +6,7 @@ Karar: çekirdek agent başlatmaz (ADR-004). Bir `executor: agent` adımına sı
 
 **Akış.**
 
-1. Adım `waiting` olur, `reason: needs_agent` ve bir `needs_agent` event'i üretir.
+1. Adım `waiting` olur ve bir `step_waiting` event'i üretir (`reason: needs_agent`).
 2. MCP yüzüne bağlı bir agent bekleyen agent adımlarını listeler ve birini üstlenir (claim). Bir adımı aynı anda yalnızca bir agent üstlenebilir.
 3. Agent planını sunar. Plan onayı ADR-004'e göre işler (`plan_approval: per_run | once`).
 4. Onaydan sonra adım `running` olur. Agent ilerleme ve log gönderir, sonunda `outputs` ile sonucu bildirir.

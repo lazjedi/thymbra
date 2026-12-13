@@ -22,7 +22,7 @@ Status: Accepted
 **Consequences.**
 
 - Tek runner cihaz kuralı sayesinde git bir kilit veya senkron mekanizması gibi kullanılmaz.
-- Push hatası run'ı başarısız yapmaz; ayrı bir uyarı event'i üretir.
+- `auto_commit` sırasındaki commit veya push hatası run'ı başarısız yapmaz; ayrı bir `warning` event'i üretir. Buna karşılık bir `plugin:git` adımında push hatası, her adım hatası gibi adımı `failed` yapar.
 
 **Laz'ın kararı gereken nokta.** `git.auto_commit` varsayılan olarak kapalı mı olsun?
 

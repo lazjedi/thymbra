@@ -40,14 +40,18 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] A-6: CLI/MCP ↔ daemon bağlantısı (ADR-017)
 - [x] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma (ADR-017)
 - [x] B grubu: agent çağrıları (ADR-018), procedure onayı ve `once` planı (ADR-004), lease (ADR-012), plugin güveni (ADR-014), shell sınırı (ADR-004, ADR-005)
-- [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), IPC crate'i (aday `interprocess`, sıra 4'ten önce, ADR-017), `rmcp` istemcisi (sıra 5'ten önce)
+- [x] CEL spike'ı: `cel` crate'i kabul (ADR-011, `spikes/cel/`)
+- [x] IPC crate'i: `interprocess` kabul, üç işletim sisteminde denendi (ADR-017, `spikes/ipc/`)
+- [ ] YAML crate'i: hata mesajlarında alan düzeyinde satır numarası için kaynak konumu veren bir ayrıştırıcı seçilmeli (sıra 1'in ilk işi; `serde_yaml` artık bakımda değil)
+- [ ] `rmcp` istemcisi (sıra 5'ten önce)
+- [ ] Açık karar C-1 (sıra 3'ten önce)
 
 **Önerilen uygulama sırası.**
 
 1. Workspace, procedure ve run log ayrıştırıcıları (ADR-006, ADR-007)
 2. Run state machine ve append-only log, scheduler olmadan (ADR-002)
 3. Fake clock'lu scheduler ve test matrisi (ADR-001)
-4. CLI yüzü ve `plugin:shell`. Tauri'den önce kendi gerçek rutinlerinle bir süre kullanımı öneririm
+4. CLI yüzü, daemon ve IPC (ADR-017), `plugin:shell`. Tauri'den önce kendi gerçek rutinlerinle bir süre kullanımı öneririm
 5. Plugin protokolü (ADR-005)
 6. Secrets store ve first-party plugin'ler: `http`, `notify`, `git` (ADR-008, ADR-009)
 7. Local HTTP yüzü, token ve Origin kontrolüyle (ADR-004)
@@ -56,4 +60,11 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 
 ## Açık kararlar
 
-Şu an açık karar yok. Yeni bir karar gerektiğinde burada listelenir; kapandığında ilgili ADR'ye işlenir ve buradan silinir.
+Yeni bir karar gerektiğinde burada listelenir; kapandığında ilgili ADR'ye işlenir ve buradan silinir.
+
+**C-1 — Atlanan occurrence'ların kaydı (sıra 3'ten önce).** ADR-001 "atlanan occurrence log'a yazılır, sessizce kaybolmaz" diyor, run log spec'i de `run_skipped` event'ini tanımlıyor. Ama her atlanan occurrence için ayrı bir run dosyası açılırsa, `every 1m` bir rutin bir gün boyunca insan adımında beklediğinde (`overlap: skip`) 1440 dosya oluşur; bilgisayar 8 saat uyuduğunda `missed: skip` ile 480 dosya daha.
+
+Öneri:
+- `overlap` ile atlanan occurrence, yeni dosya açmaz: onu engelleyen run'ın log'una bir `occurrence_skipped` event'i eklenir (`scheduled_for`, `reason: overlap`). UI bunu o run'ın üstünde gösterir.
+- `missed: skip` ile atlanan occurrence'lar her uyanışta tek bir `run_skipped` dosyasında toplanır: `reason: missed`, `count`, `first`, `last`.
+- Scheduler, "zaten değerlendirildi" bilgisini bu kayıtlardan da okur; böylece aynı aralık iki kez işlenmez.

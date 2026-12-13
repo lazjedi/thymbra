@@ -14,7 +14,7 @@ Status: Accepted
 
 **Decision.**
 
-- Frontmatter (oluşturma anında yazılır, sonra değişmez): `schema`, `run_id`, `procedure_id`, `procedure_hash`, `scheduled_for` (UTC), `tz`.
+- Frontmatter (oluşturma anında yazılır, sonra değişmez): `schema`, `run_id`, `procedure_id`, `procedure_hash`, `scheduled_for` (UTC), `tz`. Alanların tam listesi `docs/spec/run-log.md` içindedir.
 - Procedure kimliği dosya adından değil, procedure frontmatter'ındaki `id:` alanından gelir. Dosya yeniden adlandırılsa da run geçmişi bağlı kalır.
 - Gövde: kendi içinde tamamlanan, sınırlayıcıyla biten event blokları. Yarım kalan son blok okurken yok sayılır.
 - Run durumu event'lerin yeniden oynatılmasıyla bulunur. rusqlite yalnızca önbellek olarak kalır ve silinse yeniden üretilir.
@@ -24,7 +24,7 @@ Status: Accepted
 
 **Consequences.**
 
-- Log büyür. Arşivleme/yuvarlama politikası ayrıca belirlenmelidir.
+- Log büyür. Saklama süresi ADR-014'te belirlendi (varsayılan 365 gün).
 - Schema değişikliği bir migration testi ve eski örnek log seti gerektirir.
 
 **Laz'ın kararı gereken nokta.** Log'lar prosedürün yanında mı yoksa merkezi bir `runs/` klasöründe mi dursun?

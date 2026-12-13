@@ -25,7 +25,7 @@ Status: Accepted
 - `once` için karşılaştırma (2026-12-13, B-11): yeni plan onaylı planın alt kümesiyse, yani her yol onaylı bir yolun içinde, her ana makine ve her `plugin.tool` onaylı listede ise, otomatik geçer ve log'a `approved` (`by: stored`) yazılır. Daha geniş bir şey istiyorsa adım `waiting` olur ve yeniden onay ister; yeni onay saklanan planın yerini alır.
 - Onay ekranları iki şeyi açıkça yazar (2026-12-13, B-9, B-14): agent'ın kendi araçları Thymbra'nın denetimi dışındadır (ADR-018), ve procedure'da `plugin:shell` adımı varsa "shell adımları senin kullanıcı yetkilerinle çalışır; `read`/`write` sınırları onlara uygulanamaz".
 - Local HTTP yalnızca loopback'e bağlanır, kurulum başına bir token ister ve `Host`/`Origin` başlıklarını doğrular. Aksi halde yerel açılan herhangi bir web sayfası API'ye erişebilir.
-- MCP yüzü stdio üzerinden sunulur. Agent'ın yapabildiği şey, çağırdığı Thymbra araçlarıyla sınırlıdır.
+- MCP yüzü stdio üzerinden sunulur. Thymbra'nın denetleyebildiği şey, agent'ın Thymbra araçları üzerinden yaptığı çağrılardır (`call_tool`, ADR-018); agent'ın kendi araçları bu sınırın dışındadır.
 
 **Consequences.**
 

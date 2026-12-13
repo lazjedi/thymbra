@@ -13,6 +13,8 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 - `run_id`: ULID (time-sortable, 26 chars).
 - Sidecar folder: `procedure.md` (snapshot of the procedure that ran) and step output files `<step>.<attempt>.log`.
 
+The scheduler only looks at runs with `trigger: schedule` or `late` when it decides what was missed or already ran (ADR-001).
+
 Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
 
 ## Frontmatter (written once, never changed)
@@ -24,7 +26,7 @@ run_id: 01JF8Z6Q3H7C2Y4B9K0M5N1P2R
 procedure_id: weekly-photo-backup
 procedure_hash: sha256:…
 trigger: schedule        # schedule | late | manual | api | agent
-scheduled_for: 2026-12-14T06:00:00Z
+scheduled_for: 2026-12-14T06:00:00Z   # manual / api / agent runs: the time the run was requested
 tz: Europe/Istanbul
 inputs: {}
 ---
@@ -68,7 +70,7 @@ attempt: 1
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
 | `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
 | `step_succeeded` | `step`, `attempt`, `outputs`, `output_file`? |
-| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value`, `message` |
+| `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value` \| `condition_error` \| `agent_failed` (the agent called `fail_step`) \| `cancelled`, `message` |
 | `step_retry_scheduled` | `step`, `next_attempt`, `at` |
 | `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` \| `rejected` |
 | `warning` | `step`?, `message` (e.g. a condition read a missing value) |

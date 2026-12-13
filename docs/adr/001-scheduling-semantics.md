@@ -15,7 +15,7 @@ Status: Accepted
 **Decision.**
 
 - Procedure başına `missed: skip | once | all` alanı, varsayılan `once`. Telafi edilen run log'da `late` etiketi taşır.
-- Procedure başına `overlap: skip | queue | allow`, varsayılan `skip`. Atlanan occurrence log'a `skipped` ve nedeniyle yazılır, sessizce kaybolmaz.
+- Procedure başına `overlap: skip | queue | allow`, varsayılan `skip`. Atlanan occurrence log'a `skipped` ve nedeniyle yazılır, sessizce kaybolmaz. Kaydın biçimi açık karar C-1'dir (`README.md` → *Açık kararlar*).
 - Schedule, yerel duvar saati + IANA tz id olarak dosyada açıkça yazılır. Run log UTC anını, tz id'yi ve yerel saati saklar.
 - DST: var olmayan yerel saat (ileri geçiş) boşluktan sonraki ilk geçerli ana kayar. Çift geçen saat (geri geçiş) bir kez çalışır.
 - v1 grammar yalnızca cron ve `every <süre>` kısayoludur. rrule v1 dışıdır.

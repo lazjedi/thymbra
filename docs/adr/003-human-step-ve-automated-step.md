@@ -15,7 +15,7 @@ Status: Accepted
 **Decision.**
 
 - Adım başına `executor`. Shell komutu da dahil tüm otomasyon, yerleşik bir plugin (`plugin:shell`) olarak ifade edilir. Böylece v1'de üç executor türü kalır.
-- `human` adımı run'ı `waiting` durumuna geçirir ve bir `needs_input` event'i üretir. Event OS bildirimi ve üç yüzde (CLI, HTTP, MCP) görünür.
+- `human` adımı run'ı `waiting` durumuna geçirir ve bir `step_waiting` event'i üretir (`reason: needs_input`, `docs/spec/run-log.md`). Event OS bildirimi ve üç yüzde (CLI, HTTP, MCP) görünür.
 - İnsan adımı varsayılan olarak zaman aşımına uğramaz, çünkü günler sürebilir. İsteğe bağlı `remind_after` ve `timeout` alanları vardır.
 - Adımı tamamlamak bir komuttur (UI, `complete` CLI komutu veya HTTP). MCP üzerinden tamamlanamaz: insan adımını bir agent'ın kapatması, insan kararını atlatır (`docs/spec/interfaces.md`). Kullanıcı run log'u elle düzenlemez (ADR-007).
 - Onay, executor'dan bağımsız ayrı bir alandır: `approval: none | before | after`. `before` adım başlamadan insan onayı ister, `after` adım bittikten sonra sonucun gözden geçirilmesini ister. Hangi adımda onay gerektiği procedure içinde adım adım seçilir.

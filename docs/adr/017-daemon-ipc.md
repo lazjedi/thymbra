@@ -13,21 +13,21 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 
 **Decision.** B.
 
-- **Unix (macOS, Linux):** socket `.thymbra/daemon.sock`, izin `0600`, daemon oluşturur ve kapanırken siler. Socket yolu işletim sistemi sınırını (macOS'ta ~104 bayt) aşarsa socket `$XDG_RUNTIME_DIR/thymbra/`, yoksa `/tmp/thymbra-<uid>/` (klasör `0700`) altına workspace yolunun hash'iyle açılır; gerçek yol `.thymbra/daemon.json` dosyasına yazılır.
-- **Windows:** named pipe `\\.\pipe\thymbra-<workspace yolunun hash'i>`. Pipe'ın ACL'i yalnızca daemon'u çalıştıran kullanıcıya izin verir.
+- **Unix (macOS, Linux):** socket `.thymbra/daemon.sock`, izin `0600`, daemon oluşturur ve kapanırken siler. `.thymbra/` klasörü `0700` izinle oluşturulur. Linux'ta izin bind'den önce verilir; macOS bunu desteklemediği için orada bind'den hemen sonra verilir ve asıl koruma `0700` klasördür. Daemon ayrıca bağlanan sürecin kullanıcı kimliğini (peer euid) kontrol eder ve kendi kullanıcısı değilse bağlantıyı kapatır. Socket yolu işletim sistemi sınırını (macOS'ta ~104 bayt) aşarsa socket `$XDG_RUNTIME_DIR/thymbra/`, yoksa `/tmp/thymbra-<uid>/` (klasör `0700`) altına workspace yolunun hash'iyle açılır; gerçek yol `.thymbra/daemon.json` dosyasına yazılır.
+- **Windows:** named pipe `\\.\pipe\thymbra-<workspace yolunun hash'i>`. Pipe'ın ACL'i yalnızca daemon'u çalıştıran kullanıcıya izin verir (SDDL `D:P(A;;GA;;;OW)`). Uzak istemciler reddedilir.
 - **Protokol:** satır başına bir mesaj, JSON-RPC 2.0. MCP ile aynı çerçeve olduğu için aynı serde tipleri ve test araçları kullanılır. İlk mesaj bir el sıkışmadır: istemci ve daemon sürüm bildirir. Sürümler uyuşmazsa istemci açık bir hata verir ("daemon'u yeniden başlatın"); sessizce devam etmez.
 - **Metotlar** çekirdeğin public API'sini birebir yansıtır (`docs/spec/interfaces.md`). `thymbra show --follow` ve `thymbra mcp` için event aboneliği vardır: daemon aynı event'leri SSE'ye ve IPC aboneliğine yollar.
 - **Workspace bulma:** `--workspace <dir>`, yoksa `THYMBRA_WORKSPACE`, yoksa geçerli klasörden yukarı doğru ilk `thymbra.toml` (Cargo'nun `Cargo.toml` aramasına benzer).
 - **Bayat socket:** bağlantı başarısızsa ve workspace kilidi boşsa socket bayattır; istemci siler. Kilit doluysa ama bağlantı kurulamıyorsa istemci açık bir hata verir, hiçbir şeyi silmez.
 - **`thymbra mcp`:** stdio'da MCP konuşan, IPC'de daemon'a bağlanan ince bir çevirmendir. Kendi state'i yoktur. İnsan kararları (onay, ret, insan adımını tamamlama, yarım adımı çözme) MCP'ye açılmaz (`docs/spec/interfaces.md`).
 - **Local HTTP** UI için kalır: loopback, token, Host/Origin kontrolü ve SSE (ADR-004, ADR-010).
-- Rust tarafında her iki işletim sistemi ailesini tek API'de toplayan bir crate (aday: `interprocess`) uygulama başında doğrulanır.
+- Crate: `interprocess` 2.4 (tokio). Workspace kilidi için ek crate gerekmez: `std::fs::File::try_lock`.
 
 **Decision — daemon çalışmıyorken (2026-12-13).**
 
 - **Salt okuyan komutlar** (`list`, `runs`, `show`, `validate`) daemon çalışıyorsa IPC'yi kullanır. Çalışmıyorsa dosyaları doğrudan okur. Kilit almaz ve hiçbir şey yazmaz; `.thymbra/` index'i de güncellenmez. Böylece aynı anda başlayan bir daemon'u engellemez.
 - **Run başlatan veya ilerleten komutlar** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) ve `thymbra mcp`, daemon yoksa onu arka planda başlatır, socket hazır olana kadar en fazla birkaç saniye bekler ve işi IPC ile iletir. Böylece insan adımına gelen bir run, CLI kapanınca sahipsiz kalmaz. Başlatılan daemon'un çıktısı `.thymbra/daemon.log` dosyasına gider.
-- **Yönetim komutları** (`init`, `new`, `secret`, `plugin`, `migrate`) run state'ine dokunmaz. `migrate` daemon çalışırken reddedilir ve önce durdurulmasını ister.
+- **Yönetim komutları** (`init`, `new`, `approve-procedure`, `secret`, `plugin`, `migrate`) run state'ine dokunmaz ve daemon olmadan çalışır; daemon çalışıyorsa ona IPC ile haber verir. `migrate` daemon çalışırken reddedilir ve önce durdurulmasını ister.
 - Daemon çalışmıyor ve kayıtlı da değilse `list` ve `validate` bir uyarı gösterir: zamanlanmış rutinler çalışmıyor.
 
 **Decision — oturum açılışı (2026-12-13).**
@@ -46,3 +46,11 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - IPC katmanı `thymbra-faces` içinde durur (ADR-016). Çekirdeği bilmez, yalnızca API çağrısı taşır.
 - Test: iki çekirdek başlatma (ADR-007), bayat socket, sürüm uyuşmazlığı, uzun workspace yolu, daemon'u kendiliğinden başlatma (iki komut aynı anda başlatmaya çalışınca tek daemon kalmalı) ve daemon yokken okuma zorunlu testlerdir.
 - `install` / `uninstall` üç işletim sisteminde CI'da kuru çalıştırma (`--dry-run`, üretilen dosyanın içeriği) ile test edilir; gerçek kayıt elle denenir.
+
+**IPC spike (2026-12-13).** `spikes/ipc/` üç işletim sisteminde (GitHub Actions) çalıştırıldı; tüm kontroller geçti. Ayrıntılar `spikes/ipc/README.md` içinde.
+
+- Bağlanma 40–255 µs, istek-cevap 23–48 µs, 4 MiB mesaj ve 50 eşzamanlı istemci sorunsuz.
+- İkinci daemon kilit tarafından reddedildi. `kill -9` sonrası kilidi işletim sistemi bıraktı; yeni daemon bayat socket'in üstüne başladı.
+- Uzun socket yolu çökme değil, açık bir hata verdi (Linux 108, macOS 104 bayt sınırı); yukarıdaki geri düşme yolu bu yüzden gerekli.
+- macOS'ta bind öncesi socket izni desteklenmiyor; karar buna göre yukarıda düzeltildi.
+- Denenemeyen: başka bir işletim sistemi kullanıcısının reddedilmesi (CI'da tek kullanıcı var). Elle denenecek.

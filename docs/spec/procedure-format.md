@@ -21,9 +21,9 @@ Status: Draft for implementation. Decisions: ADR-011, ADR-013 (format), ADR-001 
 | `missed` | enum | no | `once` | `skip` \| `once` \| `all` (ADR-001). |
 | `overlap` | enum | no | `skip` | `skip` \| `queue` \| `allow` (ADR-001). |
 | `plan_approval` | enum | no | `per_run` | `per_run` \| `once` (ADR-004). |
-| `inputs` | map | no | `{}` | Run inputs: `name: {type: string\|number\|bool, default: …}`. |
+| `inputs` | map | no | `{}` | Run inputs: `name: {type: string\|number\|bool, default: …}`. An input without `default` is required for manual runs; in a procedure with `schedule` every input must have a `default` (nobody supplies inputs to a scheduled run). |
 | `capabilities` | map | no | `{}` | Ceiling for every step; see below. Deny by default. |
-| `defaults` | map | no | workspace defaults | Per-procedure override of `timeout`, `retry`. |
+| `defaults` | map | no | workspace defaults | Per-procedure override of the workspace `[defaults]` keys: `plugin_timeout`, `agent_timeout`, `human_remind_after`, `retry_attempts`, `retry_backoff` (`docs/spec/workspace.md`). |
 
 ### `capabilities`
 
@@ -60,7 +60,7 @@ Optional description in free Markdown.
 | `when` | expr | all | always | Condition over earlier steps and inputs (ADR-011). |
 | `on_failure` | enum | all | `stop` | `stop` \| `continue`. |
 | `timeout` | duration | all | by executor, see workspace defaults | Not applied to `human` unless set. |
-| `idempotent` | bool | plugin, agent | derived | Read-only capabilities or MCP `readOnlyHint` → `true`; else `false` (ADR-002). |
+| `idempotent` | bool | plugin, agent | derived, see *Idempotent defaults* | Explicit value always wins (ADR-002). |
 | `retry` | int | plugin, agent | workspace default (3) | Total attempts, the first one included; only when `idempotent: true`. |
 | `capabilities` | map | plugin, agent | procedure's | Narrows the procedure ceiling. |
 | `secrets` | list | plugin | `[]` | Secret names this step may use; must be in the ceiling (ADR-008). |
@@ -71,6 +71,17 @@ Optional description in free Markdown.
 | `shell` | bool | `plugin:shell` | `false` | Run `run` through the system shell (`sh -c` / `cmd /C`). |
 | `tool` | string | MCP plugins | — | MCP tool name. |
 | `with` | map | plugins | `{}` | Tool arguments (`plugin:http`: `method`, `url`, `headers`, `body`). |
+
+### Idempotent defaults
+
+| Executor | Default |
+| --- | --- |
+| `plugin:shell` | `false` — capabilities cannot be enforced for shell (ADR-004), so they are not used to derive it |
+| `plugin:http` | `true` for `GET` and `HEAD`, otherwise `false` |
+| `plugin:notify`, `plugin:git` | `false` |
+| External MCP plugin | `true` if the tool's `readOnlyHint` is `true`, otherwise `false` (hints are untrusted, ADR-005) |
+| `agent` | `true` only if every tool in the approved plan is read-only (ADR-018) |
+| `human` | not applicable: human steps are never retried automatically |
 
 For `executor: agent`, the step's description (the Markdown under the block) is the task text given to the agent. It may use `${{ inputs.… }}` and `${{ steps.… }}`, never secrets.
 
@@ -113,13 +124,17 @@ run: npm publish --access public | tee publish.txt
 
 ### Conditions (`when`)
 
-Expression language: CEL subset (pending spike). Available names:
+Expression language: CEL, evaluated with the `cel` crate (spike in `spikes/cel/`, ADR-011). Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`; functions from the CEL standard library such as `has()`, `size()`, `startsWith()`, `contains()`. No extensions. Available names:
 
 - `inputs.<name>`
 - `steps.<id>.status` — `succeeded` \| `failed` \| `skipped`
 - `steps.<id>.outputs.<key>` — from MCP `structuredContent`, agent outputs, or human input (`choice`)
 
-Only steps **above** the current one may be referenced. A reference to a value that does not exist at run time (a skipped step's output, a key the step did not produce) evaluates to `false` and logs a warning (ADR-011).
+Only steps **above** the current one may be referenced. A reference to a value that does not exist at run time (a skipped step's output, a key the step did not produce) evaluates to `false` and logs a warning (ADR-011). Write `has(steps.x.outputs.k)` to test for a value explicitly. Any other evaluation error (e.g. a function applied to the wrong type) fails the step with `reason: condition_error`. The result must be a `bool`.
+
+Comparing values of different types is `false`, not an error: `inputs.count == "3"` is `false` when `count` is a number.
+
+YAML note: write the condition in quotes when it starts with `!` (YAML reads `!` as a tag) or contains `: ` (YAML reads it as a mapping), e.g. `when: '!inputs.dry_run'`. The validator reports these YAML errors with this hint.
 
 ## Validation errors
 
@@ -131,7 +146,9 @@ Reported with file, line and field. Each is an error unless marked as a warning.
 - Duplicate step `id`; `when` referencing an unknown or later step.
 - `executor: plugin:<id>` not installed or not in `capabilities.plugins`.
 - Step `capabilities` or `secrets` wider than the procedure ceiling.
-- Invalid cron, duration, time zone, or condition syntax.
+- Invalid cron, duration, time zone, or condition syntax (CEL reports line and column).
+- An input without `default` in a procedure with `schedule`.
+- An external plugin's manifest `secrets` not all granted by the step's `secrets`.
 - `schedule` set without `tz`.
 - `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run`, anything in `run` with `shell: true`).
 - `${{ secrets.<name> }}` where `<name>` is not in the step's `secrets`.

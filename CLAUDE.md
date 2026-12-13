@@ -27,6 +27,9 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - A run with any failed step ends `failed`, even with `on_failure: continue`. A rejected `before` gate skips the step, a rejected `after` gate fails it (ADR-002, ADR-003). A condition reading a missing value is `false` with a warning (ADR-011).
 - Values reach steps through `${{ inputs.x }}`, `${{ steps.id.outputs.k }}`, `${{ secrets.n }}` — paths, not expressions. Shell steps run without a shell by default; `run` is split into arguments before substitution; secrets only via `env` or built-in plugins' `with` (ADR-015).
 - `schedule` requires `tz`; `every <duration>` is aligned to the Unix epoch in UTC (ADR-001).
+- `when:` is CEL via the `cel` crate, stdlib only. Missing value → `false` + warning; other evaluation errors → step `failed`, `reason: condition_error` (ADR-011, `spikes/cel/`).
+- IPC uses `interprocess` 2.4; the workspace lock is `std::fs::File::try_lock`. `.thymbra/` is `0700`; the daemon checks the peer euid; Windows pipe DACL is owner-only (ADR-017, `spikes/ipc/`).
+- `plugin:shell` steps are `idempotent: false` by default; per-executor defaults are in `docs/spec/procedure-format.md`.
 - Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows (ADR-016).
 - Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
 - Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
@@ -44,7 +47,7 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
+- Open decision C-1 (how skipped occurrences are recorded) must close before the scheduler (order step 3); see `docs/adr/README.md` → *Açık kararlar*.
+- Pick a YAML crate that gives source positions (validation errors report file, line and field); first task of step 1. `serde_yaml` is unmaintained.
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
-- Spike a condition language for `when:` (CEL candidate).
-- Validate an IPC crate for Unix sockets and Windows named pipes (candidate `interprocess`, ADR-017).
 - CLI binary name is `thymbra` (ADR-014).
