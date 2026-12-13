@@ -24,4 +24,6 @@ recurring, local and yours. And in English, thyme sounds like *time*.
 
 ## License
 
-[MIT](LICENSE)
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
+
+Unless you state otherwise, any contribution you submit is licensed under the same terms (Apache-2.0, section 5).
