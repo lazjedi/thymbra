@@ -37,7 +37,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] Scheduling için test planı yazılmış: [`docs/testing/scheduling-test-plan.md`](../testing/scheduling-test-plan.md)
 - [x] Walking skeleton senaryosu tanımlanmış: [`docs/testing/walking-skeleton.md`](../testing/walking-skeleton.md)
 - [x] A-6: CLI/MCP ↔ daemon bağlantısı (ADR-017)
-- [ ] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma
+- [x] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma (ADR-017)
 - [ ] B grubu kararları kapanmış veya belgelenmiş varsayılana bağlanmış (uygulama sırası 5'ten önce yeterli)
 - [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), `rmcp` istemcisi (sıra 5'ten önce)
 
@@ -56,11 +56,6 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 ## Açık kararlar
 
 Kodlamaya başlamadan önce kapanacak kararlar. Kapanan her karar ilgili ADR'ye veya yeni bir ADR'ye işlenir ve buradan silinir.
-
-**A-6b — Daemon çalışmıyorken ve oturum açılışında.** Bağlantı yolu ADR-017 ile kapandı. Kalan iki soru, sıra 4'ten (CLI) önce kapanmalı:
-
-- Daemon çalışmıyorsa: öneri, salt okuyan komutlar (`list`, `show`, `runs`, `validate`) kilidi alıp süreç içinde çalışır; run başlatan veya ilerleten komutlar (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) ve `thymbra mcp` daemon'u arka planda kendisi başlatır. Aksi hâlde insan adımına gelen bir run, CLI kapanınca sahipsiz kalır.
-- Oturum açılışı: öneri, `thymbra daemon install | uninstall` komutu işletim sisteminin kendi mekanizmasına kayıt yapar (macOS launchd, Linux systemd user unit, Windows Task Scheduler); Tauri uygulaması ilk açılışta bunu önerir.
 
 **B grubu — plugin, agent ve MCP aşamasından önce (sıra 5–8).**
 

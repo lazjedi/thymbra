@@ -22,11 +22,16 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
 | `plugin add <path> \| list \| trust <id>` | Install and trust local plugins |
 | `daemon start \| stop \| status` | Control the background core |
+| `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
 | `migrate` | Upgrade run log schema after a backup |
 
 The CLI reaches a running daemon over local IPC: a Unix socket at `.thymbra/daemon.sock` or a Windows named pipe, JSON-RPC 2.0, one message per line, version handshake first (ADR-017). The workspace is `--workspace`, else `THYMBRA_WORKSPACE`, else the nearest `thymbra.toml` above the current folder.
 
-What happens when the daemon is not running, and who starts it at login, is open decision A-6b (`docs/adr/README.md`).
+When the daemon is not running (ADR-017):
+
+- Read-only commands (`list`, `runs`, `show`, `validate`) read the files directly, without the lock and without writing anything.
+- Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
+- `migrate` refuses to run while the daemon is running.
 
 ## MCP — stdio server for agents
 

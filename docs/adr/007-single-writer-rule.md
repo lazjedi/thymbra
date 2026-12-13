@@ -17,7 +17,7 @@ Status: Accepted
 - Procedure dosyaları: motor yalnızca okur, asla yeniden biçimlendirmez veya yazmaz.
 - Tek istisna: yeni procedure dosyasını kullanıcı komutu (`thymbra new`) bir kez oluşturur ve `id:` alanını yazar. Sonrasında motor dosyaya yazmaz.
 - Run log'lar: yalnızca çekirdek yazar. İnsan etkileşimi UI, CLI, HTTP veya MCP komutlarıyla olur. Log'u elle düzenlemek desteklenmez.
-- Workspace başına tek çekirdek: OS dosya kilidi ikinci bir çekirdeğin aynı workspace'e yazmasını engeller. Daemon çalışmıyorsa CLI aynı kilidi alarak süreç içinde çekirdek başlatır.
+- Workspace başına tek çekirdek: OS dosya kilidi ikinci bir çekirdeğin aynı workspace'e yazmasını engeller. Daemon çalışmıyorsa yazan CLI komutları daemon'u kendisi başlatır, salt okuyan komutlar kilitsiz ve yazmadan okur (ADR-017).
 - Çalışan run, başlangıçta aldığı procedure görüntüsünü kullanır (ADR-006). Düzenleme sonraki run'a yansır.
 - Ayrıştırılamayan procedure `invalid` işaretlenir, schedule'ı duraklatılır ve bildirim üretilir. Eski geçerli sürüm sessizce çalıştırılmaz.
 - Senkronizasyon çakışma kopyaları (örn. `.sync-conflict`) procedure olarak yüklenmez, ama raporlanır.

@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-12-13)
 
-Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sisteminin yerel IPC kanalıyla bağlanır: Unix'te socket dosyası, Windows'ta named pipe. Local HTTP yalnızca UI içindir.
+Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sisteminin yerel IPC kanalıyla bağlanır: Unix'te socket dosyası, Windows'ta named pipe. Local HTTP yalnızca UI içindir. Daemon çalışmıyorsa salt okuyan komutlar onsuz çalışır, yazan komutlar daemon'u kendisi başlatır. `thymbra daemon install` daemon'u oturum açılışına kaydeder.
 
 **Context.** Daemon workspace kilidini tutar ve log'ların tek yazarıdır (ADR-007). `thymbra complete …` gibi CLI komutları ve agent istemcisinin başlattığı `thymbra mcp` süreci kısa ömürlü, ayrı süreçlerdir; işi daemon'a iletmeleri gerekir.
 
@@ -23,10 +23,26 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - **Local HTTP** UI için kalır: loopback, token, Host/Origin kontrolü ve SSE (ADR-004, ADR-010).
 - Rust tarafında her iki işletim sistemi ailesini tek API'de toplayan bir crate (aday: `interprocess`) uygulama başında doğrulanır.
 
+**Decision — daemon çalışmıyorken (2026-12-13).**
+
+- **Salt okuyan komutlar** (`list`, `runs`, `show`, `validate`) daemon çalışıyorsa IPC'yi kullanır. Çalışmıyorsa dosyaları doğrudan okur. Kilit almaz ve hiçbir şey yazmaz; `.thymbra/` index'i de güncellenmez. Böylece aynı anda başlayan bir daemon'u engellemez.
+- **Run başlatan veya ilerleten komutlar** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) ve `thymbra mcp`, daemon yoksa onu arka planda başlatır, socket hazır olana kadar en fazla birkaç saniye bekler ve işi IPC ile iletir. Böylece insan adımına gelen bir run, CLI kapanınca sahipsiz kalmaz. Başlatılan daemon'un çıktısı `.thymbra/daemon.log` dosyasına gider.
+- **Yönetim komutları** (`init`, `new`, `secret`, `plugin`, `migrate`) run state'ine dokunmaz. `migrate` daemon çalışırken reddedilir ve önce durdurulmasını ister.
+- Daemon çalışmıyor ve kayıtlı da değilse `list` ve `validate` bir uyarı gösterir: zamanlanmış rutinler çalışmıyor.
+
+**Decision — oturum açılışı (2026-12-13).**
+
+- `thymbra daemon install` daemon'u geçerli workspace için, o kullanıcının oturum açılışına kaydeder. `uninstall` kaydı geri alır. Her workspace kendi daemon'una sahip olduğu için kayıt adı workspace yolunun hash'ini taşır.
+  - macOS: `~/Library/LaunchAgents/` altında bir LaunchAgent (launchd).
+  - Linux: `~/.config/systemd/user/` altında bir systemd user unit. Oturum açık değilken de çalışması için gereken `loginctl enable-linger` komutu kendiliğinden çalıştırılmaz, yalnızca önerilir.
+  - Windows: Task Scheduler'da oturum açılışında çalışan bir görev.
+- Kayıt yönetici yetkisi istemez; sistem geneline değil, yalnızca kullanıcıya yazılır.
+- `thymbra daemon status` kaydın durumunu da gösterir.
+- Tauri uygulaması (uygulama sırası 9) ilk açılışta kaydı önerir; kullanıcı reddedebilir.
+
 **Consequences.**
 
 - CLI hiçbir token veya port bilmez; erişim güvenliği dosya ve pipe izinlerine dayanır.
 - IPC katmanı `thymbra-faces` içinde durur (ADR-016). Çekirdeği bilmez, yalnızca API çağrısı taşır.
-- Test: iki çekirdek başlatma (ADR-007), bayat socket, sürüm uyuşmazlığı ve uzun workspace yolu zorunlu testlerdir.
-
-**Açık kalan.** Daemon çalışmıyorken ne olacağı ve oturum açılışında daemon'u kimin başlatacağı ayrı kararlardır; `README.md` → *Açık kararlar* → A-6b.
+- Test: iki çekirdek başlatma (ADR-007), bayat socket, sürüm uyuşmazlığı, uzun workspace yolu, daemon'u kendiliğinden başlatma (iki komut aynı anda başlatmaya çalışınca tek daemon kalmalı) ve daemon yokken okuma zorunlu testlerdir.
+- `install` / `uninstall` üç işletim sisteminde CI'da kuru çalıştırma (`--dry-run`, üretilen dosyanın içeriği) ile test edilir; gerçek kayıt elle denenir.

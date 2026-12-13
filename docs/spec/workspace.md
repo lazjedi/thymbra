@@ -10,7 +10,7 @@ my-workspace/
 ├── procedures/         # procedure files (user-owned)
 ├── runs/               # run logs (core-owned)
 ├── plugins/            # local plugin folders
-└── .thymbra/           # index, cache, lock, daemon socket — rebuildable, git-ignored
+└── .thymbra/           # index, cache, lock, daemon socket and log — rebuildable, git-ignored
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
