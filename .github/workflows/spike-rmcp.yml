@@ -1,0 +1,27 @@
+# Temporary: runs the throwaway rmcp client spike (ADR-005) on all three OSes.
+# Delete together with spikes/rmcp once the core's own CI exists (ADR-016).
+name: spike-rmcp
+on:
+  pull_request:
+    paths: ["spikes/rmcp/**", ".github/workflows/spike-rmcp.yml"]
+  workflow_dispatch:
+jobs:
+  rmcp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/rmcp
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: mkdir -p servers && cd servers && npm init -y >/dev/null && npm i @modelcontextprotocol/server-everything @modelcontextprotocol/server-filesystem
+      - run: cargo build --release
+      - run: cargo run --release | tee result.txt
+      - run: "! grep -q '^FAIL' result.txt"
