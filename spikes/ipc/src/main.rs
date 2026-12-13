@@ -48,7 +48,10 @@ fn sock_name(ws: &Path) -> io::Result<Name<'static>> {
 
 fn listener_options(name: Name<'static>) -> ListenerOptions<'static> {
     let o = ListenerOptions::new().name(name);
-    #[cfg(unix)]
+    // Linux: fchmod before bind, so the socket is never world-accessible.
+    // macOS rejects this ("fchmod on sockets is not supported"); there the 0700
+    // `.thymbra/` folder is the protection, plus a chmod after bind (see serve()).
+    #[cfg(target_os = "linux")]
     let o = {
         use interprocess::os::unix::local_socket::ListenerOptionsExt;
         o.mode(0o600)
@@ -70,6 +73,11 @@ fn listener_options(name: Name<'static>) -> ListenerOptions<'static> {
 
 async fn serve(ws: PathBuf) -> io::Result<()> {
     fs::create_dir_all(ws.join(".thymbra"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(ws.join(".thymbra"), fs::Permissions::from_mode(0o700))?;
+    }
     let lock = File::create(ws.join(".thymbra/lock"))?;
     if lock.try_lock().is_err() {
         eprintln!("serve: lock held, another core runs");
@@ -80,15 +88,22 @@ async fn serve(ws: PathBuf) -> io::Result<()> {
     let _ = fs::remove_file(ws.join(".thymbra/daemon.sock"));
 
     let listener = listener_options(sock_name(&ws)?).create_tokio()?;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(ws.join(".thymbra/daemon.sock"), fs::Permissions::from_mode(0o600))?;
+    }
     println!("READY");
     loop {
         let conn = listener.accept().await?;
         tokio::spawn(async move {
             #[cfg(unix)]
-            if let Ok(c) = conn.peer_creds() {
+            {
                 // Defence in depth: only our own user may talk to the daemon.
-                if c.euid() != Some(unsafe { libc::geteuid() }) {
-                    return;
+                let me = unsafe { libc::geteuid() };
+                match conn.peer_creds().ok().and_then(|c| c.euid()) {
+                    Some(uid) if uid == me => {}
+                    _ => return,
                 }
             }
             let (r, mut w) = conn.split();
@@ -181,6 +196,10 @@ async fn run_checks() {
         use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(ws.join(".thymbra/daemon.sock")).unwrap().permissions().mode() & 0o777;
         check("socket mode 0600", mode == 0o600, format!("{mode:o}"));
+        let dmode = fs::metadata(ws.join(".thymbra")).unwrap().permissions().mode() & 0o777;
+        check(".thymbra/ mode 0700", dmode == 0o700, format!("{dmode:o}"));
+        // The handshake above only succeeds if the daemon read our euid.
+        check("peer euid check works", hello["protocol"] == PROTOCOL, "");
     }
 
     // 2. Latency.
