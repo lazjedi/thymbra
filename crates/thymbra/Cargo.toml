@@ -13,7 +13,17 @@ name = "thymbra"
 path = "src/main.rs"
 
 [dependencies]
-# Added with implementation step 4 (CLI, daemon, IPC).
+thymbra-core = { path = "../thymbra-core" }
+thymbra-faces = { path = "../thymbra-faces" }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+indexmap = "2.15.0"
+jiff = "1.1.1"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

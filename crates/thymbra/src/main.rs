@@ -1,8 +1,408 @@
-//! `thymbra` binary: CLI commands and the daemon.
+//! `thymbra`: the CLI and the daemon (ADR-014, ADR-017,
+//! `docs/spec/interfaces.md`).
 //!
-//! Placeholder until implementation step 4 (`docs/adr/README.md`), which brings
-//! the CLI, the daemon and IPC (ADR-017).
+//! Read-only commands ask the daemon if it runs, else read the files.
+//! Commands that start or advance a run start the daemon if needed and go
+//! through it, so a run that waits for a person is never left without an
+//! owner. Management commands work on the files and tell a running daemon.
 
-fn main() {
-    println!("thymbra {} — nothing runs yet", env!("CARGO_PKG_VERSION"));
+mod connect;
+mod local;
+mod render;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use indexmap::IndexMap;
+use jiff::Timestamp;
+use thymbra_core::approvals::ApprovalStore;
+use thymbra_core::clock::SystemClock;
+use thymbra_core::engine;
+use thymbra_core::runlog::Resolution;
+use thymbra_core::workspace::{LockError, Workspace};
+use thymbra_faces::daemon::{self, DaemonError};
+use thymbra_faces::protocol::{
+    Call, DaemonStatus, ProcedureInfo, RunInfo, RunSummary, Started, VERSION,
+};
+use thymbra_faces::read;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "thymbra",
+    version,
+    about = "Markdown procedures on a schedule, run by a person, an agent or a plugin"
+)]
+struct Cli {
+    /// The workspace folder. Default: the nearest folder with a thymbra.toml,
+    /// from the current folder up
+    #[arg(long, global = true, env = "THYMBRA_WORKSPACE", value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Create a workspace: thymbra.toml, procedures/, runs/, plugins/, .gitignore
+    Init {
+        /// Default: the current folder
+        dir: Option<PathBuf>,
+    },
+    /// Create the procedure file procedures/<ID>.md
+    New { id: String },
+    /// Check procedure files; exit non-zero if any has errors
+    Validate {
+        /// A procedure file or folder. Default: every procedure
+        path: Option<PathBuf>,
+    },
+    /// List procedures with their state and next run
+    List,
+    /// Start a run of a procedure
+    Run {
+        procedure: String,
+        /// An input value; repeat for more inputs
+        #[arg(long = "input", short = 'i', value_name = "NAME=VALUE", value_parser = parse_input)]
+        inputs: Vec<(String, String)>,
+    },
+    /// List runs, oldest first
+    Runs {
+        #[arg(long, value_name = "ID")]
+        procedure: Option<String>,
+        #[arg(long, value_parser = ["pending", "running", "waiting", "succeeded", "failed", "cancelled", "skipped"])]
+        status: Option<String>,
+    },
+    /// Show a run's steps, outputs and events
+    Show {
+        /// A run id or the start of one
+        run: String,
+    },
+    /// Approve the plan or gate a step waits at
+    Approve { run: String, step: String },
+    /// Reject the plan or gate a step waits at
+    Reject { run: String, step: String },
+    /// Approve a procedure's capabilities; its waiting runs continue
+    ApproveProcedure { id: String },
+    /// Finish a human step
+    Complete {
+        run: String,
+        step: String,
+        /// One of the step's `choice` options
+        #[arg(long)]
+        choice: Option<String>,
+    },
+    /// Decide what happens to an interrupted step
+    Resolve {
+        run: String,
+        step: String,
+        resolution: ResolutionArg,
+    },
+    /// Cancel a run
+    Cancel { run: String },
+    /// Control the background core of the workspace
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonCmd {
+    /// Start the daemon in the background
+    Start,
+    /// Stop the daemon; running steps are interrupted
+    Stop,
+    /// Show whether the daemon runs
+    Status,
+    /// Run the daemon in the foreground (what `start` runs in the background)
+    Run,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ResolutionArg {
+    /// Run the step again
+    Retry,
+    /// Count the step as succeeded
+    MarkDone,
+    /// Cancel the whole run
+    CancelRun,
+}
+
+impl From<ResolutionArg> for Resolution {
+    fn from(r: ResolutionArg) -> Resolution {
+        match r {
+            ResolutionArg::Retry => Resolution::Retry,
+            ResolutionArg::MarkDone => Resolution::MarkDone,
+            ResolutionArg::CancelRun => Resolution::CancelRun,
+        }
+    }
+}
+
+fn parse_input(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.is_empty() => Ok((k.into(), v.into())),
+        _ => Err(format!("expected NAME=VALUE, found `{s}`")),
+    }
+}
+
+/// `daemon run` exits with this when another core holds the workspace lock,
+/// so a CLI that started it knows another daemon won the race.
+pub const EXIT_LOCK_HELD: u8 = 3;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(cli)) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if let Cmd::Init { dir } = &cli.command {
+        let dir = match dir.as_ref().or(cli.workspace.as_ref()) {
+            Some(d) => std::path::absolute(d)?,
+            None => std::env::current_dir()?,
+        };
+        local::init(&dir)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let ws = open_workspace(cli.workspace)?;
+    match cli.command {
+        Cmd::Init { .. } => unreachable!("handled above"),
+        Cmd::New { id } => {
+            let path = local::new_procedure(&ws, &id)?;
+            println!("Created {}", path.display());
+            notify_reload(&ws).await;
+        }
+        Cmd::Validate { path } => {
+            let ok = local::validate(&ws, path.as_deref())?;
+            warn_if_not_running(&ws).await;
+            if !ok {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::List => {
+            let list: Vec<ProcedureInfo> = match connect::existing(&ws).await? {
+                Some(mut c) => c.call(Call::ListProcedures).await?,
+                None => read::procedures(&ws, &approvals(&ws)?, Timestamp::now())?,
+            };
+            print!("{}", render::procedures(&list));
+            warn_if_not_running(&ws).await;
+        }
+        Cmd::Runs { procedure, status } => {
+            let list: Vec<RunSummary> = match connect::existing(&ws).await? {
+                Some(mut c) => c.call(Call::ListRuns { procedure, status }).await?,
+                None => {
+                    let status = status.as_deref().and_then(read::parse_status);
+                    read::runs(&ws, procedure.as_deref(), status)
+                }
+            };
+            print!("{}", render::runs(&list));
+        }
+        Cmd::Show { run } => {
+            let info: RunInfo = match connect::existing(&ws).await? {
+                Some(mut c) => c.call(Call::GetRun { run }).await?,
+                None => read::run(&ws, &run)?,
+            };
+            print!("{}", render::run(&info, ws.root()));
+        }
+        Cmd::Run { procedure, inputs } => {
+            let inputs: IndexMap<String, String> = inputs.into_iter().collect();
+            let mut c = connect::ensure(&ws).await?;
+            let started: Started = c
+                .call(Call::StartRun {
+                    procedure: procedure.clone(),
+                    inputs,
+                })
+                .await?;
+            println!("Started run {}", started.run_id);
+            if started.awaiting_procedure_approval {
+                println!(
+                    "It waits until the procedure's capabilities are approved: thymbra approve-procedure {procedure}"
+                );
+            }
+        }
+        Cmd::Approve { run, step } => {
+            let mut c = connect::ensure(&ws).await?;
+            let () = c
+                .call(Call::Approve {
+                    run,
+                    step: step.clone(),
+                })
+                .await?;
+            println!("Approved `{step}`");
+        }
+        Cmd::Reject { run, step } => {
+            let mut c = connect::ensure(&ws).await?;
+            let () = c
+                .call(Call::Reject {
+                    run,
+                    step: step.clone(),
+                })
+                .await?;
+            println!("Rejected `{step}`");
+        }
+        Cmd::Complete { run, step, choice } => {
+            let mut c = connect::ensure(&ws).await?;
+            let () = c
+                .call(Call::Complete {
+                    run,
+                    step: step.clone(),
+                    choice,
+                })
+                .await?;
+            println!("Completed `{step}`");
+        }
+        Cmd::Resolve {
+            run,
+            step,
+            resolution,
+        } => {
+            let mut c = connect::ensure(&ws).await?;
+            let () = c
+                .call(Call::Resolve {
+                    run,
+                    step: step.clone(),
+                    resolution: resolution.into(),
+                })
+                .await?;
+            println!("Resolved `{step}`");
+        }
+        Cmd::Cancel { run } => {
+            let mut c = connect::ensure(&ws).await?;
+            let () = c.call(Call::Cancel { run }).await?;
+            println!("Cancelled");
+        }
+        Cmd::ApproveProcedure { id } => approve_procedure(&ws, &id).await?,
+        Cmd::Daemon { action } => return daemon_command(ws, action).await,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn open_workspace(dir: Option<PathBuf>) -> anyhow::Result<Workspace> {
+    Ok(match dir {
+        Some(d) => Workspace::open(std::path::absolute(d)?)?,
+        None => Workspace::find(&std::env::current_dir()?)?,
+    })
+}
+
+fn approvals(ws: &Workspace) -> anyhow::Result<ApprovalStore> {
+    Ok(ApprovalStore::for_workspace(ws.root())?)
+}
+
+/// Approves the procedure's capabilities: through the daemon if it runs (its
+/// waiting runs continue), else in the user config folder directly.
+async fn approve_procedure(ws: &Workspace, id: &str) -> anyhow::Result<()> {
+    let set = ws.load_procedures()?;
+    let Some(p) = set.get(id) else {
+        bail!("no valid procedure `{id}`; see `thymbra validate`");
+    };
+    match connect::existing(ws).await? {
+        Some(mut c) => {
+            let () = c.call(Call::ApproveProcedure { id: id.into() }).await?;
+        }
+        None => approvals(ws)?.approve(p, Timestamp::now())?,
+    }
+    print!("{}", render::approved(p));
+    Ok(())
+}
+
+/// Tells a running daemon to read `procedures/` now.
+async fn notify_reload(ws: &Workspace) {
+    if let Ok(Some(mut c)) = connect::existing(ws).await {
+        let _ = c.call::<()>(Call::Reload).await;
+    }
+}
+
+/// ADR-017: say so when scheduled procedures are not running.
+async fn warn_if_not_running(ws: &Workspace) {
+    let running = matches!(connect::existing(ws).await, Ok(Some(_)));
+    let scheduled = ws
+        .load_procedures()
+        .is_ok_and(|set| set.valid().any(|p| p.schedule.is_some()));
+    if !running && scheduled {
+        eprintln!(
+            "note: the daemon is not running, so scheduled procedures do not run; start it with `thymbra daemon start`"
+        );
+    }
+}
+
+async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<ExitCode> {
+    match action {
+        DaemonCmd::Start => match connect::existing(&ws).await? {
+            Some(c) => println!("The daemon is already running (pid {})", c.daemon.pid),
+            None => {
+                let c = connect::start(&ws).await?;
+                println!("Started the daemon (pid {})", c.daemon.pid);
+            }
+        },
+        DaemonCmd::Stop => {
+            if connect::stop(&ws).await? {
+                println!("Stopped the daemon");
+            } else {
+                println!("The daemon is not running");
+            }
+        }
+        DaemonCmd::Status => match connect::any(&ws).await? {
+            Some(mut c) if c.compatible() => {
+                let s: DaemonStatus = c.call(Call::Status).await?;
+                print!("{}", render::status(&s));
+            }
+            Some(c) => println!(
+                "The daemon runs Thymbra {} (pid {}); this is {VERSION}. Restart it: thymbra daemon stop",
+                c.daemon.version, c.daemon.pid
+            ),
+            None if ws.is_locked() => println!(
+                "The daemon does not answer, but a Thymbra core holds the workspace lock; see {}",
+                ws.state_dir().join("daemon.log").display()
+            ),
+            None => println!("The daemon is not running"),
+        },
+        DaemonCmd::Run => return run_daemon(ws).await,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The daemon in the foreground, until Ctrl-C, SIGTERM or `daemon stop`.
+async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
+    let approvals = approvals(&ws)?;
+    match daemon::run(ws, Arc::new(SystemClock), approvals, shutdown_signal()).await {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(DaemonError::Engine(engine::Error::Lock(LockError::Held(_)))) => {
+            eprintln!("error: another Thymbra core is running for this workspace");
+            Ok(ExitCode::from(EXIT_LOCK_HELD))
+        }
+        Err(e) => Err(e).context("the daemon stopped"),
+    }
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
