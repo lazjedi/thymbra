@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Pre-implementation. Decisions live in `docs/adr/` (001–017, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
+Pre-implementation. Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
@@ -19,6 +19,9 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - Steps run strictly top to bottom. `when:` may skip a step; conditions read only earlier step outputs. `on_failure: stop | continue`. No loops, no jumps (ADR-011).
 - Executors per step: `human`, `agent`, `plugin:<id>`. Approval per step: `approval: none | before | after` (ADR-003).
 - Agents: plan-then-approve; the approved plan becomes a run-scoped permission that can only narrow the procedure's `capabilities` (ADR-004). In v1 the core never launches agents.
+- Agents call Thymbra plugins through the MCP tool `call_tool`: lease, plan and capabilities are checked there, secrets injected by the core, each call logged as `tool_called`. The agent's own tools and `plugin:shell` are outside enforcement; approval screens say so (ADR-018, ADR-004).
+- Procedure approvals, stored `once` plans and plugin trust live in the user config folder, never in the workspace. `plan_approval: once` auto-passes only a subset of the stored plan. Plugin trust hashes the whole plugin folder (ADR-004, ADR-014).
+- An expired agent lease follows the interrupted-step rule: idempotent → re-claimable, otherwise a human decides (ADR-012).
 - Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on (ADR-005, spike in `spikes/mcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
 - `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true; `retry` counts total attempts. An interrupted non-idempotent step waits for a human: retry, mark done or cancel the run (ADR-002).
 - A run with any failed step ends `failed`, even with `on_failure: continue`. A rejected `before` gate skips the step, a rejected `after` gate fails it (ADR-002, ADR-003). A condition reading a missing value is `false` with a warning (ADR-011).
@@ -40,8 +43,6 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 See the end of `docs/adr/README.md`.
 
 ## Open items
-
-- Open decisions B-9…B-14 are listed in `docs/adr/README.md` → *Açık kararlar*.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).

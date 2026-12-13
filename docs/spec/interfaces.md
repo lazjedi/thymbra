@@ -1,6 +1,6 @@
 # Interfaces: CLI, MCP, HTTP — v1
 
-Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`), ADR-017 (daemon IPC).
+Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`), ADR-017 (daemon IPC), ADR-018 (agent tool calls).
 
 All three faces call the same core API. Rule that holds everywhere: **human decisions are never exposed over MCP.** An agent cannot approve or reject a plan or gate, and cannot resolve an interrupted step; these come only from the UI, CLI or HTTP.
 
@@ -15,7 +15,8 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `run <procedure> [--input k=v]` | Start a manual run |
 | `runs [--procedure id] [--status s]` | List runs |
 | `show <run>` | Show a run's steps, outputs and log |
-| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan or `before`/`after` gate |
+| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension or a `before`/`after` gate |
+| `approve-procedure <id>` | Approve a procedure's `capabilities` (stored in the user config folder, ADR-004) |
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
 | `cancel <run>` | Cancel a run |
@@ -46,6 +47,7 @@ When the daemon is not running (ADR-017):
 | `claim_step` | Claim one step; returns a lease |
 | `heartbeat` | Extend the lease (default every 1 min, lease 5 min) |
 | `submit_plan` | Submit the plan for approval (ADR-004) |
+| `call_tool` | `run`, `step`, `lease`, `plugin`, `tool`, `args`: call a Thymbra plugin within the approved plan. Checked against the lease, plan and capabilities; secrets injected by the core; logged as `tool_called` (ADR-018) |
 | `report_progress` | Ratio + message (live only) |
 | `complete_step` | Finish with `outputs` |
 | `fail_step` | Finish with a reason |
@@ -58,5 +60,5 @@ For the UI only; the CLI and MCP do not use it (ADR-017).
 
 
 - Binds to `127.0.0.1` only. Requires `Authorization: Bearer <token>` from the user config folder. Rejects requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>` or whose `Origin` is not the Thymbra UI (ADR-004).
-- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete|resolve}`, `/runs/{id}/cancel`, `/secrets` (names only).
+- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete|resolve}`, `/runs/{id}/cancel`, `/procedures/{id}/approve`, `/secrets` (names only).
 - `GET /events` — Server-Sent Events stream of all run events, including live `progress` and step output lines. Clients rebuild state from `GET /runs/{id}` after reconnecting (ADR-010).

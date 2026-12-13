@@ -30,7 +30,8 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 
 - Her adım bir süreç başlatma maliyeti taşır (spike: 162–269 ms). Sık çağrılan işler için uzun ömürlü server modu sonraki aşamaya bırakılır.
 - Plugin yazarı MCP ekosisteminin SDK'larını ve hazır server'larını kullanabilir; Rust bilmesi gerekmez.
-- Plugin'ler v1'de işletim sistemi düzeyinde kısıtlanmaz. `capabilities` yolları yalnızca server destekliyorsa başlatma argümanına çevrilerek uygulanır (ADR-014'teki güvenlik uyarısı bu yüzden vardır).
+- Plugin'ler v1'de işletim sistemi düzeyinde kısıtlanmaz. `capabilities` yolları yalnızca server destekliyorsa başlatma argümanına çevrilerek uygulanır (ADR-014'teki güvenlik uyarısı bu yüzden vardır). `plugin:shell` için `read`/`write` hiç uygulanamaz; bu onay ekranında açıkça yazılır (ADR-004).
+- Agent adımları plugin'leri `call_tool` ile çağırır; bu durumda server adım boyunca açık kalır ve onaylı planın yollarına daraltılarak başlatılır (ADR-018).
 
 ## Tarihçe
 

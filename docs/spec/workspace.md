@@ -60,7 +60,11 @@ os_notifications = true
 notify_on = ["waiting", "failed"]
 ```
 
-The same folder holds the local HTTP token (`http-token`, mode `0600`) and plugin trust records (ADR-014).
+The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
+
+- `http-token` (mode `0600`) — local HTTP token.
+- `approvals.toml` — procedure approvals: key = workspace path hash + procedure `id`, value = `capabilities` hash + time. Stored `plan_approval: once` plans live here too (ADR-004).
+- `plugin-trust.toml` — "don't ask again" records: plugin `id` + `version` + hash of the whole plugin folder (ADR-014). The per-file hash cache is in `.thymbra/` and is rebuildable.
 
 ## Plugin folder
 
@@ -83,4 +87,4 @@ secret_env = { weather_api_key = "WEATHER_API_KEY" }
 read_args = ["{path}"]
 ```
 
-First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + manifest hash.
+First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + the hash of the whole plugin folder; changing any file shows the warning again (ADR-014).

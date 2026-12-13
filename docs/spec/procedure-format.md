@@ -36,7 +36,7 @@ capabilities:
   secrets: [github_token]   # secret names that may be handed to steps
 ```
 
-A step may narrow these, never widen them. Changing this block (by hash) invalidates the stored procedure approval (ADR-004).
+A step may narrow these, never widen them. Changing this block (by hash) invalidates the stored procedure approval (ADR-004). A procedure with an empty `capabilities` block (human steps only) needs no approval.
 
 ## Step block
 
@@ -79,7 +79,7 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 - With `shell: false` (default) the core splits `run` into arguments with POSIX shell-word rules (quotes and backslashes), on every OS, and starts the program directly. No pipes, redirections, globs or `$VAR`.
 - A leading `~` or `~/` in an argument is expanded to the user's home folder by the core. The same holds for paths in `capabilities`.
 - With `shell: true` the string goes unchanged to `sh -c` (macOS, Linux) or `cmd /C` (Windows). `${{ … }}` is not allowed in `run` then; pass values through `env` and use `$NAME` (`%NAME%` on Windows).
-- `plugin:shell` is not sandboxed in v1: `capabilities.read` / `write` cannot be enforced for it (see open decision B-14 in `docs/adr/README.md`).
+- `plugin:shell` is not sandboxed in v1: it runs with the user's permissions and `capabilities.read` / `write` cannot be enforced for it. The procedure approval screen says so when a procedure has a shell step (ADR-004).
 
 ### Interpolation
 

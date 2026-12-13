@@ -1,6 +1,6 @@
 # Run log format — v1
 
-Status: Draft for implementation. Decisions: ADR-002 (states), ADR-003 (approval), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-011 (conditions), ADR-012 (agent claims), ADR-015 (interpolation).
+Status: Draft for implementation. Decisions: ADR-002 (states), ADR-003 (approval), ADR-004 (procedure and plan approval), ADR-006 (schema), ADR-007 (single writer), ADR-008 (masking), ADR-011 (conditions), ADR-012 (agent claims), ADR-015 (interpolation), ADR-018 (agent tool calls).
 
 ## Location and naming
 
@@ -59,10 +59,12 @@ attempt: 1
 | `run_started` | — |
 | `run_skipped` | `reason`: `overlap` \| `missed` |
 | `step_started` | `step`, `attempt` |
-| `step_waiting` | `step`, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted` |
+| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step) |
 | `step_claimed` | `step`, `agent` (client name), `lease_until` |
+| `claim_expired` | `step`, `agent` |
 | `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
-| `approved` / `rejected` | `step`, `what`: `plan` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` |
+| `approved` / `rejected` | `step`?, `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` \| `stored` (`stored`: a `plan_approval: once` plan or a procedure approval already on record) |
+| `tool_called` | `step`, `plugin`, `tool`, `args` (secrets masked), `status`: `ok` \| `error` \| `denied`, `duration_ms` (ADR-018) |
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
 | `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
 | `step_succeeded` | `step`, `attempt`, `outputs`, `output_file`? |

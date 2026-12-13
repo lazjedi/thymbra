@@ -16,16 +16,20 @@ Status: Accepted
 
 - Procedure bir `capabilities` bloğu bildirir (okunabilir/yazılabilir yollar, ağ ana makineleri, aracı çağırılabilir plugin'ler). Bildirilmeyen her şey reddedilir.
 - Blok değişince (hash) kayıtlı onay geçersiz olur ve ilk çalıştırma insan onayı bekler.
+- Procedure onayı (2026-12-13, B-10) workspace'te değil, kullanıcı yapılandırma klasöründe (`approvals.toml`) saklanır. Anahtarı workspace yolunun hash'i + procedure `id`'si, değeri `capabilities` hash'i ve onay zamanıdır. Böylece procedure dosyasını değiştirebilen biri (senkron, git) onayı da yazamaz. Workspace taşınırsa onaylar yenilenir.
+- Onay `thymbra approve-procedure <id>` komutuyla veya UI'dan verilir. Onaysız procedure `list`'te `needs_approval` görünür; zamanlanmış run'ı ilk adımdan önce `waiting` olur (`reason: needs_approval`, `what: procedure`) ve bildirim gider. `capabilities` bloğu boş olan procedure (yalnızca insan adımları) onay gerektirmez.
 - Onay üç seviyelidir: procedure onayı (`capabilities` hash'ine bağlı, bir kez), run planı onayı ve adım onayı (`approval`, ADR-003).
 - Plan-then-approve: agent run başlamadan yapacağı işlemleri bir plan olarak bildirir. İnsan onaylayınca plan, Thymbra'nın uyguladığı run'a özel bir izne dönüşür (yollar, ana makineler, araçlar). Akış bitene kadar ek izin istenmez.
-- Plan `capabilities` tavanını yalnızca daraltabilir, aşamaz. Plan dışı bir çağrı reddedilir ve adım `waiting` olup ek onay ister.
-- `plan_approval: per_run | once` procedure başına seçilir. Gözetimsiz zamanlanmış run'lar `once` ile önceden onaylanmış planı kullanır; plan değişirse onay yenilenir.
+- Plan `capabilities` tavanını yalnızca daraltabilir, aşamaz. Plan dışı bir çağrı reddedilir ve adım `waiting` olup ek onay ister. Denetim, agent'ın Thymbra plugin'lerini çağırdığı `call_tool` aracında yapılır (ADR-018).
+- `plan_approval: per_run | once` procedure başına seçilir. Gözetimsiz zamanlanmış run'lar `once` ile önceden onaylanmış planı kullanır.
+- `once` için karşılaştırma (2026-12-13, B-11): yeni plan onaylı planın alt kümesiyse, yani her yol onaylı bir yolun içinde, her ana makine ve her `plugin.tool` onaylı listede ise, otomatik geçer ve log'a `approved` (`by: stored`) yazılır. Daha geniş bir şey istiyorsa adım `waiting` olur ve yeniden onay ister; yeni onay saklanan planın yerini alır.
+- Onay ekranları iki şeyi açıkça yazar (2026-12-13, B-9, B-14): agent'ın kendi araçları Thymbra'nın denetimi dışındadır (ADR-018), ve procedure'da `plugin:shell` adımı varsa "shell adımları senin kullanıcı yetkilerinle çalışır; `read`/`write` sınırları onlara uygulanamaz".
 - Local HTTP yalnızca loopback'e bağlanır, kurulum başına bir token ister ve `Host`/`Origin` başlıklarını doğrular. Aksi halde yerel açılan herhangi bir web sayfası API'ye erişebilir.
 - MCP yüzü stdio üzerinden sunulur. Agent'ın yapabildiği şey, çağırdığı Thymbra araçlarıyla sınırlıdır.
 
 **Consequences.**
 
-- Capability'ler Thymbra sınırında uygulanır. Agent'ın kendi araçları için yalnızca bildirimsel/uyarı niteliğinde kalır. Bu sınır dokümanda açıkça yazılmalıdır.
+- Capability'ler Thymbra sınırında uygulanır: `call_tool` çağrılarında (ADR-018), yerleşik `http` ve `git` plugin'lerinde ve harici plugin'lerin başlatma argümanlarında. Agent'ın kendi araçları ve `plugin:shell` için yalnızca beyan niteliğinde kalır; v1'de işletim sistemi sandbox'ı yoktur. Sandbox (Linux'ta Landlock, macOS'ta sandbox profili, Windows'ta AppContainer) sonraki aşamadadır.
 - Gözetimsiz agent başlatma, ancak gerçek bir sandbox hikayesi olunca eklenir.
 - İzin akış boyunca açık kaldığı için agent'ın okuduğu zararlı içerik, tavan içindeki eylemleri tetikleyebilir. Capability'ler dar tutulmalıdır.
 
