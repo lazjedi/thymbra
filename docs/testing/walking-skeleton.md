@@ -43,7 +43,7 @@ choice: [OK, Not OK]
 1. `thymbra init ./ws` creates the layout from `docs/spec/workspace.md`.
 2. `thymbra new hello` creates the file with `id: hello`; the steps above are added with an editor.
 3. `thymbra validate` exits 0. Breaking a field (e.g. removing `tz`) exits non-zero with file, line and field.
-4. The core is started (daemon or in-process, depending on open decision A-6). At the next minute a run starts with `trigger: schedule`.
+4. The core is started (daemon or in-process, depending on open decision A-6b). At the next minute a run starts with `trigger: schedule`.
 5. `greet` succeeds; its stdout `hello world` is in `runs/hello/…/<run>.d/greet.1.log`.
 6. `confirm` waits: the run is `waiting`, `thymbra runs --status waiting` lists it, an OS notification is raised.
 7. Because `overlap: skip` is the default, the next minute's occurrence is logged as `run_skipped`.

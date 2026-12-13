@@ -10,10 +10,11 @@ my-workspace/
 ├── procedures/         # procedure files (user-owned)
 ├── runs/               # run logs (core-owned)
 ├── plugins/            # local plugin folders
-└── .thymbra/           # index, cache, lock, state — rebuildable, git-ignored
+└── .thymbra/           # index, cache, lock, daemon socket — rebuildable, git-ignored
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
+- On macOS and Linux the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` and `.thymbra/daemon.json` points to it. On Windows a named pipe is used instead (ADR-017).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
 ## `thymbra.toml`

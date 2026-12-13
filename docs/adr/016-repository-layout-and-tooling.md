@@ -14,7 +14,7 @@ thymbra/
 ├── rust-toolchain.toml     # sabitlenmiş stable sürüm
 ├── crates/
 │   ├── thymbra-core/       # lib: formatlar, doğrulama, state machine, scheduler, plugin runner
-│   ├── thymbra-faces/      # lib: MCP, local HTTP + SSE, CLI ile daemon bağlantısı (açık karar)
+│   ├── thymbra-faces/      # lib: MCP, local HTTP + SSE, daemon IPC (ADR-017)
 │   └── thymbra/            # bin `thymbra`: CLI komutları ve daemon
 ├── app/                    # Tauri UI (sonraki aşama, uygulama sırası 9)
 ├── docs/

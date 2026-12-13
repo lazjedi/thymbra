@@ -26,16 +26,18 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 | [014](014-v1-product-defaults.md) | v1 product defaults | Accepted |
 | [015](015-value-interpolation.md) | Value interpolation | Accepted |
 | [016](016-repository-layout-and-tooling.md) | Repository layout and tooling | Accepted |
+| [017](017-daemon-ipc.md) | Daemon IPC | Accepted |
 
 ## Rust çekirdeğine başlama kriterleri
 
 Çekirdeğe başlamak için tüm ADR'ler Accepted olmalı, ya da açıkça ertelenip belgelenmiş bir varsayılana bağlanmalıdır.
 
-- [x] Tüm ADR'ler (001–016) Accepted veya belgelenmiş varsayılanla ertelenmiş
+- [x] Tüm ADR'ler (001–017) Accepted veya belgelenmiş varsayılanla ertelenmiş
 - [x] Spec'ler yazılmış: `docs/spec/` (procedure format, workspace, run log, interfaces)
 - [x] Scheduling için test planı yazılmış: [`docs/testing/scheduling-test-plan.md`](../testing/scheduling-test-plan.md)
 - [x] Walking skeleton senaryosu tanımlanmış: [`docs/testing/walking-skeleton.md`](../testing/walking-skeleton.md)
-- [ ] Açık karar A-6 kapanmış (CLI/MCP ↔ daemon bağlantısı, oturum açılışında başlatma)
+- [x] A-6: CLI/MCP ↔ daemon bağlantısı (ADR-017)
+- [ ] A-6b: daemon çalışmıyorken davranış ve oturum açılışında başlatma
 - [ ] B grubu kararları kapanmış veya belgelenmiş varsayılana bağlanmış (uygulama sırası 5'ten önce yeterli)
 - [ ] Doğrulamalar: `when:` için CEL spike'ı (sıra 2'den önce), `rmcp` istemcisi (sıra 5'ten önce)
 
@@ -55,7 +57,10 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 
 Kodlamaya başlamadan önce kapanacak kararlar. Kapanan her karar ilgili ADR'ye veya yeni bir ADR'ye işlenir ve buradan silinir.
 
-**A-6 — CLI ve MCP sürecinin daemon'a bağlanması, daemon'un başlatılması.** Daemon workspace kilidini tutarken kısa ömürlü `thymbra` komutlarının ve agent istemcisinin başlattığı `thymbra mcp` sürecinin daemon'a nasıl bağlanacağı; daemon çalışmıyorsa ne olacağı; daemon'u oturum açılışında kimin başlatacağı. Sıra 4'ten (CLI) önce kapanmalı.
+**A-6b — Daemon çalışmıyorken ve oturum açılışında.** Bağlantı yolu ADR-017 ile kapandı. Kalan iki soru, sıra 4'ten (CLI) önce kapanmalı:
+
+- Daemon çalışmıyorsa: öneri, salt okuyan komutlar (`list`, `show`, `runs`, `validate`) kilidi alıp süreç içinde çalışır; run başlatan veya ilerleten komutlar (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) ve `thymbra mcp` daemon'u arka planda kendisi başlatır. Aksi hâlde insan adımına gelen bir run, CLI kapanınca sahipsiz kalır.
+- Oturum açılışı: öneri, `thymbra daemon install | uninstall` komutu işletim sisteminin kendi mekanizmasına kayıt yapar (macOS launchd, Linux systemd user unit, Windows Task Scheduler); Tauri uygulaması ilk açılışta bunu önerir.
 
 **B grubu — plugin, agent ve MCP aşamasından önce (sıra 5–8).**
 

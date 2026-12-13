@@ -6,12 +6,13 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Pre-implementation. Decisions live in `docs/adr/` (001–016, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
+Pre-implementation. Decisions live in `docs/adr/` (001–017, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
 
 - Rust core runs as a daemon, independent of the UI. Three thin faces: MCP (stdio), CLI, local HTTP (loopback + token + Host/Origin check).
+- CLI and `thymbra mcp` reach the daemon over local IPC (Unix socket `.thymbra/daemon.sock` / Windows named pipe, JSON-RPC 2.0 with a version handshake). Local HTTP is for the UI only (ADR-017).
 - Desktop only, single runner device per workspace. No mobile, no multi-device scheduling, no full-file encryption in v1.
 - Procedure files are written only by the user's editor; run logs only by the core (ADR-007). The one exception: `new` creates a procedure file once and writes its `id:`.
 - Run logs: one Markdown file per run in a central `runs/` folder, immutable frontmatter + append-only event blocks; state is derived from events. SQLite is a rebuildable index only (ADR-006).
@@ -40,7 +41,7 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- Open decisions A-6 and B-9…B-14 are listed in `docs/adr/README.md` → *Açık kararlar*.
+- Open decisions A-6b and B-9…B-14 are listed in `docs/adr/README.md` → *Açık kararlar*.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).

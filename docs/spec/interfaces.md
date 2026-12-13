@@ -1,6 +1,6 @@
 # Interfaces: CLI, MCP, HTTP — v1
 
-Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`).
+Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`), ADR-017 (daemon IPC).
 
 All three faces call the same core API. Rule that holds everywhere: **human decisions are never exposed over MCP.** An agent cannot approve or reject a plan or gate, and cannot resolve an interrupted step; these come only from the UI, CLI or HTTP.
 
@@ -24,9 +24,13 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `daemon start \| stop \| status` | Control the background core |
 | `migrate` | Upgrade run log schema after a backup |
 
-If the daemon is not running, commands that need the core take the workspace lock and run it in-process (ADR-007). How the CLI and the MCP process reach a running daemon, and who starts the daemon at login, is an open decision (A-6 in `docs/adr/README.md`).
+The CLI reaches a running daemon over local IPC: a Unix socket at `.thymbra/daemon.sock` or a Windows named pipe, JSON-RPC 2.0, one message per line, version handshake first (ADR-017). The workspace is `--workspace`, else `THYMBRA_WORKSPACE`, else the nearest `thymbra.toml` above the current folder.
+
+What happens when the daemon is not running, and who starts it at login, is open decision A-6b (`docs/adr/README.md`).
 
 ## MCP — stdio server for agents
+
+`thymbra mcp` speaks MCP on stdio and forwards each call to the daemon over the same IPC channel (ADR-017). It holds no state of its own.
 
 | Tool | Purpose |
 | --- | --- |
@@ -44,6 +48,9 @@ If the daemon is not running, commands that need the core take the workspace loc
 Tools never return secret values. Tool annotations declare `readOnlyHint` accurately.
 
 ## Local HTTP
+
+For the UI only; the CLI and MCP do not use it (ADR-017).
+
 
 - Binds to `127.0.0.1` only. Requires `Authorization: Bearer <token>` from the user config folder. Rejects requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>` or whose `Origin` is not the Thymbra UI (ADR-004).
 - REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete|resolve}`, `/runs/{id}/cancel`, `/secrets` (names only).
