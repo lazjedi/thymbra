@@ -54,3 +54,11 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - Uzun socket yolu çökme değil, açık bir hata verdi (Linux 108, macOS 104 bayt sınırı); yukarıdaki geri düşme yolu bu yüzden gerekli.
 - macOS'ta bind öncesi socket izni desteklenmiyor; karar buna göre yukarıda düzeltildi.
 - Denenemeyen: başka bir işletim sistemi kullanıcısının reddedilmesi (CI'da tek kullanıcı var). Elle denenecek.
+
+**Uygulama notu (2026-12-13, adım 4c).**
+
+- `.thymbra/daemon.json` yalnızca uzun socket yolunda değil, her zaman yazılır: pid, sürüm, endpoint ve başlama zamanı. İstemciler endpoint'i buradan okur; daemon kapanırken siler.
+- Bayat socket'i istemci silmez, yalnızca kilidi alan daemon başlarken siler. İstemci silseydi, tam o anda başlayan yeni bir daemon'un socket'ini silebilirdi.
+- `validate` daemon çalışırken de dosyaları doğrudan okur: diskteki dosyayı denetler.
+- Sürüm uyuşmazlığında daemon o bağlantıda yalnızca `shutdown` kabul eder; böylece `thymbra daemon stop` her sürümde çalışır.
+- Windows'ta bilinen kısıt: arka planda başlatılan daemon, onu başlatan komutun miras alınabilir handle'larını (stdout ve stderr pipe'ları dahil) alır; çıktısı pipe'a giden komut daemon kapanana kadar bekler. Kararlı Rust'ta handle geçirmeden süreç başlatılamıyor. 8. adımdan (`thymbra mcp`) önce çözülecek (`docs/spec/interfaces.md`).

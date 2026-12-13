@@ -1,0 +1,289 @@
+//! The daemon and its client in one process, over a real socket or pipe
+//! (ADR-017): handshake, requests, version mismatch, shutdown, a second
+//! daemon, a stale socket.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use serde_json::Value;
+use thymbra_core::approvals::ApprovalStore;
+use thymbra_core::clock::FakeClock;
+use thymbra_core::engine;
+use thymbra_core::workspace::{LockError, Workspace};
+use thymbra_faces::client::{CallError, Client, ConnectError};
+use thymbra_faces::daemon::{self, DaemonError};
+use thymbra_faces::endpoint::{DaemonFile, Endpoint};
+use thymbra_faces::protocol::{
+    Call, DaemonStatus, Hello, ProcedureInfo, RunInfo, RunSummary, Started, code,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const WAIT: &str = "---\nthymbra: 1\nid: wait\n---\n# Wait\n\n## Look\n\n```step\nid: look\nexecutor: human\nchoice: [OK, Not OK]\n```\n";
+
+struct World {
+    _dir: tempfile::TempDir,
+    ws: Workspace,
+    approvals: ApprovalStore,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(root.join("procedures")).unwrap();
+        std::fs::write(root.join("thymbra.toml"), "").unwrap();
+        std::fs::write(root.join("procedures/wait.md"), WAIT).unwrap();
+        let ws = Workspace::open(&root).unwrap();
+        let approvals = ApprovalStore::at(dir.path().join("approvals.toml"), &root);
+        World {
+            _dir: dir,
+            ws,
+            approvals,
+        }
+    }
+
+    /// Starts a daemon; send to the sender to stop it.
+    fn daemon(&self) -> (oneshot::Sender<()>, JoinHandle<Result<(), DaemonError>>) {
+        let (tx, rx) = oneshot::channel::<()>();
+        let clock = Arc::new(FakeClock::new("2026-12-14T09:00:00Z".parse().unwrap()));
+        let stop = async move {
+            let _ = rx.await;
+        };
+        let task = tokio::spawn(daemon::run(
+            self.ws.clone(),
+            clock,
+            self.approvals.clone(),
+            stop,
+        ));
+        (tx, task)
+    }
+
+    /// Connects, waiting for the daemon to start listening.
+    async fn client(&self) -> Client {
+        for _ in 0..200 {
+            match Client::connect(&self.ws).await {
+                Ok(c) => return c,
+                Err(ConnectError::NotRunning) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("the daemon did not start listening");
+    }
+}
+
+fn rpc_code(e: CallError) -> i64 {
+    match e {
+        CallError::Rpc(e) => e.code,
+        other => panic!("expected an error answer, got {other}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_over_ipc() {
+    let w = World::new();
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    assert!(c.compatible());
+
+    let list: Vec<ProcedureInfo> = c.call(Call::ListProcedures).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id.as_deref(), Some("wait"));
+    assert_eq!(list[0].state, "ok");
+
+    let started: Started = c
+        .call(Call::StartRun {
+            procedure: "wait".into(),
+            inputs: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert!(!started.awaiting_procedure_approval);
+    let run = started.run_id.to_string();
+
+    let waiting: Vec<RunSummary> = c
+        .call(Call::ListRuns {
+            procedure: None,
+            status: Some("waiting".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].trigger, "manual");
+
+    // A short start of the id is enough.
+    let info: RunInfo = c
+        .call(Call::GetRun {
+            run: run[..10].into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(info.steps[0].status, "waiting (needs_input)");
+
+    let () = c
+        .call(Call::Complete {
+            run: run.clone(),
+            step: "look".into(),
+            choice: Some("OK".into()),
+        })
+        .await
+        .unwrap();
+    let info: RunInfo = c.call(Call::GetRun { run: run.clone() }).await.unwrap();
+    assert_eq!(info.summary.status.as_deref(), Some("succeeded"));
+    assert_eq!(info.steps[0].outputs["choice"], "OK");
+
+    // Failures are error answers; the connection stays usable.
+    let e = c
+        .call::<Value>(Call::GetRun { run: "zzz".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(e), code::FAILED);
+    let e = c
+        .call::<Value>(Call::Cancel { run: run.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(e), code::FAILED);
+    let e = c
+        .call::<Value>(Call::ListRuns {
+            procedure: None,
+            status: Some("nope".into()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(e), code::FAILED);
+
+    let status: DaemonStatus = c.call(Call::Status).await.unwrap();
+    assert_eq!(status.pid, std::process::id());
+    assert_eq!(status.open_runs, 0);
+
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_comes_first() {
+    let w = World::new();
+    let (stop, task) = w.daemon();
+    drop(w.client().await);
+
+    let stream = Endpoint::for_client(&w.ws)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let (r, mut wr) = tokio::io::split(stream);
+    let mut lines = BufReader::new(r).lines();
+    let mut ask = async |line: &str| -> Value {
+        wr.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+    };
+    let a = ask("not json").await;
+    assert_eq!(a["error"]["code"], code::PARSE_ERROR);
+    let a = ask(r#"{"jsonrpc":"2.0","id":1,"method":"list_procedures"}"#).await;
+    assert_eq!(a["error"]["code"], code::HANDSHAKE);
+    assert_eq!(a["id"], 1);
+    let a = ask(r#"{"jsonrpc":"2.0","id":2,"method":"no_such_method"}"#).await;
+    assert_eq!(a["error"]["code"], code::INVALID_REQUEST);
+    assert_eq!(a["id"], 2);
+
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_version_can_only_stop_the_daemon() {
+    let w = World::new();
+    let (_stop, task) = w.daemon();
+    drop(w.client().await);
+
+    let mut old = Client::connect_as(&w.ws, 99, "0.0.0-old").await.unwrap();
+    assert!(!old.compatible());
+    let daemon: Hello = old.daemon.clone();
+    assert_eq!(daemon.version, thymbra_faces::protocol::VERSION);
+    let e = old.call::<Value>(Call::ListProcedures).await.unwrap_err();
+    assert_eq!(rpc_code(e), code::HANDSHAKE);
+
+    let () = old.call(Call::Shutdown).await.unwrap();
+    task.await.unwrap().unwrap();
+    // Everything the daemon made is gone and the lock is free.
+    assert!(!w.ws.is_locked());
+    assert_eq!(DaemonFile::read(&w.ws), None);
+    #[cfg(unix)]
+    assert!(!w.ws.state_dir().join("daemon.sock").exists());
+    assert!(matches!(
+        Client::connect(&w.ws).await,
+        Err(ConnectError::NotRunning)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_daemon_is_refused() {
+    let w = World::new();
+    let (stop, task) = w.daemon();
+    drop(w.client().await);
+    let (_stop2, second) = w.daemon();
+    let r = second.await.unwrap();
+    assert!(
+        matches!(
+            r,
+            Err(DaemonError::Engine(engine::Error::Lock(LockError::Held(_))))
+        ),
+        "{r:?}"
+    );
+    // The first one still answers.
+    let mut c = w.client().await;
+    let _: DaemonStatus = c.call(Call::Status).await.unwrap();
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+/// A daemon that was killed leaves its socket file; the next one replaces it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_socket_is_replaced() {
+    let w = World::new();
+    w.ws.create_state_dir().unwrap();
+    let sock = w.ws.state_dir().join("daemon.sock");
+    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    assert!(sock.exists());
+    assert!(matches!(
+        Client::connect(&w.ws).await,
+        Err(ConnectError::NotRunning)
+    ));
+
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    let _: DaemonStatus = c.call(Call::Status).await.unwrap();
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+/// A workspace path too long for a socket path still gets a daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_workspace_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("d".repeat(60)).join("e".repeat(60));
+    std::fs::create_dir_all(root.join("procedures")).unwrap();
+    std::fs::write(root.join("thymbra.toml"), "").unwrap();
+    let w = World {
+        ws: Workspace::open(&root).unwrap(),
+        approvals: ApprovalStore::at(dir.path().join("approvals.toml"), &root),
+        _dir: dir,
+    };
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    let _: DaemonStatus = c.call(Call::Status).await.unwrap();
+    let file = DaemonFile::read(&w.ws).unwrap();
+    assert!(!Path::new(&file.endpoint).starts_with(&root));
+    assert_eq!(
+        file.started,
+        "2026-12-14T09:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}

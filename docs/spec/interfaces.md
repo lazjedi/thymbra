@@ -22,7 +22,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `cancel <run>` | Cancel a run |
 | `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
 | `plugin add <path> \| list \| trust <id>` | Install and trust local plugins |
-| `daemon start \| stop \| status` | Control the background core |
+| `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
 | `migrate` | Upgrade run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (see below) |
@@ -35,10 +35,21 @@ The CLI reaches a running daemon over local IPC: a Unix socket at `.thymbra/daem
 
 When the daemon is not running (ADR-017):
 
-- Read-only commands (`list`, `runs`, `show`, `validate`) read the files directly, without the lock and without writing anything.
+- Read-only commands (`list`, `runs`, `show`) read the files directly, without the lock and without writing anything. `validate` always reads the files, daemon or not: it checks what is on disk.
 - Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
 - Management commands (`init`, `new`, `approve-procedure`, `secret`, `plugin`) do not touch run state and work without the daemon; when it runs they also notify it over IPC.
 - `migrate` refuses to run while the daemon is running.
+
+### Daemon protocol
+
+- The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `reload`, `shutdown`. Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
+- `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
+- `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
+- The CLI prints times in UTC.
+
+**Known limitation (Windows, v1).** A daemon that a command starts in the background inherits that command's inheritable handles, its stdout and stderr included. If that output goes to a pipe (`out=$(thymbra run x)`, `thymbra run x | findstr …`), the pipe stays open until the daemon stops and the reader waits. Start the daemon first (`thymbra daemon start` without a pipe, or at login), or send the output to a file. Stable Rust cannot start a process without passing handles yet (`CommandExt::inherit_handles` is unstable). To be solved before `thymbra mcp` (step 8), which agent clients start with pipes.
 
 ## MCP — stdio server for agents
 

@@ -9,7 +9,27 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# Added with implementation step 4 (CLI, daemon, IPC).
+thymbra-core = { path = "../thymbra-core" }
+indexmap = { version = "2.15.0", features = ["serde"] }
+interprocess = { version = "2.4", features = ["tokio"] }
+jiff = { version = "1.1.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "macros", "io-util", "time", "sync"] }
+ulid = { version = "3.0.0", features = ["serde"] }
+
+[target."cfg(unix)".dependencies]
+# The daemon's own user id, for the peer check (ADR-017), without `unsafe`.
+rustix = { version = "1.1.6", features = ["process", "fs"] }
+
+[target."cfg(windows)".dependencies]
+# The pipe's security descriptor is given as a wide string (ADR-017).
+widestring = "1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
 
 [lints]
 workspace = true

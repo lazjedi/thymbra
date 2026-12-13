@@ -1,0 +1,384 @@
+//! The `thymbra` program end to end, with a real daemon in the background:
+//! the walking skeleton (`docs/testing/walking-skeleton.md`) and the daemon
+//! checks of ADR-017.
+//!
+//! Output goes to files, not pipes: on Windows a daemon started by a command
+//! inherits that command's handles and would keep a pipe open
+//! (`docs/spec/interfaces.md`, known limitation).
+
+use std::cell::Cell;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use thymbra_core::run::RunStatus;
+use thymbra_core::runlog::store;
+use thymbra_core::views;
+
+const THYMBRA: &str = env!("CARGO_BIN_EXE_thymbra");
+
+/// A command's result.
+#[derive(Debug)]
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Out {
+    fn ok(self) -> Out {
+        assert_eq!(self.code, Some(0), "{self:#?}");
+        self
+    }
+}
+
+/// A command still running.
+struct Pending {
+    child: Child,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+impl Pending {
+    fn wait(mut self) -> Out {
+        let status = self.child.wait().unwrap();
+        Out {
+            code: status.code(),
+            stdout: std::fs::read_to_string(&self.stdout).unwrap(),
+            stderr: std::fs::read_to_string(&self.stderr).unwrap(),
+        }
+    }
+}
+
+/// A workspace made with `thymbra init`, with its own user config folder.
+struct Ws {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    n: Cell<u32>,
+}
+
+impl Ws {
+    fn new() -> Ws {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("out")).unwrap();
+        let ws = Ws {
+            root: dir.path().join("ws"),
+            dir,
+            n: Cell::new(0),
+        };
+        let out = ws.run_in(ws.dir.path(), &["init", "ws"]).ok();
+        assert!(
+            out.stdout.contains("Created a Thymbra workspace"),
+            "{out:?}"
+        );
+        ws
+    }
+
+    fn spawn_in(&self, cwd: &Path, args: &[&str]) -> Pending {
+        let n = self.n.get() + 1;
+        self.n.set(n);
+        let stdout = self.dir.path().join(format!("out/{n}.stdout"));
+        let stderr = self.dir.path().join(format!("out/{n}.stderr"));
+        let child = Command::new(THYMBRA)
+            .args(args)
+            .current_dir(cwd)
+            .env("THYMBRA_CONFIG_DIR", self.dir.path().join("config"))
+            .env_remove("THYMBRA_WORKSPACE")
+            .stdin(Stdio::null())
+            .stdout(File::create(&stdout).unwrap())
+            .stderr(File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        Pending {
+            child,
+            stdout,
+            stderr,
+        }
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Out {
+        self.spawn_in(cwd, args).wait()
+    }
+
+    fn spawn(&self, args: &[&str]) -> Pending {
+        self.spawn_in(&self.root, args)
+    }
+
+    fn thymbra(&self, args: &[&str]) -> Out {
+        self.run_in(&self.root, args)
+    }
+
+    fn write(&self, name: &str, src: &str) {
+        std::fs::write(self.root.join("procedures").join(name), src).unwrap();
+    }
+
+    /// Waits until `show <run>` prints `text`.
+    fn wait_for_show(&self, run: &str, text: &str) -> String {
+        let mut last = String::new();
+        let found = wait_until(Duration::from_secs(30), || {
+            last = self.thymbra(&["show", run]).stdout;
+            last.contains(text)
+        });
+        assert!(found, "`{text}` not in:\n{last}");
+        last
+    }
+
+    /// The output file of a step attempt.
+    fn step_log(&self, run: &str, file: &str) -> String {
+        let scan = store::scan(&self.root.join("runs"), None);
+        let stored = views::find(&scan, run).unwrap();
+        std::fs::read_to_string(stored.path.with_extension("d").join(file)).unwrap()
+    }
+
+    fn daemon_pid(&self) -> u32 {
+        let src = std::fs::read_to_string(self.root.join(".thymbra/daemon.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&src).unwrap();
+        v["pid"].as_u64().unwrap() as u32
+    }
+}
+
+impl Drop for Ws {
+    /// A failed test must not leave its daemon running.
+    fn drop(&mut self) {
+        if self.root.join("thymbra.toml").exists() {
+            let _ = self.thymbra(&["daemon", "stop"]);
+        }
+    }
+}
+
+fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+/// The run id in `Started run <id>`.
+fn started(out: &Out) -> String {
+    out.stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("Started run "))
+        .unwrap_or_else(|| panic!("no run id in {out:?}"))
+        .trim()
+        .to_string()
+}
+
+/// The walking skeleton's procedure, every few seconds instead of every
+/// minute. `echo` is not a program on Windows, so there it runs in `cmd`.
+fn hello(schedule: &str) -> String {
+    let greet = if cfg!(windows) {
+        "shell: true\nenv:\n  NAME: ${{ inputs.name }}\nrun: echo hello %NAME%"
+    } else {
+        "run: echo \"hello ${{ inputs.name }}\""
+    };
+    format!(
+        "---
+thymbra: 1
+id: hello
+schedule: {schedule}
+tz: UTC
+inputs:
+  name: {{type: string, default: world}}
+capabilities:
+  plugins: [shell]
+---
+# Hello
+
+## Say hello
+
+```step
+id: greet
+executor: plugin:shell
+{greet}
+```
+
+## Confirm
+
+```step
+id: confirm
+executor: human
+choice: [OK, Not OK]
+```
+"
+    )
+}
+
+const WAIT: &str = "---\nthymbra: 1\nid: wait\n---\n# Wait\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n";
+
+#[test]
+fn walking_skeleton() {
+    // 1. init made the layout.
+    let w = Ws::new();
+    for dir in ["procedures", "runs", "plugins"] {
+        assert!(w.root.join(dir).is_dir(), "{dir}");
+    }
+    let ignore = std::fs::read_to_string(w.root.join(".gitignore")).unwrap();
+    assert!(ignore.contains(".thymbra/"));
+
+    // 2. new, then the steps are written in.
+    w.thymbra(&["new", "hello"]).ok();
+    let created = std::fs::read_to_string(w.root.join("procedures/hello.md")).unwrap();
+    assert!(created.contains("id: hello"), "{created}");
+    let src = hello("every 5s");
+    w.write("hello.md", &src);
+
+    // 3. validate; a broken field names file, line and field.
+    let out = w.thymbra(&["validate"]).ok();
+    assert!(out.stdout.contains("OK"), "{out:?}");
+    w.write("hello.md", &src.replace("tz: UTC\n", ""));
+    let out = w.thymbra(&["validate"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stdout.contains("hello.md:4: error: tz:"), "{out:?}");
+    w.write("hello.md", &src);
+
+    // The procedure asks for plugin:shell, so it needs approval (ADR-004).
+    let out = w.thymbra(&["approve-procedure", "hello"]).ok();
+    assert!(out.stdout.contains("plugins: shell"), "{out:?}");
+
+    // 4. The daemon starts a run at the next occurrence.
+    let out = w.thymbra(&["daemon", "start"]).ok();
+    assert!(out.stdout.contains("Started the daemon"), "{out:?}");
+    let mut waiting = String::new();
+    let found = wait_until(Duration::from_secs(30), || {
+        waiting = w.thymbra(&["runs", "--status", "waiting"]).stdout;
+        waiting.contains("schedule")
+    });
+    assert!(found, "{waiting}");
+    let run = waiting
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 5. greet's output is in its file; 6. confirm waits.
+    assert!(w.step_log(&run, "greet.1.log").contains("hello world"));
+    let shown = w.wait_for_show(&run, "waiting (needs_input)");
+    assert!(shown.contains("stdout: hello world"), "{shown}");
+
+    // 7. The next occurrence is skipped: the run has not ended.
+    w.wait_for_show(&run, "occurrence_skipped reason=overlap");
+
+    // 8. Completing the human step ends the run.
+    w.thymbra(&["complete", &run[..12], "confirm", "--choice", "OK"])
+        .ok();
+    let shown = w.thymbra(&["show", &run]).ok().stdout;
+    assert!(shown.contains("Status     succeeded"), "{shown}");
+    assert!(shown.contains("choice: OK"), "{shown}");
+
+    // 9. The log parses back to the same state.
+    let scan = store::scan(&w.root.join("runs"), None);
+    let (_, state) = views::run_state(views::find(&scan, &run).unwrap()).unwrap();
+    assert_eq!(state.status(), RunStatus::Succeeded);
+
+    // 10. Without a daemon, `run` starts one.
+    w.thymbra(&["daemon", "stop"]).ok();
+    let out = w.thymbra(&["run", "hello", "--input", "name=Laz"]).ok();
+    let manual = started(&out);
+    let shown = w.wait_for_show(&manual, "waiting (needs_input)");
+    assert!(shown.contains("Trigger    manual"), "{shown}");
+    assert!(w.step_log(&manual, "greet.1.log").contains("hello Laz"));
+    w.thymbra(&["cancel", &manual]).ok();
+    let out = w.thymbra(&["daemon", "stop"]).ok();
+    assert!(out.stdout.contains("Stopped the daemon"), "{out:?}");
+}
+
+#[test]
+fn reading_needs_no_daemon() {
+    let w = Ws::new();
+    w.write("wait.md", WAIT);
+    let run = started(&w.thymbra(&["run", "wait"]).ok());
+    w.thymbra(&["complete", &run, "look"]).ok();
+    w.thymbra(&["daemon", "stop"]).ok();
+    std::fs::remove_dir_all(w.root.join(".thymbra")).unwrap();
+
+    let out = w.thymbra(&["list"]).ok();
+    assert!(out.stdout.contains("wait"), "{out:?}");
+    let out = w.thymbra(&["runs", "--status", "succeeded"]).ok();
+    assert!(out.stdout.contains(&run), "{out:?}");
+    let out = w.thymbra(&["show", &run[..8]]).ok();
+    assert!(out.stdout.contains("look  human  succeeded"), "{out:?}");
+    // No lock, no socket, no index: reading wrote nothing.
+    assert!(!w.root.join(".thymbra").exists());
+}
+
+#[test]
+fn two_commands_start_one_daemon() {
+    let w = Ws::new();
+    w.write("wait.md", WAIT);
+    let a = w.spawn(&["run", "wait"]);
+    let b = w.spawn(&["run", "wait"]);
+    let (a, b) = (a.wait().ok(), b.wait().ok());
+    assert_ne!(started(&a), started(&b));
+
+    let status = w.thymbra(&["daemon", "status"]).ok().stdout;
+    let pid = w.daemon_pid();
+    assert!(status.contains(&format!("pid        {pid}")), "{status}");
+    assert!(status.contains("open runs  2"), "{status}");
+
+    // A second core in the foreground is refused by the lock.
+    let out = w.thymbra(&["daemon", "run"]);
+    assert_eq!(out.code, Some(3), "{out:?}");
+    assert!(out.stderr.contains("another Thymbra core"), "{out:?}");
+    let out = w.thymbra(&["daemon", "start"]).ok();
+    assert!(
+        out.stdout.contains(&format!("already running (pid {pid})")),
+        "{out:?}"
+    );
+
+    w.thymbra(&["daemon", "stop"]).ok();
+    let out = w.thymbra(&["daemon", "status"]).ok();
+    assert!(out.stdout.contains("not running"), "{out:?}");
+}
+
+/// The skeleton's failure check: the core dies during a shell step. The
+/// step is not idempotent, so it waits for a person (ADR-002); the stale
+/// socket does not stop the next daemon (ADR-017).
+#[test]
+fn a_killed_daemon_is_replaced() {
+    let w = Ws::new();
+    let sleep = if cfg!(windows) {
+        "shell: true\nrun: ping -n 30 127.0.0.1 >NUL"
+    } else {
+        "run: sleep 30"
+    };
+    w.write(
+        "slow.md",
+        &format!(
+            "---\nthymbra: 1\nid: slow\ncapabilities:\n  plugins: [shell]\n---\n# Slow\n\n## Wait\n\n```step\nid: wait\nexecutor: plugin:shell\n{sleep}\n```\n"
+        ),
+    );
+    w.thymbra(&["approve-procedure", "slow"]).ok();
+    let run = started(&w.thymbra(&["run", "slow"]).ok());
+    w.wait_for_show(&run, "plugin:shell  running");
+
+    let pid = w.daemon_pid().to_string();
+    let killed = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
+    } else {
+        Command::new("kill").args(["-9", &pid]).output()
+    };
+    assert!(killed.unwrap().status.success());
+    let stopped = wait_until(Duration::from_secs(10), || {
+        w.thymbra(&["daemon", "status"])
+            .stdout
+            .contains("not running")
+    });
+    assert!(stopped);
+
+    w.thymbra(&["daemon", "start"]).ok();
+    w.wait_for_show(&run, "waiting (interrupted)");
+    w.thymbra(&["resolve", &run, "wait", "cancel-run"]).ok();
+    let shown = w.wait_for_show(&run, "Status     cancelled");
+    assert!(
+        shown.contains("interruption_resolved step=wait resolution=cancel_run"),
+        "{shown}"
+    );
+}

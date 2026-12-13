@@ -1,0 +1,329 @@
+//! The daemon protocol (ADR-017): JSON-RPC 2.0, one message per line.
+//!
+//! Every connection starts with `hello`. The method names and their `params`
+//! are the [`Call`] enum; results are the plain data types below, so a client
+//! needs nothing from the core to read them.
+
+use std::path::PathBuf;
+
+use indexmap::IndexMap;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thymbra_core::runlog::{Resolution, Values};
+use ulid::Ulid;
+
+/// Changes when a method or a result changes shape. `hello` and `shutdown`
+/// never change, so any client can always stop any daemon.
+pub const PROTOCOL: u32 = 1;
+
+/// The Thymbra version; client and daemon must have the same one.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A method with its parameters. On the wire:
+/// `{"jsonrpc":"2.0","id":1,"method":"start_run","params":{"procedure":"hello"}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Call {
+    /// Must come first. The answer is a [`Hello`] even when the versions
+    /// differ; the client decides what to do then.
+    Hello {
+        protocol: u32,
+        version: String,
+    },
+    /// Stops the daemon. Accepted after any `hello`, whatever its version.
+    Shutdown,
+    /// Answer: [`DaemonStatus`].
+    Status,
+    /// Answer: `Vec<ProcedureInfo>`.
+    ListProcedures,
+    /// Answer: `Vec<RunSummary>`, oldest first.
+    ListRuns {
+        #[serde(default)]
+        procedure: Option<String>,
+        /// A run status such as `waiting`.
+        #[serde(default)]
+        status: Option<String>,
+    },
+    /// `run` is a run id or the start of one. Answer: [`RunInfo`].
+    GetRun {
+        run: String,
+    },
+    /// Answer: [`Started`].
+    StartRun {
+        procedure: String,
+        #[serde(default)]
+        inputs: IndexMap<String, String>,
+    },
+    Complete {
+        run: String,
+        step: String,
+        #[serde(default)]
+        choice: Option<String>,
+    },
+    Approve {
+        run: String,
+        step: String,
+    },
+    Reject {
+        run: String,
+        step: String,
+    },
+    Resolve {
+        run: String,
+        step: String,
+        resolution: Resolution,
+    },
+    Cancel {
+        run: String,
+    },
+    /// Approves a procedure's `capabilities` (ADR-004).
+    ApproveProcedure {
+        id: String,
+    },
+    /// Reads `procedures/` now instead of within 10 seconds.
+    Reload,
+}
+
+impl Call {
+    /// Whether the call only reads files, so the daemon answers it without
+    /// the engine.
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Call::ListProcedures | Call::ListRuns { .. } | Call::GetRun { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub jsonrpc: String,
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+impl Request {
+    pub fn new(id: u64, call: Call) -> Request {
+        Request {
+            jsonrpc: "2.0".into(),
+            id,
+            call,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub jsonrpc: String,
+    /// `None` if the request could not be read far enough to find its id.
+    pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+impl Response {
+    pub fn ok(id: u64, result: Value) -> Response {
+        Response {
+            jsonrpc: "2.0".into(),
+            id: Some(id),
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: Option<u64>, code: i64, message: impl Into<String>) -> Response {
+        Response {
+            jsonrpc: "2.0".into(),
+            id,
+            result: None,
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// JSON-RPC error codes. Below -32000 is ours.
+pub mod code {
+    /// The line is not JSON.
+    pub const PARSE_ERROR: i64 = -32700;
+    /// The method is unknown or its params do not fit.
+    pub const INVALID_REQUEST: i64 = -32600;
+    /// The request failed: no such run, a step that does not wait, … The
+    /// message says why.
+    pub const FAILED: i64 = -32000;
+    /// `hello` was not sent first, or gave another version.
+    pub const HANDSHAKE: i64 = -32001;
+}
+
+/// The answer to `hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+    pub version: String,
+    pub pid: u32,
+}
+
+/// The answer to `status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub pid: u32,
+    pub version: String,
+    pub workspace: PathBuf,
+    pub started: Timestamp,
+    /// Runs that have not ended.
+    pub open_runs: usize,
+    /// Problems no request was waiting for, e.g. a log that could not be written.
+    pub problems: Vec<String>,
+}
+
+/// The answer to `start_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub run_id: Ulid,
+    /// The procedure's `capabilities` are not approved yet: the run waits
+    /// for `approve-procedure` (ADR-004).
+    pub awaiting_procedure_approval: bool,
+}
+
+/// A procedure file as `list` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcedureInfo {
+    /// `None` if even the id could not be read.
+    pub id: Option<String>,
+    pub title: Option<String>,
+    /// Relative to the workspace root.
+    pub path: PathBuf,
+    /// `ok`, `invalid` (schedule paused) or `needs_approval`.
+    pub state: String,
+    pub schedule: Option<String>,
+    pub next_run: Option<Timestamp>,
+    /// Errors and warnings, one line each (`file:line: error: field: …`).
+    pub diagnostics: Vec<String>,
+}
+
+/// A run as `runs` lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub run_id: Ulid,
+    pub procedure_id: String,
+    /// `schedule`, `manual`, …
+    pub trigger: String,
+    pub scheduled_for: Timestamp,
+    pub created: Option<Timestamp>,
+    /// `None` if the log or its procedure snapshot cannot be read.
+    pub status: Option<String>,
+    pub path: PathBuf,
+}
+
+/// Everything `show` prints about a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunInfo {
+    #[serde(flatten)]
+    pub summary: RunSummary,
+    /// Empty if `state_error` is set.
+    pub steps: Vec<StepInfo>,
+    pub warnings: Vec<String>,
+    /// The `reason` of the run's last event, if it gave one.
+    pub end_reason: Option<String>,
+    /// Why the state could not be computed; the events are shown anyway.
+    pub state_error: Option<String>,
+    pub events: Vec<EventInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepInfo {
+    pub id: String,
+    pub title: String,
+    /// `human`, `agent` or `plugin:<id>`.
+    pub executor: String,
+    /// E.g. `succeeded`, `waiting (interrupted)`, `failed (tool_error)`.
+    pub status: String,
+    /// The latest attempt (0: none yet).
+    pub attempt: u32,
+    pub outputs: Values,
+    /// The latest failure message.
+    pub message: Option<String>,
+    /// The output file, relative to the run's sidecar folder.
+    pub output_file: Option<String>,
+}
+
+/// An event of the log, as written there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventInfo {
+    pub seq: u64,
+    pub at: Timestamp,
+    /// The event's fields, with its `type`.
+    pub event: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn requests_look_like_json_rpc() {
+        let r = Request::new(
+            7,
+            Call::Complete {
+                run: "01J".into(),
+                step: "confirm".into(),
+                choice: Some("OK".into()),
+            },
+        );
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            v,
+            json!({"jsonrpc": "2.0", "id": 7, "method": "complete",
+                   "params": {"run": "01J", "step": "confirm", "choice": "OK"}})
+        );
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), r);
+    }
+
+    #[test]
+    fn methods_without_params() {
+        let r = Request::new(1, Call::Shutdown);
+        let s = serde_json::to_string(&r).unwrap();
+        assert_eq!(s, r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#);
+        assert_eq!(serde_json::from_str::<Request>(&s).unwrap(), r);
+        // Optional params may be left out.
+        let r: Request =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":2,"method":"list_runs","params":{}}"#)
+                .unwrap();
+        assert_eq!(
+            r.call,
+            Call::ListRuns {
+                procedure: None,
+                status: None
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_methods_are_errors() {
+        let r = serde_json::from_str::<Request>(r#"{"jsonrpc":"2.0","id":1,"method":"nope"}"#);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn errors_leave_out_the_result() {
+        let s = serde_json::to_string(&Response::err(Some(3), code::FAILED, "no run `x`")).unwrap();
+        assert_eq!(
+            s,
+            r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no run `x`"}}"#
+        );
+    }
+}
