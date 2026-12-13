@@ -43,7 +43,7 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 - [x] CEL spike'ı: `cel` crate'i kabul (ADR-011, `spikes/cel/`)
 - [x] IPC crate'i: `interprocess` kabul, üç işletim sisteminde denendi (ADR-017, `spikes/ipc/`)
 - [ ] YAML crate'i: hata mesajlarında alan düzeyinde satır numarası için kaynak konumu veren bir ayrıştırıcı seçilmeli (sıra 1'in ilk işi; `serde_yaml` artık bakımda değil)
-- [ ] `rmcp` istemcisi (sıra 5'ten önce)
+- [x] `rmcp` istemcisi: kabul, üç işletim sisteminde denendi (ADR-005, `spikes/rmcp/`)
 - [ ] Açık karar C-1 (sıra 3'ten önce)
 
 **Önerilen uygulama sırası.**

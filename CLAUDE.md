@@ -22,7 +22,7 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - Agents call Thymbra plugins through the MCP tool `call_tool`: lease, plan and capabilities are checked there, secrets injected by the core, each call logged as `tool_called`. The agent's own tools and `plugin:shell` are outside enforcement; approval screens say so (ADR-018, ADR-004).
 - Procedure approvals, stored `once` plans and plugin trust live in the user config folder, never in the workspace. `plan_approval: once` auto-passes only a subset of the stored plan. Plugin trust hashes the whole plugin folder (ADR-004, ADR-014).
 - An expired agent lease follows the interrupted-step rule: idempotent → re-claimable, otherwise a human decides (ADR-012).
-- Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on (ADR-005, spike in `spikes/mcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
+- Plugins are MCP servers plus a thin manifest (command, env, secrets, capabilities mapping, version). One server process per step; on timeout kill the process group — MCP cancellation is not relied on. Client is `rmcp`; servers start via `process-wrap` (process group / Job Object); the core kills the tree itself, it does not wait for rmcp's ~3 s drop cleanup (ADR-005, `spikes/mcp/`, `spikes/rmcp/`). Built-ins in the core: `shell`, `http`, `notify`, `git`.
 - `idempotent` default is derived from capabilities / MCP annotations: read-only → true, otherwise false. Auto-retry only when true; `retry` counts total attempts. An interrupted non-idempotent step waits for a human: retry, mark done or cancel the run (ADR-002).
 - A run with any failed step ends `failed`, even with `on_failure: continue`. A rejected `before` gate skips the step, a rejected `after` gate fails it (ADR-002, ADR-003). A condition reading a missing value is `false` with a warning (ADR-011).
 - Values reach steps through `${{ inputs.x }}`, `${{ steps.id.outputs.k }}`, `${{ secrets.n }}` — paths, not expressions. Shell steps run without a shell by default; `run` is split into arguments before substitution; secrets only via `env` or built-in plugins' `with` (ADR-015).
@@ -49,5 +49,4 @@ See the end of `docs/adr/README.md`.
 
 - Open decision C-1 (how skipped occurrences are recorded) must close before the scheduler (order step 3); see `docs/adr/README.md` → *Açık kararlar*.
 - Pick a YAML crate that gives source positions (validation errors report file, line and field); first task of step 1. `serde_yaml` is unmaintained.
-- Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - CLI binary name is `thymbra` (ADR-014).

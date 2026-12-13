@@ -24,7 +24,7 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 - MCP `progress` bildirimi `progress` event'ine eşlenir: oran (0–1) ve kısa mesaj. Çekirdek bunu UI'ya saniyede en fazla birkaç kez iletir; bildirmeyen adım belirsiz ilerleme olarak gösterilir (ADR-010).
 - Yerleşik plugin'ler (`shell`, `http`, `notify`, `git`) çekirdek içindedir ve aynı adım modelini (girdi, `outputs`, hata nedeni, timeout, progress) kullanır. Sık kullanılan servis entegrasyonları ayrı bir mekanizma değil, aynı sözleşmeyi kullanan first-party plugin'lerdir; GitHub ve takvim sonraki aşamadadır.
 - Tek dosyalık basit betikler için plugin yazmak gerekmez: `plugin:shell` kullanılır.
-- `rmcp` istemci crate'i, plugin runner yazılmadan önce ayrıca doğrulanır (spike el yazımı JSON-RPC kullandı).
+- İstemci: `rmcp` (resmî Rust SDK). Server süreçleri `process-wrap` ile başlatılır: Unix'te kendi process group'unda, Windows'ta bir Job Object içinde. Timeout'ta çekirdek süreç ağacını kendisi öldürür; rmcp'nin istemci bırakıldığında yaptığı temizlik (~3 sn gecikmeli) beklenmez (aşağıda *rmcp doğrulaması*).
 
 **Consequences.**
 
@@ -32,6 +32,8 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 - Plugin yazarı MCP ekosisteminin SDK'larını ve hazır server'larını kullanabilir; Rust bilmesi gerekmez.
 - Plugin'ler v1'de işletim sistemi düzeyinde kısıtlanmaz. `capabilities` yolları yalnızca server destekliyorsa başlatma argümanına çevrilerek uygulanır (ADR-014'teki güvenlik uyarısı bu yüzden vardır). `plugin:shell` için `read`/`write` hiç uygulanamaz; bu onay ekranında açıkça yazılır (ADR-004).
 - Agent adımları plugin'leri `call_tool` ile çağırır; bu durumda server adım boyunca açık kalır ve onaylı planın yollarına daraltılarak başlatılır (ADR-018).
+
+**rmcp doğrulaması (2026-12-13).** İlk spike'taki kontroller `rmcp` 3.13 ile tekrarlandı (`spikes/rmcp/`), üç işletim sisteminde (GitHub Actions) çalıştırıldı ve hepsi geçti: başlatma + initialize 100–361 ms, annotation'lar, `structuredContent`, `isError` eşlemesi, progress bildirimleri, kendi timeout'umuz, çökmede bekleyen çağrının kapanması, server-filesystem'in başlatma argümanıyla yol kısıtı. Tek önemli fark: rmcp, istemci bırakılınca server'ı arka planda ve yaklaşık 3 saniye sonra öldürüyor; çekirdeğin kendi süreç grubu öldürmesi 3–5 ms sürdü ve alt süreçleri de kapattı. Windows'ta alt süreçlerin öldürülmesi ayrıca denenmedi; ilk plugin runner testlerinde yapılır.
 
 ## Tarihçe
 
