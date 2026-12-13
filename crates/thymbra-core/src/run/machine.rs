@@ -1029,6 +1029,24 @@ impl RunMachine {
     // -----------------------------------------------------------------------
     // Helpers
 
+    /// Records an event that comes from outside the run's own rules: the
+    /// scheduler's `occurrence_skipped` or a `warning`. Other events are
+    /// refused, so the run's rules stay in one place.
+    pub fn record(&mut self, sink: &mut dyn EventSink, now: Timestamp, event: Event) -> Result<()> {
+        if !matches!(
+            event,
+            Event::OccurrenceSkipped { .. } | Event::Warning { .. }
+        ) {
+            return Err(not_allowed(
+                "only `occurrence_skipped` and `warning` can be recorded from outside",
+            ));
+        }
+        if self.state.is_terminal() {
+            return Err(not_allowed("the run has already ended"));
+        }
+        self.emit(sink, now, event)
+    }
+
     /// Appends `event`, then applies it to the state.
     fn emit(&mut self, sink: &mut dyn EventSink, now: Timestamp, event: Event) -> Result<()> {
         let record = sink.append(now, event)?;

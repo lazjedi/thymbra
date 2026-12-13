@@ -1,0 +1,492 @@
+//! The engine with a real workspace folder, real shell steps (the helper
+//! program in `test-helper/`) and a fake clock: the walking skeleton
+//! (`docs/testing/walking-skeleton.md`) without the CLI and IPC, which come
+//! with step 4c.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use jiff::Timestamp;
+use serde_json::json;
+use thymbra_core::approvals::ApprovalStore;
+use thymbra_core::clock::{Clock, FakeClock};
+use thymbra_core::engine::{Engine, EngineEvent, EngineNotice, Error};
+use thymbra_core::run::{Command, Notice, RunStatus, StepStatus};
+use thymbra_core::runlog::{
+    Actor, ApprovalSubject, Event, FailReason, OccurrenceSkipReason, Resolution, SkipReason,
+    Trigger, WaitReason, store,
+};
+use thymbra_core::views;
+use thymbra_core::workspace::{LockError, Workspace};
+use tokio::sync::broadcast;
+use ulid::Ulid;
+
+/// The helper program, as a path that needs no quoting in `run:`.
+fn helper() -> String {
+    let path = env!("CARGO_BIN_EXE_thymbra-test-helper").replace('\\', "/");
+    assert!(
+        !path.contains(' '),
+        "the tests need a target folder without spaces: {path}"
+    );
+    path
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    clock: Arc<FakeClock>,
+    approvals: ApprovalStore,
+}
+
+impl World {
+    fn new(procedures: &[(&str, String)], start: &str) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(root.join("procedures")).unwrap();
+        std::fs::write(root.join("thymbra.toml"), "").unwrap();
+        for (name, src) in procedures {
+            std::fs::write(root.join("procedures").join(name), src).unwrap();
+        }
+        let approvals = ApprovalStore::at(dir.path().join("config").join("approvals.toml"), &root);
+        World {
+            root,
+            clock: Arc::new(FakeClock::new(ts(start))),
+            approvals,
+            _dir: dir,
+        }
+    }
+
+    fn engine(&self) -> Result<Engine, Error> {
+        let ws = Workspace::open(&self.root).unwrap();
+        Engine::open(ws, self.clock.clone(), self.approvals.clone())
+    }
+
+    fn write(&self, name: &str, src: &str) {
+        std::fs::write(self.root.join("procedures").join(name), src).unwrap();
+    }
+
+    fn scan(&self) -> store::RunScan {
+        store::scan(&self.root.join("runs"), None)
+    }
+}
+
+fn ts(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+/// Waits for the next plugin step to end and records it.
+async fn finish_step(engine: &mut Engine) {
+    let f = tokio::time::timeout(Duration::from_secs(20), engine.next_finished())
+        .await
+        .expect("a step ended");
+    engine.on_finished(f);
+}
+
+fn notices(rx: &mut broadcast::Receiver<EngineEvent>) -> Vec<EngineNotice> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let EngineEvent::Notice { notice, .. } = e {
+            out.push(notice);
+        }
+    }
+    out
+}
+
+fn only_open_run(engine: &Engine) -> Ulid {
+    let open: Vec<Ulid> = engine.open_runs().map(|(id, _)| id).collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    open[0]
+}
+
+fn step_status(engine: &Engine, run: Ulid, step: &str) -> StepStatus {
+    let (_, m) = engine.open_runs().find(|(id, _)| *id == run).unwrap();
+    m.unwrap().state().step(step).unwrap().status.clone()
+}
+
+fn hello() -> String {
+    format!(
+        r#"---
+thymbra: 1
+id: hello
+schedule: every 1m
+tz: UTC
+inputs:
+  name: {{type: string, default: world}}
+capabilities:
+  plugins: [shell]
+---
+# Hello
+
+## Say hello
+
+```step
+id: greet
+executor: plugin:shell
+run: {} args "hello ${{{{ inputs.name }}}}"
+```
+
+## Confirm
+
+```step
+id: confirm
+executor: human
+choice: [OK, Not OK]
+```
+"#,
+        helper()
+    )
+}
+
+#[tokio::test]
+async fn walking_skeleton() {
+    let w = World::new(&[("hello.md", hello())], "2026-12-14T09:00:30Z");
+    let mut engine = w.engine().unwrap();
+    let mut events = engine.subscribe();
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+    assert_eq!(engine.next_wake(), Some(ts("2026-12-14T09:01:00Z")));
+
+    // The next minute starts a run; it waits for the procedure approval (ADR-004).
+    w.clock.set(ts("2026-12-14T09:01:00Z"));
+    engine.tick();
+    let run = only_open_run(&engine);
+    assert_eq!(
+        notices(&mut events),
+        [EngineNotice::Run(Notice::Waiting {
+            step: None,
+            reason: WaitReason::NeedsApproval,
+            what: Some(ApprovalSubject::Procedure)
+        })]
+    );
+
+    engine.approve_procedure("hello", Actor::Cli).unwrap();
+    assert_eq!(step_status(&engine, run, "greet"), StepStatus::Running);
+    finish_step(&mut engine).await;
+    assert_eq!(step_status(&engine, run, "greet"), StepStatus::Succeeded);
+    assert!(matches!(
+        step_status(&engine, run, "confirm"),
+        StepStatus::Waiting {
+            reason: WaitReason::NeedsInput,
+            ..
+        }
+    ));
+
+    // greet's stdout is in its output file, as one argument.
+    let scan = w.scan();
+    let stored = views::find(&scan, &run.to_string()).unwrap();
+    let out = std::fs::read_to_string(stored.path.with_extension("d").join("greet.1.log")).unwrap();
+    assert!(out.contains("[hello world]\n"), "{out}");
+    assert_eq!(views::run_view(stored).status, Some(RunStatus::Waiting));
+    assert_eq!(views::runs(&scan, None, Some(RunStatus::Waiting)).len(), 1);
+
+    // `overlap: skip`: the next minute is recorded in the waiting run, no new file.
+    w.clock.set(ts("2026-12-14T09:02:00Z"));
+    engine.tick();
+    assert_eq!(w.scan().runs.len(), 1);
+    assert!(
+        notices(&mut events).contains(&EngineNotice::OverlapSkipped {
+            scheduled_for: ts("2026-12-14T09:02:00Z")
+        })
+    );
+
+    // Complete with a short id; the run ends `succeeded`.
+    let short = &run.to_string()[..10];
+    let done = Command::Complete {
+        step: "confirm".into(),
+        choice: Some("OK".into()),
+        by: Actor::Cli,
+    };
+    engine.command(short, done).unwrap();
+    assert_eq!(engine.open_runs().count(), 0);
+    let scan = w.scan();
+    let detail = views::run_detail(&scan.runs[0]);
+    let (_, state) = detail.state.unwrap();
+    assert_eq!(state.status(), RunStatus::Succeeded);
+    assert_eq!(
+        state.step("confirm").unwrap().outputs["choice"],
+        json!("OK")
+    );
+    assert!(detail.events.iter().any(|e| matches!(
+        e.event,
+        Event::OccurrenceSkipped {
+            reason: OccurrenceSkipReason::Overlap,
+            ..
+        }
+    )));
+    // A command for an ended run says so.
+    let again = engine.command(short, Command::Cancel { by: Actor::Cli });
+    assert!(
+        matches!(again, Err(Error::Ended(id)) if id == run),
+        "{again:?}"
+    );
+
+    // A manual run with an input.
+    let inputs: IndexMap<String, String> = [("name".to_string(), "Laz O'Brien".to_string())]
+        .into_iter()
+        .collect();
+    let manual = engine.start_run("hello", &inputs).unwrap();
+    finish_step(&mut engine).await;
+    let scan = w.scan();
+    let stored = views::find(&scan, &manual.to_string()).unwrap();
+    assert_eq!(stored.log.header.trigger, Trigger::Manual);
+    let out = std::fs::read_to_string(stored.path.with_extension("d").join("greet.1.log")).unwrap();
+    assert!(out.contains("[hello Laz O'Brien]\n"), "{out}");
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}
+
+#[tokio::test]
+async fn a_second_engine_is_refused() {
+    let w = World::new(&[("hello.md", hello())], "2026-12-14T09:00:30Z");
+    let _first = w.engine().unwrap();
+    let second = w.engine();
+    assert!(
+        matches!(second, Err(Error::Lock(LockError::Held(_)))),
+        "{second:?}"
+    );
+}
+
+fn slow() -> String {
+    format!(
+        "---\nthymbra: 1\nid: slow\ncapabilities:\n  plugins: [shell]\n---\n# Slow\n\n## Wait\n\n```step\nid: wait\nexecutor: plugin:shell\nrun: {} sleep 60000\n```\n",
+        helper()
+    )
+}
+
+#[tokio::test]
+async fn a_crash_during_a_shell_step_waits_for_a_person() {
+    let w = World::new(&[("slow.md", slow())], "2026-12-14T09:00:00Z");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("slow", Actor::Cli).unwrap();
+    let run = engine.start_run("slow", &IndexMap::new()).unwrap();
+    assert_eq!(step_status(&engine, run, "wait"), StepStatus::Running);
+
+    // The core stops while the step runs; a new one starts.
+    drop(engine);
+    let mut engine = w.engine().unwrap();
+    // A shell step is not idempotent: it is not run again by itself (ADR-002).
+    assert!(matches!(
+        step_status(&engine, run, "wait"),
+        StepStatus::Waiting {
+            reason: WaitReason::Interrupted,
+            ..
+        }
+    ));
+    let retry = Command::Resolve {
+        step: "wait".into(),
+        resolution: Resolution::Retry,
+        by: Actor::Cli,
+    };
+    engine.command(&run.to_string(), retry).unwrap();
+    assert_eq!(step_status(&engine, run, "wait"), StepStatus::Running);
+
+    // Cancel kills it; the killed process's result is dropped.
+    engine
+        .command(&run.to_string(), Command::Cancel { by: Actor::Cli })
+        .unwrap();
+    assert_eq!(engine.open_runs().count(), 0);
+    let f = tokio::time::timeout(Duration::from_secs(20), engine.next_finished())
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.outcome,
+        thymbra_core::run::Outcome::Failed {
+            reason: FailReason::Cancelled,
+            ..
+        }
+    ));
+    engine.on_finished(f);
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    assert_eq!(state.status(), RunStatus::Cancelled);
+    assert_eq!(state.step("wait").unwrap().attempt, 2);
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}
+
+#[tokio::test]
+async fn a_failing_shell_step_fails_the_run() {
+    let src = format!(
+        "---\nthymbra: 1\nid: fail\ncapabilities:\n  plugins: [shell]\n---\n# Fail\n\n## Bad\n\n```step\nid: bad\nexecutor: plugin:shell\nrun: {} exit 3\n```\n\n## Never\n\n```step\nid: never\nexecutor: human\n```\n",
+        helper()
+    );
+    let w = World::new(&[("fail.md", src)], "2026-12-14T09:00:00Z");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("fail", Actor::Cli).unwrap();
+    engine.start_run("fail", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    assert_eq!(state.status(), RunStatus::Failed);
+    assert_eq!(
+        state.step("bad").unwrap().status,
+        StepStatus::Failed(FailReason::ToolError)
+    );
+    assert_eq!(
+        state.step("never").unwrap().status,
+        StepStatus::Skipped(SkipReason::UpstreamFailed)
+    );
+}
+
+fn every_minute(tz_line: &str) -> String {
+    format!(
+        "---\nthymbra: 1\nid: check\nschedule: every 1m\n{tz_line}---\n# Check\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"
+    )
+}
+
+#[tokio::test]
+async fn an_invalid_procedure_pauses_its_schedule() {
+    let w = World::new(
+        &[("check.md", every_minute("tz: UTC\n"))],
+        "2026-12-14T09:00:30Z",
+    );
+    let mut engine = w.engine().unwrap();
+    w.clock.set(ts("2026-12-14T09:01:00Z"));
+    engine.tick();
+    let run = only_open_run(&engine);
+    let done = Command::Complete {
+        step: "look".into(),
+        choice: None,
+        by: Actor::Cli,
+    };
+    engine.command(&run.to_string(), done).unwrap();
+
+    // Broken: `schedule` without `tz`. Nothing runs.
+    w.write("check.md", &every_minute(""));
+    engine.reload().unwrap();
+    w.clock.set(ts("2026-12-14T09:03:00Z"));
+    engine.tick();
+    assert_eq!(engine.open_runs().count(), 0);
+    assert_eq!(engine.next_wake(), None);
+
+    // Fixed again: 09:02 … 09:04 were missed, 09:05 is on time (`missed: once`).
+    w.write("check.md", &every_minute("tz: UTC\n"));
+    engine.reload().unwrap();
+    w.clock.set(ts("2026-12-14T09:05:30Z"));
+    engine.tick();
+    let run = only_open_run(&engine);
+    let scan = w.scan();
+    let stored = views::find(&scan, &run.to_string()).unwrap();
+    assert_eq!(stored.log.header.trigger, Trigger::Schedule);
+    assert_eq!(stored.log.header.scheduled_for, ts("2026-12-14T09:05:00Z"));
+    assert!(stored.log.events.iter().any(|e| matches!(
+        e.event,
+        Event::OccurrenceSkipped {
+            reason: OccurrenceSkipReason::Missed,
+            count: Some(3),
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn views_work_without_an_engine() {
+    let w = World::new(
+        &[
+            ("hello.md", hello()),
+            (
+                "broken.md",
+                "---\nthymbra: 1\nid: broken\nschedule: every 1m\n---\n# B\n".into(),
+            ),
+        ],
+        "2026-12-14T09:00:30Z",
+    );
+    let ws = Workspace::open(&w.root).unwrap();
+    let set = ws.load_procedures().unwrap();
+    let list = views::procedures(&set, &w.scan(), &w.approvals, w.clock.now());
+    let state = |id: &str| {
+        list.iter()
+            .find(|v| v.id.as_deref() == Some(id))
+            .unwrap()
+            .state
+    };
+    assert_eq!(state("hello"), views::ProcedureState::NeedsApproval);
+    assert_eq!(state("broken"), views::ProcedureState::Invalid);
+    let hello = list
+        .iter()
+        .find(|v| v.id.as_deref() == Some("hello"))
+        .unwrap();
+    assert_eq!(hello.next_run, Some(ts("2026-12-14T09:01:00Z")));
+    assert_eq!(hello.schedule.as_deref(), Some("every 1m"));
+    // Reading takes no lock.
+    assert!(!ws.is_locked());
+}
+
+/// The daemon's loop: jobs run one after another with the engine.
+#[tokio::test]
+async fn serve_runs_jobs() {
+    let src = "---\nthymbra: 1\nid: note\n---\n# Note\n\n## Write\n\n```step\nid: write\nexecutor: human\n```\n";
+    let w = World::new(&[("note.md", src.to_string())], "2026-12-14T09:00:00Z");
+    let engine = w.engine().unwrap();
+    let (jobs, rx) = tokio::sync::mpsc::channel::<thymbra_core::engine::Job>(8);
+    let served = tokio::spawn(engine.serve(rx));
+
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    jobs.send(Box::new(move |e: &mut Engine| {
+        let _ = reply.send(
+            e.start_run("note", &IndexMap::new())
+                .map_err(|e| e.to_string()),
+        );
+    }))
+    .await
+    .unwrap();
+    let run = answer.await.unwrap().unwrap();
+
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    jobs.send(Box::new(move |e: &mut Engine| {
+        let done = Command::Complete {
+            step: "write".into(),
+            choice: None,
+            by: Actor::Cli,
+        };
+        let _ = reply.send(
+            e.command(&run.to_string(), done)
+                .map(|_| e.open_runs().count())
+                .map_err(|e| e.to_string()),
+        );
+    }))
+    .await
+    .unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(0));
+
+    // Closing the channel stops the loop and releases the lock.
+    drop(jobs);
+    served.await.unwrap();
+    assert!(!Workspace::open(&w.root).unwrap().is_locked());
+}
+
+/// The core was down for nine minutes: on start, what was missed follows
+/// `missed: once` right away (ADR-001).
+#[tokio::test]
+async fn missed_occurrences_are_handled_on_start() {
+    let w = World::new(
+        &[("check.md", every_minute("tz: UTC\n"))],
+        "2026-12-14T09:00:30Z",
+    );
+    let mut engine = w.engine().unwrap();
+    w.clock.set(ts("2026-12-14T09:01:00Z"));
+    engine.tick();
+    let first = only_open_run(&engine);
+    let done = Command::Complete {
+        step: "look".into(),
+        choice: None,
+        by: Actor::Cli,
+    };
+    engine.command(&first.to_string(), done).unwrap();
+    drop(engine);
+
+    w.clock.set(ts("2026-12-14T09:10:30Z"));
+    let engine = w.engine().unwrap();
+    let late = only_open_run(&engine);
+    let scan = w.scan();
+    let stored = views::find(&scan, &late.to_string()).unwrap();
+    // 09:10 is less than a minute old: on time, and it covers 09:02 … 09:09.
+    assert_eq!(stored.log.header.trigger, Trigger::Schedule);
+    assert_eq!(stored.log.header.scheduled_for, ts("2026-12-14T09:10:00Z"));
+    assert!(stored.log.events.iter().any(|e| matches!(
+        e.event,
+        Event::OccurrenceSkipped {
+            reason: OccurrenceSkipReason::Missed,
+            count: Some(8),
+            ..
+        }
+    )));
+}

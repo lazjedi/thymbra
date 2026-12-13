@@ -311,14 +311,27 @@ impl Workspace {
                 set.ignored.extend(d.into_vec());
                 continue;
             }
-            let parsed = match std::fs::read(&path) {
+            let (src, parsed) = match std::fs::read(&path) {
                 Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(src) => procedure::parse(&rel, &src, &ctx),
-                    Err(_) => unreadable(&rel, "the file is not valid UTF-8"),
+                    Ok(src) => {
+                        let parsed = procedure::parse(&rel, &src, &ctx);
+                        (src, parsed)
+                    }
+                    Err(_) => (
+                        String::new(),
+                        unreadable(&rel, "the file is not valid UTF-8"),
+                    ),
                 },
-                Err(e) => unreadable(&rel, &format!("cannot read the file: {e}")),
+                Err(e) => (
+                    String::new(),
+                    unreadable(&rel, &format!("cannot read the file: {e}")),
+                ),
             };
-            set.entries.push(ProcedureEntry { path: rel, parsed });
+            set.entries.push(ProcedureEntry {
+                path: rel,
+                src,
+                parsed,
+            });
         }
         set.mark_duplicate_ids();
         Ok(set)
@@ -390,6 +403,8 @@ pub struct ProcedureSet {
 pub struct ProcedureEntry {
     /// Relative to the workspace root, e.g. `procedures/hello.md`.
     pub path: PathBuf,
+    /// The text that was parsed; a run's snapshot is exactly this (ADR-007).
+    pub src: String,
     pub parsed: Parsed,
 }
 
@@ -404,6 +419,13 @@ impl ProcedureSet {
     /// The valid procedure with this id.
     pub fn get(&self, id: &str) -> Option<&Procedure> {
         self.valid().find(|p| p.id == id)
+    }
+
+    /// The entry of the valid procedure with this id.
+    pub fn entry(&self, id: &str) -> Option<&ProcedureEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.parsed.procedure.as_ref().is_some_and(|p| p.id == id))
     }
 
     /// Every message of every file, ignored files included.
