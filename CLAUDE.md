@@ -33,6 +33,7 @@ Read `docs/adr/README.md` first; it has the index and the start criteria for the
 - IPC uses `interprocess` 2.4; the workspace lock is `std::fs::File::try_lock`. `.thymbra/` is `0700`; the daemon checks the peer euid; Windows pipe DACL is owner-only (ADR-017, `spikes/ipc/`).
 - `plugin:shell` steps are `idempotent: false` by default; per-executor defaults are in `docs/spec/procedure-format.md`.
 - Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows (ADR-016).
+- License: Apache-2.0 (`LICENSE`, `NOTICE`). Set `license = "Apache-2.0"` once in the workspace `Cargo.toml` and inherit it with `license.workspace = true` (ADR-016).
 - Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
 - Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
 - v1 UI (Tauri): read-only. Procedure list, validation errors, live run monitor fed by SSE; live step logs open by default. No editors in v1 (ADR-010).

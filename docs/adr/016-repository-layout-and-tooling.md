@@ -26,7 +26,7 @@ thymbra/
 - Crate sayısı bilinçli olarak küçük tutulur. Bir modül büyüdükçe ayrı crate'e ayırmak sonradan kolaydır; erken bölmek bakım yükü getirir.
 - Rust edition 2024. MSRV, `rust-toolchain.toml`'da sabitlenen stable sürümdür ve bilinçli olarak yükseltilir. Alt sınır 1.89'dur: workspace kilidi `std::fs::File::try_lock` kullanır (ADR-017) ve `serde-saphyr` 1.89 ister (ADR-013); `cel` 1.86, `rmcp` 1.88 ister.
 - CI (GitHub Actions): `ubuntu-latest`, `macos-latest`, `windows-latest` üzerinde `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`. `spikes/` ana CI'ın dışındadır. Tek istisna, spike'ları üç işletim sisteminde doğrulamak için eklenen geçici `.github/workflows/spike-ipc.yml` ve `spike-rmcp.yml`; çekirdeğin kendi CI'ı kurulunca silinir.
-- Lisans: MIT (`LICENSE`).
+- Lisans: Apache-2.0 (`LICENSE`, telif satırı `NOTICE` içinde). Her crate'in `Cargo.toml`'unda `license = "Apache-2.0"` yazar; workspace'te bir kez tanımlanıp `license.workspace = true` ile miras alınır. Önceki lisans MIT idi, 2026-12-13'te Apache-2.0 olarak değiştirildi: Apache-2.0, MIT'in izinlerine ek olarak açık bir patent lisansı ve katkıların aynı lisansla gelmesi kuralını getirir.
 
 **Consequences.**
 
