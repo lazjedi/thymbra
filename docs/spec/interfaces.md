@@ -1,0 +1,49 @@
+# Interfaces: CLI, MCP, HTTP — v1
+
+Status: Draft for implementation. Decisions: ADR-004 (auth, approvals), ADR-010 (SSE), ADR-012 (agent claims), ADR-014 (`thymbra`).
+
+All three faces call the same core API. Rule that holds everywhere: **approvals are never exposed over MCP.** An agent cannot approve its own plan; approvals come only from the UI, CLI or HTTP.
+
+## CLI — `thymbra`
+
+| Command | Purpose |
+| --- | --- |
+| `init [dir]` | Create a workspace layout |
+| `new <id>` | Create a procedure file (the only engine write to `procedures/`) |
+| `validate [path]` | Validate procedures; exit non-zero on errors |
+| `list` | List procedures with state (`ok`, `invalid`, `paused`) and next run |
+| `run <procedure> [--input k=v]` | Start a manual run |
+| `runs [--procedure id] [--status s]` | List runs |
+| `show <run>` | Show a run's steps, outputs and log |
+| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan or `before`/`after` gate |
+| `complete <run> <step> [--choice x]` | Finish a human step |
+| `cancel <run>` | Cancel a run |
+| `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
+| `plugin add <path> \| list \| trust <id>` | Install and trust local plugins |
+| `daemon start \| stop \| status` | Control the background core |
+| `migrate` | Upgrade run log schema after a backup |
+
+If the daemon is not running, commands that need the core take the workspace lock and run it in-process (ADR-007).
+
+## MCP — stdio server for agents
+
+| Tool | Purpose |
+| --- | --- |
+| `list_procedures`, `get_procedure` | Read procedures |
+| `list_runs`, `get_run` | Read runs and step states |
+| `start_run` | Start a run (subject to procedure approval) |
+| `list_agent_steps` | Steps waiting with `needs_agent` |
+| `claim_step` | Claim one step; returns a lease |
+| `heartbeat` | Extend the lease (default every 1 min, lease 5 min) |
+| `submit_plan` | Submit the plan for approval (ADR-004) |
+| `report_progress` | Ratio + message (live only) |
+| `complete_step` | Finish with `outputs` |
+| `fail_step` | Finish with a reason |
+
+Tools never return secret values. Tool annotations declare `readOnlyHint` accurately.
+
+## Local HTTP
+
+- Binds to `127.0.0.1` only. Requires `Authorization: Bearer <token>` from the user config folder. Rejects requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>` or whose `Origin` is not the Thymbra UI (ADR-004).
+- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete}`, `/runs/{id}/cancel`, `/secrets` (names only).
+- `GET /events` — Server-Sent Events stream of all run events, including live `progress` and step output lines. Clients rebuild state from `GET /runs/{id}` after reconnecting (ADR-010).

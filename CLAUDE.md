@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (still used inside the ADR text).
 
 ## Status
 
-Pre-implementation. All decisions live in `docs/adr/` (001–011, all Accepted).
+Pre-implementation. Decisions live in `docs/adr/` (001–014, all Accepted); file formats and interfaces in `docs/spec/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)

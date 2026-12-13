@@ -8,6 +8,7 @@ Karar: procedure dosyası YAML frontmatter + Markdown gövdedir. Her adım bir `
 
 ````markdown
 ---
+thymbra: 1
 id: weekly-backup
 schedule: "0 9 * * MON"
 tz: Europe/Istanbul
@@ -28,7 +29,7 @@ Disk doluluğu %90'ın altındaysa onayla.
 
 ```step
 id: yedek
-when: steps.onay.choice == "Onayla"
+when: steps.onay.outputs.choice == "Onayla"
 executor: plugin:shell
 run: restic backup ~/Photos
 ```

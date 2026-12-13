@@ -29,8 +29,8 @@ Her ADR aynı şablonu izler: Context, Options, Decision (önerilen), Consequenc
 
 Çekirdeğe başlamak için tüm ADR'ler Accepted olmalı, ya da açıkça ertelenip belgelenmiş bir varsayılana bağlanmalıdır.
 
-- [ ] Tüm ADR'ler (001–009) Accepted veya belgelenmiş varsayılanla ertelenmiş
-- [ ] Procedure file format ve run log schema spec'leri bu kararlara göre güncellenmiş
+- [x] Tüm ADR'ler (001–014) Accepted veya belgelenmiş varsayılanla ertelenmiş
+- [x] Spec'ler yazılmış: `docs/spec/` (procedure format, workspace, run log, interfaces)
 - [ ] Scheduling için test planı yazılmış (DST, uyku/uyanma, saat değişimi, örtüşme)
 - [ ] Walking skeleton senaryosu tanımlanmış: bir `human` ve bir `plugin:shell` adımı, zamanlanır, çalışır, loglanır, CLI ile tamamlanır
 
