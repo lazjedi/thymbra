@@ -62,6 +62,23 @@ impl World {
         Engine::open(ws, self.clock.clone(), self.approvals.clone())
     }
 
+    /// Opens the engine again after the previous one was dropped. Tests in
+    /// this binary run in parallel and spawn programs; a child forked by
+    /// another thread holds a copy of every open file, the lock included,
+    /// until it calls `exec` (seen on macOS). A real restart is a new process,
+    /// so this wait is only needed here.
+    fn reopen(&self) -> Engine {
+        for _ in 0..200 {
+            match self.engine() {
+                Err(Error::Lock(LockError::Held(_))) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                other => return other.unwrap(),
+            }
+        }
+        panic!("the workspace lock was not released");
+    }
+
     fn write(&self, name: &str, src: &str) {
         std::fs::write(self.root.join("procedures").join(name), src).unwrap();
     }
@@ -262,7 +279,7 @@ async fn a_crash_during_a_shell_step_waits_for_a_person() {
 
     // The core stops while the step runs; a new one starts.
     drop(engine);
-    let mut engine = w.engine().unwrap();
+    let mut engine = w.reopen();
     // A shell step is not idempotent: it is not run again by itself (ADR-002).
     assert!(matches!(
         step_status(&engine, run, "wait"),
@@ -474,7 +491,7 @@ async fn missed_occurrences_are_handled_on_start() {
     drop(engine);
 
     w.clock.set(ts("2026-12-14T09:10:30Z"));
-    let engine = w.engine().unwrap();
+    let engine = w.reopen();
     let late = only_open_run(&engine);
     let scan = w.scan();
     let stored = views::find(&scan, &late.to_string()).unwrap();
