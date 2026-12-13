@@ -1,0 +1,85 @@
+# Workspace layout and configuration — v1
+
+Status: Draft for implementation. Decisions: ADR-014 (layout, defaults), ADR-006, ADR-007, ADR-009.
+
+## Layout
+
+```text
+my-workspace/
+├── thymbra.toml        # workspace configuration
+├── procedures/         # procedure files (user-owned)
+├── runs/               # run logs (core-owned)
+├── plugins/            # local plugin folders
+└── .thymbra/           # index, cache, lock, state — rebuildable, git-ignored
+```
+
+- One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
+- `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
+
+## `thymbra.toml`
+
+All keys are optional; values shown are the defaults.
+
+```toml
+[workspace]
+name = "my-workspace"
+
+[runs]
+retention_days = 365        # 0 = keep forever
+
+[defaults]
+plugin_timeout = "30m"      # plugin and shell steps
+agent_timeout = "2h"        # counted from claim
+human_remind_after = "24h"  # human steps have no timeout unless set
+retry_attempts = 3          # idempotent steps only
+retry_backoff = "30s"       # doubled after each attempt
+
+[agents]
+claim_lease = "5m"          # claim expires without a heartbeat
+heartbeat = "1m"
+
+[git]
+auto_commit = "off"         # "off" | "on_run_end" (ADR-009)
+
+[notify.webhook]            # optional; absent = disabled
+url = "https://example.com/hook"
+secret = "webhook_token"    # secret name, never the value (ADR-008)
+events = ["waiting", "failed"]
+```
+
+## User settings
+
+Stored outside the workspace, in the OS config folder:
+Linux `~/.config/thymbra/`, macOS `~/Library/Application Support/thymbra/`, Windows `%APPDATA%\thymbra\`.
+
+```toml
+# settings.toml
+language = "en"             # "en" | "tr"; more via locales/<lang>.json
+os_notifications = true
+notify_on = ["waiting", "failed"]
+```
+
+The same folder holds the local HTTP token (`http-token`, mode `0600`) and plugin trust records (ADR-014).
+
+## Plugin folder
+
+```text
+plugins/<id>/
+├── thymbra-plugin.toml     # manifest
+└── …                       # the MCP server's files
+```
+
+```toml
+id = "weather"
+version = "0.1.0"
+command = ["node", "index.js"]   # starts an MCP server on stdio
+env = { UNITS = "metric" }
+secrets = ["weather_api_key"]    # passed as env vars named in `secret_env`
+secret_env = { weather_api_key = "WEATHER_API_KEY" }
+
+# Optional: map procedure capabilities onto server launch arguments
+[capabilities]
+read_args = ["{path}"]
+```
+
+First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + manifest hash.

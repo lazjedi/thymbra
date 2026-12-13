@@ -1,0 +1,40 @@
+# ADR-014 — v1 product defaults
+
+Status: Accepted (2026-12-13)
+
+**Komut adı.** CLI ve daemon'un adı `thymbra`. Ürün adıyla aynı olması gelecekteki karışıklığı önler.
+
+**Platformlar.** v1 macOS, Windows ve Linux'u destekler.
+
+**Bildirimler.**
+
+- Varsayılan kanal işletim sistemi bildirimidir ve ayarlardan kapatılabilir.
+- İsteğe bağlı webhook kanalı yerleşik `notify` / `http` üzerinden sunulur.
+- Ek kanallar plugin olarak eklenebilir.
+- E-posta, SMTP sunucusu gibi harici bir kaynak gerektirdiği için ilk sürümlerde yoktur.
+
+**Plugin kurulumu.**
+
+- Plugin'ler yalnızca yerel bir klasörden kurulur.
+- İlk kurulumda güvenlik uyarısı gösterilir: plugin işletim sistemi düzeyinde kısıtlanmaz (ADR-005).
+- "Bu plugin için bir daha sorma" seçeneği vardır. Bu onay plugin `id`'si, sürümü ve manifest hash'ine bağlıdır; manifest veya sürüm değişirse uyarı yeniden gösterilir.
+
+**Run log saklama.** Varsayılan 365 gün, ayarlardan değiştirilebilir. Süresi dolan log'ları çekirdek siler (log'ların tek yazarı çekirdektir, ADR-007). Hâlâ devam eden run'ların log'ları silinmez.
+
+**Arayüz dili.**
+
+- Varsayılan İngilizce, ek olarak Türkçe.
+- UI metinleri dil başına bir dosyada tutulur (ör. `locales/en.json`, `locales/tr.json`); yeni dil eklemek kod değişikliği gerektirmez.
+- CLI çıktısı ve run log'ları v1'de İngilizcedir; log'lar veri olarak dil bağımsız kalır.
+
+**Workspace düzeni.** Ekosistemdeki yaygın düzen izlenir:
+
+| Yol | İçerik |
+| --- | --- |
+| `thymbra.toml` | Workspace yapılandırması (TOML, Rust ekosistemi standardı) |
+| `procedures/` | Procedure dosyaları |
+| `runs/` | Run log'ları (ADR-006) |
+| `plugins/` | Yerel plugin klasörleri |
+| `.thymbra/` | Index, önbellek, kilit dosyası; silinirse yeniden üretilir, git'e girmez |
+
+Kullanıcıya ait ayarlar (dil, bildirimler) işletim sisteminin standart yapılandırma klasöründe durur: Linux'ta `~/.config/thymbra`, macOS'ta `~/Library/Application Support/thymbra`, Windows'ta `%APPDATA%\thymbra`.

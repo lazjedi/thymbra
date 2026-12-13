@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (still used inside the ADR text).
 
 ## Status
 
-Pre-implementation. All decisions live in `docs/adr/` (001–011, all Accepted).
+Pre-implementation. Decisions live in `docs/adr/` (001–014, all Accepted); file formats and interfaces in `docs/spec/`.
 Read `docs/adr/README.md` first; it has the index and the start criteria for the core.
 
 ## Fixed decisions (summary — the ADRs are authoritative)
@@ -38,4 +38,4 @@ See the end of `docs/adr/README.md`.
 
 - Validate the `rmcp` client crate before building the plugin runner (the spike used hand-rolled JSON-RPC).
 - Spike a condition language for `when:` (CEL candidate).
-- CLI binary name (`thymbra`?) is not decided; ADRs still say `rutin`.
+- CLI binary name is `thymbra` (ADR-014).

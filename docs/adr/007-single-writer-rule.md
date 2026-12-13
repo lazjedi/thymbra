@@ -15,7 +15,7 @@ Status: Accepted
 **Decision.**
 
 - Procedure dosyaları: motor yalnızca okur, asla yeniden biçimlendirmez veya yazmaz.
-- Tek istisna: yeni procedure dosyasını kullanıcı komutu (`rutin new`) bir kez oluşturur ve `id:` alanını yazar. Sonrasında motor dosyaya yazmaz.
+- Tek istisna: yeni procedure dosyasını kullanıcı komutu (`thymbra new`) bir kez oluşturur ve `id:` alanını yazar. Sonrasında motor dosyaya yazmaz.
 - Run log'lar: yalnızca çekirdek yazar. İnsan etkileşimi UI, CLI, HTTP veya MCP komutlarıyla olur. Log'u elle düzenlemek desteklenmez.
 - Workspace başına tek çekirdek: OS dosya kilidi ikinci bir çekirdeğin aynı workspace'e yazmasını engeller. Daemon çalışmıyorsa CLI aynı kilidi alarak süreç içinde çekirdek başlatır.
 - Çalışan run, başlangıçta aldığı procedure görüntüsünü kullanır (ADR-006). Düzenleme sonraki run'a yansır.
