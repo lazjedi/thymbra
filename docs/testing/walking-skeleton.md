@@ -42,7 +42,7 @@ choice: [OK, Not OK]
 
 1. `thymbra init ./ws` creates the layout from `docs/spec/workspace.md`.
 2. `thymbra new hello` creates the file with `id: hello`; the steps above are added with an editor.
-3. `thymbra validate` exits 0. Breaking a field (e.g. removing `tz`) exits non-zero with file, line and field.
+3. `thymbra validate` exits 0. Breaking a field (e.g. removing `tz`) exits non-zero with file, line and field. `thymbra approve-procedure hello` approves its `capabilities` (`plugins: [shell]`); without it a run waits with `what: procedure` (ADR-004).
 4. `thymbra daemon start` starts the core (ADR-017). At the next minute a run starts with `trigger: schedule`. A variant without step 4: `thymbra run hello` starts the daemon itself.
 5. `greet` succeeds; its stdout `hello world` is in `runs/hello/…/<run>.d/greet.1.log`.
 6. `confirm` waits: the run is `waiting`, `thymbra runs --status waiting` lists it, an OS notification is raised.
@@ -50,6 +50,19 @@ choice: [OK, Not OK]
 8. `thymbra complete <run> confirm --choice OK` finishes the step; the run ends `succeeded`.
 9. `thymbra show <run>` prints the steps, outputs and events; the log file parses back to the same state.
 10. `thymbra run hello --input name=Laz` starts a manual run with `trigger: manual`; `greet` prints `hello Laz` as a single argument.
+
+On Windows `echo` is a `cmd` built-in, not a program, so there `greet` is:
+
+```step
+id: greet
+executor: plugin:shell
+shell: true
+env:
+  NAME: ${{ inputs.name }}
+run: echo hello %NAME%
+```
+
+The automated test is `crates/thymbra/tests/cli.rs`. It uses `every 5s`, so it does not wait for minutes, and checks the notification of step 6 once OS notifications exist (step 4d).
 
 ## Failure checks
 

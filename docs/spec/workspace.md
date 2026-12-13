@@ -14,7 +14,8 @@ my-workspace/
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
-- On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` and `.thymbra/daemon.json` points to it. On Windows a named pipe is used instead (ADR-017).
+- On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` (mode `0700`), named by a hash of the workspace path. On Windows a named pipe is used instead (ADR-017).
+- `.thymbra/daemon.json` names the running daemon and where it listens; `.thymbra/daemon.log` is the output of a daemon started in the background (`docs/spec/interfaces.md`).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
 ## `thymbra.toml`
