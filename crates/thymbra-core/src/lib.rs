@@ -13,6 +13,7 @@
 //! `every`), [`condition`] (CEL `when:`), [`interp`] (`${{ … }}` references) and
 //! [`diagnostics`] (file / line / field errors).
 
+pub mod clock;
 pub mod condition;
 pub mod diagnostics;
 pub mod duration;
@@ -22,6 +23,7 @@ pub mod procedure;
 pub mod run;
 pub mod runlog;
 pub mod schedule;
+pub mod scheduler;
 pub mod workspace;
 
 mod text;

@@ -13,7 +13,7 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 - `run_id`: ULID (time-sortable, 26 chars).
 - Sidecar folder: `procedure.md` (snapshot of the procedure that ran) and step output files `<step>.<attempt>.log`.
 
-The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own.
+The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own. The rules are in `docs/spec/procedure-format.md`, *Missed and overlapping occurrences*. A run whose file has only its header is `pending`: it waits for an earlier run of the procedure to end.
 
 Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
 
