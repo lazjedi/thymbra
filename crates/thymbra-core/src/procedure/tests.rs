@@ -842,6 +842,20 @@ fn interpolation_allowed_places() {
 }
 
 #[test]
+fn a_command_that_cannot_be_split() {
+    assert_error(
+        &shell_step("id: a\nexecutor: plugin:shell\nrun: echo 'not closed\n"),
+        15,
+        "steps.a.run",
+        "cannot be split into arguments",
+    );
+    // With a shell the text is not split.
+    valid(&shell_step(
+        "id: a\nexecutor: plugin:shell\nshell: true\nrun: echo 'not closed\n",
+    ));
+}
+
+#[test]
 fn interpolation_errors() {
     assert_error(
         &shell_step(

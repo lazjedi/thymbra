@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod duration;
 pub mod interp;
 pub mod mask;
+pub mod plugins;
 pub mod procedure;
 pub mod run;
 pub mod runlog;

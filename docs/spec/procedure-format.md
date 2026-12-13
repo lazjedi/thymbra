@@ -90,6 +90,11 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 - With `shell: false` (default) the core splits `run` into arguments with POSIX shell-word rules (quotes and backslashes), on every OS, and starts the program directly. No pipes, redirections, globs or `$VAR`.
 - A leading `~` or `~/` in an argument is expanded to the user's home folder by the core. The same holds for paths in `capabilities`.
 - With `shell: true` the string goes unchanged to `sh -c` (macOS, Linux) or `cmd /C` (Windows). `${{ … }}` is not allowed in `run` then; pass values through `env` and use `$NAME` (`%NAME%` on Windows).
+- Windows paths: backslashes escape the next character under these rules, so write `C:/tools/x.exe` or `'C:\tools\x.exe'` (single quotes keep them). A `run` that cannot be split (an unclosed quote) is a validation error.
+- The program starts in the workspace folder, with no input on stdin, and with the core's environment plus `env`. It runs in its own process group (Unix) or Job Object (Windows). On timeout or cancel the core kills that whole tree (ADR-005).
+- Output file `<step>.<attempt>.log` in the run's sidecar folder: the command line (`$ …`) on the first line, then stdout and stderr lines in arrival order, masked (ADR-008).
+- Outputs: `exit_code` (always `0` on success) and `stdout`, the whole stdout without its last line break, if it is at most 16 KiB. Longer output is only in the output file.
+- A non-zero exit code, or a program that cannot be started, fails the step with `reason: tool_error`; a timeout with `reason: timeout`.
 - `plugin:shell` is not sandboxed in v1: it runs with the user's permissions and `capabilities.read` / `write` cannot be enforced for it. The procedure approval screen says so when a procedure has a shell step (ADR-004).
 
 ### Interpolation

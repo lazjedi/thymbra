@@ -451,6 +451,79 @@ impl ProcedureSet {
     }
 }
 
+/// The OS file lock on `.thymbra/lock`: one core per workspace (ADR-007).
+/// Released when dropped, or by the OS when the process dies.
+#[derive(Debug)]
+pub struct WorkspaceLock {
+    _file: std::fs::File,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error("another Thymbra core is running on this workspace (`{0}` is locked)")]
+    Held(PathBuf),
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl Workspace {
+    /// Creates `.thymbra/` if needed: mode `0700` on Unix, so only this user
+    /// reaches the daemon socket inside it (ADR-017).
+    pub fn create_state_dir(&self) -> std::io::Result<PathBuf> {
+        let dir = self.state_dir();
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(dir)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.state_dir().join("lock")
+    }
+
+    /// Takes the workspace lock, or says who has it.
+    pub fn lock(&self) -> Result<WorkspaceLock, LockError> {
+        let path = self.lock_path();
+        let io = |source| LockError::Io {
+            path: path.clone(),
+            source,
+        };
+        self.create_state_dir().map_err(io)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(WorkspaceLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Held(path)),
+            Err(std::fs::TryLockError::Error(e)) => Err(io(e)),
+        }
+    }
+
+    /// Whether a core holds the lock right now. For clients, e.g. to tell a
+    /// stale socket from a busy daemon (ADR-017); takes nothing.
+    pub fn is_locked(&self) -> bool {
+        let Ok(file) = std::fs::File::open(self.lock_path()) else {
+            return false;
+        };
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
