@@ -12,12 +12,21 @@ publish = false
 name = "thymbra"
 path = "src/main.rs"
 
+# Starts `thymbra daemon run` without a console window: what the Windows
+# login task runs (ADR-017).
+[[bin]]
+name = "thymbra-daemon"
+path = "src/bin/thymbra-daemon.rs"
+
 [dependencies]
 thymbra-core = { path = "../thymbra-core" }
 thymbra-faces = { path = "../thymbra-faces" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 indexmap = "2.15.0"
+# OS notifications (ADR-014): D-Bus on Linux, WinRT toasts on Windows,
+# the notification center on macOS.
+notify-rust = "4.19.0"
 jiff = "1.1.1"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal"] }

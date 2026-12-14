@@ -1,9 +1,9 @@
 //! The daemon and its client in one process, over a real socket or pipe
 //! (ADR-017): handshake, requests, version mismatch, shutdown, a second
-//! daemon, a stale socket.
+//! daemon, a stale socket, notifications.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -15,6 +15,7 @@ use thymbra_core::workspace::{LockError, Workspace};
 use thymbra_faces::client::{CallError, Client, ConnectError};
 use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::endpoint::{DaemonFile, Endpoint};
+use thymbra_faces::notify::{Notification, Notifier};
 use thymbra_faces::protocol::{
     Call, DaemonStatus, Hello, ProcedureInfo, RunInfo, RunSummary, Started, code,
 };
@@ -24,10 +25,34 @@ use tokio::task::JoinHandle;
 
 const WAIT: &str = "---\nthymbra: 1\nid: wait\n---\n# Wait\n\n## Look\n\n```step\nid: look\nexecutor: human\nchoice: [OK, Not OK]\n```\n";
 
+/// Keeps the notifications it is asked to show.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<Notification>>);
+
+impl Notifier for Recorder {
+    fn show(&self, n: &Notification) -> Result<(), String> {
+        self.0.lock().unwrap().push(n.clone());
+        Ok(())
+    }
+}
+
+impl Recorder {
+    fn titles(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n.title.clone())
+            .collect()
+    }
+}
+
 struct World {
     _dir: tempfile::TempDir,
     ws: Workspace,
     approvals: ApprovalStore,
+    settings: PathBuf,
+    shown: Arc<Recorder>,
 }
 
 impl World {
@@ -37,13 +62,28 @@ impl World {
         std::fs::create_dir_all(root.join("procedures")).unwrap();
         std::fs::write(root.join("thymbra.toml"), "").unwrap();
         std::fs::write(root.join("procedures/wait.md"), WAIT).unwrap();
-        let ws = Workspace::open(&root).unwrap();
-        let approvals = ApprovalStore::at(dir.path().join("approvals.toml"), &root);
+        World::at(dir, &root)
+    }
+
+    fn at(dir: tempfile::TempDir, root: &Path) -> World {
         World {
+            ws: Workspace::open(root).unwrap(),
+            approvals: ApprovalStore::at(dir.path().join("approvals.toml"), root),
+            settings: dir.path().join("settings.toml"),
+            shown: Arc::default(),
             _dir: dir,
-            ws,
-            approvals,
         }
+    }
+
+    /// Waits until a notification with `title` was shown.
+    async fn shown(&self, title: &str) {
+        for _ in 0..200 {
+            if self.shown.titles().iter().any(|t| t == title) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("`{title}` not in {:?}", self.shown.titles());
     }
 
     /// Starts a daemon; send to the sender to stop it.
@@ -53,12 +93,13 @@ impl World {
         let stop = async move {
             let _ = rx.await;
         };
-        let task = tokio::spawn(daemon::run(
-            self.ws.clone(),
+        let services = daemon::Services {
             clock,
-            self.approvals.clone(),
-            stop,
-        ));
+            approvals: self.approvals.clone(),
+            settings: Some(self.settings.clone()),
+            notifier: self.shown.clone(),
+        };
+        let task = tokio::spawn(daemon::run(self.ws.clone(), services, stop));
         (tx, task)
     }
 
@@ -270,11 +311,7 @@ async fn a_long_workspace_path() {
     let root = dir.path().join("d".repeat(60)).join("e".repeat(60));
     std::fs::create_dir_all(root.join("procedures")).unwrap();
     std::fs::write(root.join("thymbra.toml"), "").unwrap();
-    let w = World {
-        ws: Workspace::open(&root).unwrap(),
-        approvals: ApprovalStore::at(dir.path().join("approvals.toml"), &root),
-        _dir: dir,
-    };
+    let w = World::at(dir, &root);
     let (stop, task) = w.daemon();
     let mut c = w.client().await;
     let _: DaemonStatus = c.call(Call::Status).await.unwrap();
@@ -284,6 +321,62 @@ async fn a_long_workspace_path() {
         file.started,
         "2026-12-14T09:00:00Z".parse::<Timestamp>().unwrap()
     );
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications() {
+    let w = World::new();
+    std::fs::write(
+        w.ws.procedures_dir().join("broken.md"),
+        "---\nthymbra: 1\nid: broken\nschedule: every 1h\n---\n# Broken\n",
+    )
+    .unwrap();
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    // Invalid from the start.
+    w.shown("broken is invalid").await;
+
+    // A human step waits: the default settings tell about it.
+    let _: Started = c
+        .call(Call::StartRun {
+            procedure: "wait".into(),
+            inputs: Default::default(),
+        })
+        .await
+        .unwrap();
+    w.shown("wait needs you").await;
+
+    // Turned off: logged, not shown.
+    std::fs::write(&w.settings, "os_notifications = false\n").unwrap();
+    let before = w.shown.titles().len();
+    let _: Started = c
+        .call(Call::StartRun {
+            procedure: "wait".into(),
+            inputs: Default::default(),
+        })
+        .await
+        .unwrap();
+    std::fs::write(
+        w.ws.procedures_dir().join("broken2.md"),
+        "---\nthymbra: 1\n---\n",
+    )
+    .unwrap();
+    let () = c.call(Call::Reload).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.shown.titles().len(), before, "{:?}", w.shown.titles());
+
+    // On again: a file that becomes invalid is told.
+    std::fs::remove_file(&w.settings).unwrap();
+    std::fs::write(
+        w.ws.procedures_dir().join("wait.md"),
+        "---\nthymbra: 1\nid: wait\nschedule: every 1h\n---\n# Wait\n",
+    )
+    .unwrap();
+    let () = c.call(Call::Reload).await.unwrap();
+    w.shown("wait is invalid").await;
+
     let _ = stop.send(());
     task.await.unwrap().unwrap();
 }

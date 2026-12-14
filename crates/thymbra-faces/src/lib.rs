@@ -9,9 +9,11 @@
 //! - [`endpoint`]: where a workspace's daemon listens.
 //! - [`daemon`]: the daemon's side; [`client`]: the CLI's side.
 //! - [`read`]: answers to read-only requests, straight from the files.
+//! - [`notify`]: which engine events become OS notifications.
 
 pub mod client;
 pub mod daemon;
 pub mod endpoint;
+pub mod notify;
 pub mod protocol;
 pub mod read;

@@ -408,6 +408,18 @@ pub struct ProcedureEntry {
     pub parsed: Parsed,
 }
 
+impl ProcedureEntry {
+    /// The first error of the file, as one line.
+    pub fn first_error(&self) -> String {
+        self.parsed
+            .diagnostics
+            .iter()
+            .find(|d| d.is_error())
+            .map(|d| d.to_string().lines().next().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    }
+}
+
 impl ProcedureSet {
     /// The valid procedures.
     pub fn valid(&self) -> impl Iterator<Item = &Procedure> {
@@ -419,6 +431,11 @@ impl ProcedureSet {
     /// The valid procedure with this id.
     pub fn get(&self, id: &str) -> Option<&Procedure> {
         self.valid().find(|p| p.id == id)
+    }
+
+    /// The files that could not be read as a valid procedure.
+    pub fn invalid(&self) -> impl Iterator<Item = &ProcedureEntry> {
+        self.entries.iter().filter(|e| e.parsed.procedure.is_none())
     }
 
     /// The entry of the valid procedure with this id.
