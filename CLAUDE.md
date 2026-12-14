@@ -6,7 +6,7 @@ Earlier working name: "Rutin" / "Rutin.md" (only in quoted notes inside the ADRs
 
 ## Status
 
-Implementation started. Steps 1–3 are in `crates/thymbra-core`: workspace, procedure and run log parsers; the run state machine (`run/`, sans-IO: events through an `EventSink`, work returned as `Effect`s), the append-only log writer (`runlog/writer.rs`); step 3: occurrences (`schedule.rs`), the scheduler (`scheduler/`, sans-IO like the run machine: `poll(now)` returns `Action`s) and the clock (`clock.rs`, `FakeClock` in tests); step 4a: `plugin:shell` (`plugins/shell.rs`), the workspace lock and `runlog::store::scan`; step 4b: the engine (`engine.rs`, an actor: one task owns it, IPC sends it `Job`s), procedure approvals (`approvals.rs`) and read-only views without a daemon (`views.rs`); step 4c: daemon IPC in `thymbra-faces` (`protocol.rs`, `endpoint.rs`, `daemon.rs`, `client.rs`, `read.rs`) and the `thymbra` CLI (`crates/thymbra/src/`: clap commands, autostart in `connect.rs`), with the walking skeleton end to end in `crates/thymbra/tests/cli.rs`.
+Implementation started. Steps 1–3 are in `crates/thymbra-core`: workspace, procedure and run log parsers; the run state machine (`run/`, sans-IO: events through an `EventSink`, work returned as `Effect`s), the append-only log writer (`runlog/writer.rs`); step 3: occurrences (`schedule.rs`), the scheduler (`scheduler/`, sans-IO like the run machine: `poll(now)` returns `Action`s) and the clock (`clock.rs`, `FakeClock` in tests); step 4a: `plugin:shell` (`plugins/shell.rs`), the workspace lock and `runlog::store::scan`; step 4b: the engine (`engine.rs`, an actor: one task owns it, IPC sends it `Job`s), procedure approvals (`approvals.rs`) and read-only views without a daemon (`views.rs`); step 4c: daemon IPC in `thymbra-faces` (`protocol.rs`, `endpoint.rs`, `daemon.rs`, `client.rs`, `read.rs`) and the `thymbra` CLI (`crates/thymbra/src/`: clap commands, autostart in `connect.rs`), with the walking skeleton end to end in `crates/thymbra/tests/cli.rs`; step 4d: `daemon install | uninstall` (`crates/thymbra/src/install.rs`; on Windows the login task runs the windowless `thymbra-daemon.exe`), user settings (`settings.rs`) and OS notifications (`thymbra-faces/src/notify.rs` decides, `notify-rust` shows).
 Decisions live in `docs/adr/` (001–018, all Accepted); file formats and interfaces in `docs/spec/`; test plan and walking skeleton in `docs/testing/`.
 Read `docs/adr/README.md` first; it has the index and the implementation order.
 
@@ -52,6 +52,7 @@ See the end of `docs/adr/README.md`.
 
 ## Open items
 
-- No open decisions. Next: step 4d, `daemon install` / `uninstall` (with `--dry-run`) and OS notifications; then step 5.
+- No open decisions. Step 4 is done; next is step 5, the plugin protocol (ADR-005).
+- To check by hand (not possible in CI): a real `thymbra daemon install` (the unit or LaunchAgent starts the daemon at login) and a real OS notification on macOS and Linux. Windows was checked by hand: the task starts the daemon without a window, the notification shows.
 - Known limitation, to solve before step 8 (`thymbra mcp`): on Windows a daemon started in the background inherits the starting command's handles, so a command whose output goes to a pipe waits until the daemon stops. Laz chose to document it for now (`docs/spec/interfaces.md`); stable Rust has no `inherit_handles` yet and the workspace forbids `unsafe`.
 - CLI binary name is `thymbra` (ADR-014).
