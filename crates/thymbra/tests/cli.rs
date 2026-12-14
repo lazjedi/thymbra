@@ -443,8 +443,12 @@ fn install_dry_run() {
             out.stdout.contains(&agents.display().to_string()),
             "{out:?}"
         );
+        // The workspace path is the real one: on macOS the temp folder
+        // under /var is reached through a link to /private/var.
+        let real = w.root.canonicalize().unwrap();
         assert!(
-            out.stdout.contains(&format!("<string>{root}</string>")),
+            out.stdout
+                .contains(&format!("<string>{}</string>", real.display())),
             "{out:?}"
         );
         assert!(out.stdout.contains("<key>RunAtLoad</key>"), "{out:?}");
