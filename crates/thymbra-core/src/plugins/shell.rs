@@ -235,6 +235,7 @@ pub async fn execute(
     let mut child = match spawn(cmd) {
         Ok(c) => c,
         Err(e) => {
+            let _ = file.flush().await;
             return failed(
                 FailReason::ToolError,
                 format!("cannot start `{}`: {e}", cmd.program),

@@ -236,6 +236,7 @@ pub async fn execute(
     let mut child = match spawn_in_group(c) {
         Ok(c) => c,
         Err(e) => {
+            let _ = file.flush().await;
             return failed(
                 FailReason::ToolError,
                 format!("cannot start `{}`: {e}", call.program),
@@ -300,6 +301,9 @@ pub async fn execute(
     if let Some(r) = reader {
         r.abort();
     }
+    // tokio writes in the background: make sure the file is complete
+    // before anyone reads it, whichever way this returns.
+    let _ = file.flush().await;
 
     let gone = |what: &str| match exited.and_then(|s| s.code()) {
         Some(code) => format!("the server {what} (exit code {code})"),
