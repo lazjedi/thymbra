@@ -17,9 +17,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::fs::File;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
+use super::{read_lines, spawn_in_group};
 use crate::interp::{Reference, Template};
 use crate::mask::Masker;
 use crate::procedure::Step;
@@ -375,42 +376,8 @@ fn spawn(cmd: &ShellCommand) -> std::io::Result<Box<dyn process_wrap::tokio::Chi
     c.args(&cmd.args);
     c.envs(cmd.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&cmd.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut w = process_wrap::tokio::CommandWrap::from(c);
-    #[cfg(unix)]
-    w.wrap(process_wrap::tokio::ProcessGroup::leader());
-    #[cfg(windows)]
-    w.wrap(process_wrap::tokio::JobObject);
-    w.spawn()
-}
-
-/// Sends each line of `stream` (without its line break, invalid UTF-8
-/// replaced) until the stream ends.
-async fn read_lines(
-    stream: impl AsyncRead + Unpin,
-    is_stdout: bool,
-    tx: mpsc::Sender<(bool, String)>,
-) {
-    let mut reader = BufReader::new(stream);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                    buf.pop();
-                }
-                let line = String::from_utf8_lossy(&buf).into_owned();
-                if tx.send((is_stdout, line)).await.is_err() {
-                    return;
-                }
-            }
-        }
-    }
+        .stdin(Stdio::null());
+    spawn_in_group(c)
 }
 
 #[cfg(test)]

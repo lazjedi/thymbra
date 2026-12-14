@@ -583,6 +583,44 @@ fn plugin_must_be_installed_and_allowed() {
 }
 
 #[test]
+fn an_external_plugin_needs_a_readable_manifest_and_its_secrets() {
+    let errors_with = |src: &str, manifest: Result<Vec<String>, String>| {
+        let mut ctx = ValidationContext::with_installed(["weather"]);
+        ctx.manifests.insert("weather".into(), manifest);
+        parse(Path::new("t.md"), src, &ctx)
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .map(Diagnostic::to_string)
+            .collect::<Vec<_>>()
+    };
+    let src = one_step(
+        "capabilities:\n  plugins: [weather]\n  secrets: [key]\n",
+        "id: a\nexecutor: plugin:weather\ntool: forecast\n",
+    );
+    let errs = errors_with(&src, Err("line 1: missing field `version`".into()));
+    assert!(
+        errs.iter().any(|e| e.contains("plugin `weather` cannot be used: line 1: missing field `version`")),
+        "{errs:?}"
+    );
+    let errs = errors_with(&src, Ok(vec!["key".into()]));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("steps.a.secrets") && e.contains("needs secret `key`")),
+        "{errs:?}"
+    );
+    let granted = src.replace("tool: forecast\n", "tool: forecast\nsecrets: [key]\n");
+    assert_eq!(
+        errors_with(&granted, Ok(vec!["key".into()])),
+        Vec::<String>::new()
+    );
+    // A run's snapshot is not checked against the plugins installed now.
+    let mut ctx = ValidationContext::for_snapshot();
+    ctx.manifests.insert("weather".into(), Err("gone".into()));
+    assert!(parse(Path::new("t.md"), &src, &ctx).is_valid());
+}
+
+#[test]
 fn fields_that_do_not_apply() {
     let shell = "capabilities:\n  plugins: [shell, http]\n";
     assert_error(

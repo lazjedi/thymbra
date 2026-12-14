@@ -13,6 +13,7 @@ cel = "0.16"
 indexmap = { version = "2.15.0", features = ["serde"] }
 jiff = { version = "1.1.1", features = ["serde"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+rmcp = { version = "3.14.0", default-features = false, features = ["client", "transport-async-rw"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

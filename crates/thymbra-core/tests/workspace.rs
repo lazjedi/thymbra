@@ -154,7 +154,7 @@ fn plugin_folders_with_manifest_are_installed() {
     write(
         root,
         "plugins/weather/thymbra-plugin.toml",
-        "id = \"weather\"\n",
+        "id = \"weather\"\nversion = \"0.1.0\"\ncommand = [\"node\", \"index.js\"]\n",
     );
     write(root, "plugins/broken/index.js", "// no manifest");
     let ws = Workspace::open(root).unwrap();

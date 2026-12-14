@@ -206,7 +206,8 @@ fn handle(event: &EngineEvent, notifications: &mut Notifications, notifier: &Arc
             notice,
         } => log(&format!("{procedure_id} {run_id}: {notice:?}")),
         EngineEvent::Invalid { error, .. } => log(&format!("invalid: {error}")),
-        EngineEvent::Appended { .. } => {}
+        // Progress is for the live view (step 7), not for the log.
+        EngineEvent::Appended { .. } | EngineEvent::Progress { .. } => {}
     }
     tell(notifications, notifier, event);
 }
