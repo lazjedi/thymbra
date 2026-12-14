@@ -97,6 +97,19 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 - A non-zero exit code, or a program that cannot be started, fails the step with `reason: tool_error`; a timeout with `reason: timeout`.
 - `plugin:shell` is not sandboxed in v1: it runs with the user's permissions and `capabilities.read` / `write` cannot be enforced for it. The procedure approval screen says so when a procedure has a shell step (ADR-004).
 
+### External plugin steps
+
+An external plugin is an MCP server in `plugins/<id>/` (manifest: `docs/spec/workspace.md`). Each attempt starts the server, calls `tool` once with `with` as arguments, and stops the server (ADR-005).
+
+- `${{ … }}` is filled in every string of `with`, at any depth; secrets are not allowed there and reach the server only through the manifest's `secret_env` (ADR-015).
+- The server runs in its own process group (Unix) or Job Object (Windows). When the call is over, on timeout and on cancel the core kills that whole tree; MCP cancellation is not used.
+- Handshake: `server/discover` first (MCP 2026-07-28); a server that does not know it gets `initialize`.
+- Output file `<step>.<attempt>.log`: the command line (`$ …`), the call (`> <tool> <arguments>`), the server's stderr lines, then `--- result` and the text of the result, all masked (ADR-008).
+- Outputs: the result's `structuredContent` (an object; another JSON value becomes `outputs.value`). Without it, the text of the result becomes `outputs.text` if it is at most 16 KiB.
+- `isError`, a JSON-RPC error, a tool the server does not list, or a server that cannot be started fail the step with `reason: tool_error`; a server that exits before it answers with `reason: plugin_crashed`; a timeout with `reason: timeout`.
+- `idempotent` default: the tool's `readOnlyHint` from `tools/list`, read while the step runs (*Idempotent defaults*). It is not stored: after a restart it is unknown, so an interrupted step without its own `idempotent` waits for a person (ADR-002).
+- `notifications/progress` from the server become live progress: a ratio when the server gives a total, and its message; at most four a second, never written to the log (ADR-010).
+
 ### Interpolation
 
 `${{ inputs.<name> }}`, `${{ steps.<id>.outputs.<key> }}`, `${{ secrets.<name> }}`, `${{ run.id }}`, `${{ run.scheduled_for }}`. A path, not an expression. Where each may appear, and the missing-value rule (`failed`, `reason: missing_value`), are defined in ADR-015. `$${{` gives a literal `${{`.

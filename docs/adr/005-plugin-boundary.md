@@ -35,6 +35,15 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 
 **rmcp doğrulaması (2026-12-13).** İlk spike'taki kontroller `rmcp` 3.13 ile tekrarlandı (`spikes/rmcp/`), üç işletim sisteminde (GitHub Actions) çalıştırıldı ve hepsi geçti: başlatma + initialize 100–361 ms, annotation'lar, `structuredContent`, `isError` eşlemesi, progress bildirimleri, kendi timeout'umuz, çökmede bekleyen çağrının kapanması, server-filesystem'in başlatma argümanıyla yol kısıtı. Tek önemli fark: rmcp, istemci bırakılınca server'ı arka planda ve yaklaşık 3 saniye sonra öldürüyor; çekirdeğin kendi süreç grubu öldürmesi 3–5 ms sürdü ve alt süreçleri de kapattı. Windows'ta alt süreçlerin öldürülmesi ayrıca denenmedi; ilk plugin runner testlerinde yapılır.
 
+**Uygulama notu (2026-12-14, adım 5a).**
+
+- Server'ı `process-wrap` ile çekirdek kendisi başlatır (Unix'te süreç grubu, Windows'ta Job Object). `rmcp`'ye yalnızca stdin ve stdout'u verir (`transport-async-rw`); rmcp'nin kendi süreç başlatıcısı kullanılmaz. Böylece süreç ağacını öldürmek hep çekirdeğin elindedir ve `unsafe` gerekmez.
+- Windows'ta alt süreçlerin öldürülmesi artık test ediliyor (`crates/thymbra-core/tests/plugins.rs`): timeout ve iptalde torun süreç de kapanıyor.
+- El sıkışma: `rmcp` 3.14 yeni MCP sürümünü (2026-07-28, `server/discover`) de konuşuyor. Önce o denenir; bilmeyen server'a eski `initialize` gönderilir. Testler eski tarz, elle yazılmış bir server kullanır (`test-helper`, `mcp` komutu).
+- Çağrı bitince server kibarca kapanmayı beklemeden süreç ağacıyla birlikte öldürülür; adım başına bir süreç olduğu için kaybedilecek bir durum yoktur.
+- `readOnlyHint` adım çalışırken `tools/list`'ten okunur ve yalnızca bellekte tutulur. Çekirdek yeniden başlarsa bilinmez; `idempotent` yazılmamış yarım kalmış bir adım bu yüzden insanı bekler. Bu, ADR-002'nin güvenli yönüdür.
+- `structuredContent` yoksa sonucun metni `outputs.text` olur (en çok 16 KiB). Böylece yalnızca metin döndüren server'ların çıktısı da `when:` koşullarında kullanılabilir.
+
 ## Tarihçe
 
 İlk öneri (2026-12-10) B seçeneğiydi: kendi stdio JSON protokolümüz ve `protocol`, `idempotent` alanları olan bir manifest. Sözleşme dondurulmadan önce MCP spike'ı yapılmasına karar verildi. Aşağıdaki notlar o sürecin kaydıdır.
