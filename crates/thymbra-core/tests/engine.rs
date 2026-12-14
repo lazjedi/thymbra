@@ -3,6 +3,7 @@
 //! (`docs/testing/walking-skeleton.md`) without the CLI and IPC, which come
 //! with step 4c.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -280,6 +281,22 @@ async fn a_crash_during_a_shell_step_waits_for_a_person() {
     // The core stops while the step runs; a new one starts.
     drop(engine);
     let mut engine = w.reopen();
+    // It was announced while the engine opened (ADR-002).
+    let early = engine.take_early_events();
+    assert!(
+        early.iter().any(|e| matches!(
+            e,
+            EngineEvent::Notice {
+                notice: EngineNotice::Run(Notice::Waiting {
+                    reason: WaitReason::Interrupted,
+                    ..
+                }),
+                ..
+            }
+        )),
+        "{early:?}"
+    );
+    assert!(engine.take_early_events().is_empty());
     // A shell step is not idempotent: it is not run again by itself (ADR-002).
     assert!(matches!(
         step_status(&engine, run, "wait"),
@@ -366,9 +383,32 @@ async fn an_invalid_procedure_pauses_its_schedule() {
     };
     engine.command(&run.to_string(), done).unwrap();
 
-    // Broken: `schedule` without `tz`. Nothing runs.
+    // Broken: `schedule` without `tz`. Nothing runs, and subscribers hear
+    // about it once (ADR-007).
+    let mut events = engine.subscribe();
     w.write("check.md", &every_minute(""));
     engine.reload().unwrap();
+    engine.reload().unwrap();
+    let invalid: Vec<EngineEvent> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|e| matches!(e, EngineEvent::Invalid { .. }))
+        .collect();
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    let EngineEvent::Invalid { path, id, error } = &invalid[0] else {
+        unreachable!()
+    };
+    assert_eq!(path, &Path::new("procedures").join("check.md"));
+    assert_eq!(id.as_deref(), Some("check"));
+    assert!(error.contains("tz"), "{error}");
+    // A file invalid when an engine opens is announced then.
+    drop(engine);
+    let mut engine = w.reopen();
+    let early = engine.take_early_events();
+    assert!(
+        early
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Invalid { id: Some(id), .. } if id == "check")),
+        "{early:?}"
+    );
     w.clock.set(ts("2026-12-14T09:03:00Z"));
     engine.tick();
     assert_eq!(engine.open_runs().count(), 0);

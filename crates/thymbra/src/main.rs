@@ -7,7 +7,9 @@
 //! owner. Management commands work on the files and tell a running daemon.
 
 mod connect;
+mod install;
 mod local;
+mod os_notify;
 mod render;
 
 use std::path::PathBuf;
@@ -22,6 +24,7 @@ use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::clock::SystemClock;
 use thymbra_core::engine;
 use thymbra_core::runlog::Resolution;
+use thymbra_core::settings::UserSettings;
 use thymbra_core::workspace::{LockError, Workspace};
 use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::protocol::{
@@ -118,6 +121,18 @@ enum DaemonCmd {
     Status,
     /// Run the daemon in the foreground (what `start` runs in the background)
     Run,
+    /// Start the daemon at login (launchd, systemd user unit, Task Scheduler)
+    Install {
+        /// Print what would be written and run; change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop starting the daemon at login
+    Uninstall {
+        /// Print what would be removed; change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -332,9 +347,16 @@ async fn warn_if_not_running(ws: &Workspace) {
     let scheduled = ws
         .load_procedures()
         .is_ok_and(|set| set.valid().any(|p| p.schedule.is_some()));
-    if !running && scheduled {
+    if running || !scheduled {
+        return;
+    }
+    if install::registered(ws).is_some() {
         eprintln!(
-            "note: the daemon is not running, so scheduled procedures do not run; start it with `thymbra daemon start`"
+            "note: the daemon is not running; it starts at your next login, or now with `thymbra daemon start`"
+        );
+    } else {
+        eprintln!(
+            "note: the daemon is not running, so scheduled procedures do not run; start it with `thymbra daemon start`, or at every login with `thymbra daemon install`"
         );
     }
 }
@@ -355,30 +377,49 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
                 println!("The daemon is not running");
             }
         }
-        DaemonCmd::Status => match connect::any(&ws).await? {
-            Some(mut c) if c.compatible() => {
-                let s: DaemonStatus = c.call(Call::Status).await?;
-                print!("{}", render::status(&s));
+        DaemonCmd::Status => {
+            daemon_status(&ws).await?;
+            match install::registered(&ws) {
+                Some(at) => println!("Starts at login: {at}"),
+                None => println!("Does not start at login; to change that: thymbra daemon install"),
             }
-            Some(c) => println!(
-                "The daemon runs Thymbra {} (pid {}); this is {VERSION}. Restart it: thymbra daemon stop",
-                c.daemon.version, c.daemon.pid
-            ),
-            None if ws.is_locked() => println!(
-                "The daemon does not answer, but a Thymbra core holds the workspace lock; see {}",
-                ws.state_dir().join("daemon.log").display()
-            ),
-            None => println!("The daemon is not running"),
-        },
+        }
         DaemonCmd::Run => return run_daemon(ws).await,
+        DaemonCmd::Install { dry_run } => print!("{}", install::install(&ws, dry_run)?),
+        DaemonCmd::Uninstall { dry_run } => print!("{}", install::uninstall(&ws, dry_run)?),
     }
     Ok(ExitCode::SUCCESS)
 }
 
+/// Whether the daemon runs, and what it says about itself.
+async fn daemon_status(ws: &Workspace) -> anyhow::Result<()> {
+    match connect::any(ws).await? {
+        Some(mut c) if c.compatible() => {
+            let s: DaemonStatus = c.call(Call::Status).await?;
+            print!("{}", render::status(&s));
+        }
+        Some(c) => println!(
+            "The daemon runs Thymbra {} (pid {}); this is {VERSION}. Restart it: thymbra daemon stop",
+            c.daemon.version, c.daemon.pid
+        ),
+        None if ws.is_locked() => println!(
+            "The daemon does not answer, but a Thymbra core holds the workspace lock; see {}",
+            ws.state_dir().join("daemon.log").display()
+        ),
+        None => println!("The daemon is not running"),
+    }
+    Ok(())
+}
+
 /// The daemon in the foreground, until Ctrl-C, SIGTERM or `daemon stop`.
 async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
-    let approvals = approvals(&ws)?;
-    match daemon::run(ws, Arc::new(SystemClock), approvals, shutdown_signal()).await {
+    let services = daemon::Services {
+        clock: Arc::new(SystemClock),
+        approvals: approvals(&ws)?,
+        settings: UserSettings::default_path(),
+        notifier: Arc::new(os_notify::OsNotifier),
+    };
+    match daemon::run(ws, services, shutdown_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(DaemonError::Engine(engine::Error::Lock(LockError::Held(_)))) => {
             eprintln!("error: another Thymbra core is running for this workspace");

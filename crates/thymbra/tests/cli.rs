@@ -5,6 +5,10 @@
 //! Output goes to files, not pipes: on Windows a daemon started by a command
 //! inherits that command's handles and would keep a pipe open
 //! (`docs/spec/interfaces.md`, known limitation).
+//!
+//! OS notifications are off (`settings.toml`), so tests show nothing on the
+//! screen; the daemon still writes each one to `.thymbra/daemon.log`. The
+//! home folder is a temporary one, so `daemon install --dry-run` points there.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -17,6 +21,7 @@ use thymbra_core::runlog::store;
 use thymbra_core::views;
 
 const THYMBRA: &str = env!("CARGO_BIN_EXE_thymbra");
+const LAUNCHER: &str = env!("CARGO_BIN_EXE_thymbra-daemon");
 
 /// A command's result.
 #[derive(Debug)]
@@ -61,7 +66,14 @@ struct Ws {
 impl Ws {
     fn new() -> Ws {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("out")).unwrap();
+        for sub in ["out", "config", "home"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        std::fs::write(
+            dir.path().join("config/settings.toml"),
+            "os_notifications = false\n",
+        )
+        .unwrap();
         let ws = Ws {
             root: dir.path().join("ws"),
             dir,
@@ -76,14 +88,21 @@ impl Ws {
     }
 
     fn spawn_in(&self, cwd: &Path, args: &[&str]) -> Pending {
+        self.spawn_program(THYMBRA, cwd, args)
+    }
+
+    fn spawn_program(&self, program: &str, cwd: &Path, args: &[&str]) -> Pending {
         let n = self.n.get() + 1;
         self.n.set(n);
         let stdout = self.dir.path().join(format!("out/{n}.stdout"));
         let stderr = self.dir.path().join(format!("out/{n}.stderr"));
-        let child = Command::new(THYMBRA)
+        let home = self.dir.path().join("home");
+        let child = Command::new(program)
             .args(args)
             .current_dir(cwd)
             .env("THYMBRA_CONFIG_DIR", self.dir.path().join("config"))
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
             .env_remove("THYMBRA_WORKSPACE")
             .stdin(Stdio::null())
             .stdout(File::create(&stdout).unwrap())
@@ -122,6 +141,16 @@ impl Ws {
         });
         assert!(found, "`{text}` not in:\n{last}");
         last
+    }
+
+    /// Waits until the daemon's log has `text`.
+    fn wait_for_log(&self, text: &str) {
+        let path = self.root.join(".thymbra/daemon.log");
+        let found = wait_until(Duration::from_secs(30), || {
+            std::fs::read_to_string(&path).is_ok_and(|l| l.contains(text))
+        });
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(found, "`{text}` not in the daemon log:\n{log}");
     }
 
     /// The output file of a step attempt.
@@ -258,13 +287,15 @@ fn walking_skeleton() {
         .unwrap()
         .to_string();
 
-    // 5. greet's output is in its file; 6. confirm waits.
+    // 5. greet's output is in its file; 6. confirm waits, and says so.
     assert!(w.step_log(&run, "greet.1.log").contains("hello world"));
     let shown = w.wait_for_show(&run, "waiting (needs_input)");
     assert!(shown.contains("stdout: hello world"), "{shown}");
+    w.wait_for_log("notify (off): hello needs you: Step `confirm` waits for you");
 
     // 7. The next occurrence is skipped: the run has not ended.
     w.wait_for_show(&run, "occurrence_skipped reason=overlap");
+    w.wait_for_log("notify (off): hello: a scheduled run was skipped");
 
     // 8. Completing the human step ends the run.
     w.thymbra(&["complete", &run[..12], "confirm", "--choice", "OK"])
@@ -375,10 +406,92 @@ fn a_killed_daemon_is_replaced() {
 
     w.thymbra(&["daemon", "start"]).ok();
     w.wait_for_show(&run, "waiting (interrupted)");
+    // Announced while the new daemon opened the workspace.
+    w.wait_for_log("notify (off): slow: a step was interrupted");
     w.thymbra(&["resolve", &run, "wait", "cancel-run"]).ok();
     let shown = w.wait_for_show(&run, "Status     cancelled");
     assert!(
         shown.contains("interruption_resolved step=wait resolution=cancel_run"),
         "{shown}"
     );
+}
+
+/// `daemon install --dry-run` shows what it would register, and changes
+/// nothing (ADR-017: real registration is tried by hand).
+#[test]
+fn install_dry_run() {
+    let w = Ws::new();
+    let out = w.thymbra(&["daemon", "install", "--dry-run"]).ok();
+    let root = w.root.to_str().unwrap();
+    let home = w.dir.path().join("home");
+    assert!(out.stdout.starts_with("Would write "), "{out:?}");
+    if cfg!(windows) {
+        assert!(out.stdout.contains("<LogonTrigger>"), "{out:?}");
+        assert!(
+            out.stdout.contains("thymbra-daemon.exe</Command>"),
+            "{out:?}"
+        );
+        assert!(
+            out.stdout
+                .contains("Would run: schtasks /Create /TN \\Thymbra\\daemon-"),
+            "{out:?}"
+        );
+        assert!(!w.root.join(".thymbra/daemon-task.xml").exists());
+    } else if cfg!(target_os = "macos") {
+        let agents = home.join("Library/LaunchAgents");
+        assert!(
+            out.stdout.contains(&agents.display().to_string()),
+            "{out:?}"
+        );
+        // The workspace path is the real one: on macOS the temp folder
+        // under /var is reached through a link to /private/var.
+        let real = w.root.canonicalize().unwrap();
+        assert!(
+            out.stdout
+                .contains(&format!("<string>{}</string>", real.display())),
+            "{out:?}"
+        );
+        assert!(out.stdout.contains("<key>RunAtLoad</key>"), "{out:?}");
+        assert!(!agents.exists());
+    } else {
+        let units = home.join(".config/systemd/user");
+        assert!(out.stdout.contains(&units.display().to_string()), "{out:?}");
+        assert!(
+            out.stdout
+                .contains(&format!("--workspace \"{root}\" daemon run")),
+            "{out:?}"
+        );
+        assert!(
+            out.stdout
+                .contains("Would run: systemctl --user enable thymbra-"),
+            "{out:?}"
+        );
+        assert!(!units.exists());
+    }
+    let out = w.thymbra(&["daemon", "status"]).ok();
+    assert!(out.stdout.contains("Does not start at login"), "{out:?}");
+    let out = w.thymbra(&["daemon", "uninstall", "--dry-run"]).ok();
+    assert!(out.stdout.contains("not registered"), "{out:?}");
+}
+
+/// What the Windows login task starts: the daemon, its output in the log.
+#[test]
+fn the_launcher_runs_the_daemon() {
+    let w = Ws::new();
+    let bad = w.spawn_program(LAUNCHER, &w.root, &["--nope"]).wait();
+    assert_eq!(bad.code, Some(2), "{bad:?}");
+
+    let root = w.root.to_str().unwrap().to_string();
+    let launcher = w.spawn_program(LAUNCHER, &w.root, &["--workspace", &root]);
+    let running = wait_until(Duration::from_secs(20), || {
+        w.thymbra(&["daemon", "status"])
+            .stdout
+            .contains("The daemon is running")
+    });
+    assert!(running);
+    w.thymbra(&["daemon", "stop"]).ok();
+    let out = launcher.wait();
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let log = std::fs::read_to_string(w.root.join(".thymbra/daemon.log")).unwrap();
+    assert!(log.contains("listening at"), "{log}");
 }

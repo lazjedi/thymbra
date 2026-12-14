@@ -58,8 +58,10 @@ Linux `~/.config/thymbra/` (or `$XDG_CONFIG_HOME/thymbra/`), macOS `~/Library/Ap
 # settings.toml
 language = "en"             # "en" | "tr"; more via locales/<lang>.json
 os_notifications = true
-notify_on = ["waiting", "failed"]
+notify_on = ["waiting", "failed"]   # also "succeeded", "cancelled"
 ```
+
+Which events give a notification: `docs/spec/interfaces.md`, *OS notifications*.
 
 The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
 

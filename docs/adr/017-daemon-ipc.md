@@ -62,3 +62,12 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - `validate` daemon çalışırken de dosyaları doğrudan okur: diskteki dosyayı denetler.
 - Sürüm uyuşmazlığında daemon o bağlantıda yalnızca `shutdown` kabul eder; böylece `thymbra daemon stop` her sürümde çalışır.
 - Windows'ta bilinen kısıt: arka planda başlatılan daemon, onu başlatan komutun miras alınabilir handle'larını (stdout ve stderr pipe'ları dahil) alır; çıktısı pipe'a giden komut daemon kapanana kadar bekler. Kararlı Rust'ta handle geçirmeden süreç başlatılamıyor. 8. adımdan (`thymbra mcp`) önce çözülecek (`docs/spec/interfaces.md`).
+
+**Uygulama notu (2026-12-14, adım 4d).**
+
+- Windows'ta oturum açılışı görevi `thymbra.exe`'yi değil, yanındaki `thymbra-daemon.exe`'yi çalıştırır. `thymbra.exe` bir konsol programıdır ve oturum açılışında başlatılırsa daemon çalıştığı sürece bir pencere açık kalır. `thymbra-daemon.exe` penceresizdir (`windows_subsystem = "windows"`); `thymbra daemon run`'ı pencere açmadan başlatır, çıktısını `.thymbra/daemon.log`'a yönlendirir ve bitmesini bekler. `thymbra` crate'i bu yüzden iki program üretir.
+- Kayıt daemon'u hemen başlatmaz, kaydı kaldırmak da durdurmaz; ikisi de `daemon start` ve `daemon stop` ile yapılır.
+- macOS ve Linux kaydı, `install`'ı çalıştıran terminalin `PATH`'ini (ve ayarlıysa `THYMBRA_CONFIG_DIR`'ı) taşır. Böylece shell adımları `daemon start` ile başlatıldığındakiyle aynı programları bulur; launchd'nin varsayılan `PATH`'i çok kısadır.
+- macOS'ta `KeepAlive` yoktur: `daemon stop` sonrası daemon bir sonraki oturuma kadar kapalı kalır. Linux'ta `Restart=on-failure` vardır, ama başka bir çekirdek çalıştığı için 3 koduyla çıkan daemon yeniden başlatılmaz.
+- Daemon açılırken ortaya çıkan olaylar (yarım kalmış adımlar, geçersiz dosyalar, kaçırılan occurrence'lar için başlayan run'lar) motorda tutulur ve daemon bunları da bildirir (`Engine::take_early_events`).
+- Gerçek kayıt CI'da denenmez: Linux runner'ında oturum yöneticisi yoktur, Windows'ta görev oluşturmak sistemi değiştirir. CI'da `--dry-run` çıktısı denetlenir; gerçek kayıt elle denenir.

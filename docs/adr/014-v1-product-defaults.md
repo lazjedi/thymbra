@@ -12,6 +12,7 @@ Status: Accepted (2026-12-13)
 - İsteğe bağlı webhook kanalı yerleşik `notify` / `http` üzerinden sunulur.
 - Ek kanallar plugin olarak eklenebilir.
 - E-posta, SMTP sunucusu gibi harici bir kaynak gerektirdiği için ilk sürümlerde yoktur.
+- Uygulama notu (2026-12-14, adım 4d): OS bildirimlerini daemon `notify-rust` crate'iyle gösterir (Linux'ta D-Bus, macOS'ta bildirim merkezi, Windows'ta toast). Kayıtlı bir uygulama kimliği olmadığından bildirim Windows'ta PowerShell'den, macOS'ta sistemin varsayılan uygulamasından geliyor gibi görünür; 9. adımdaki Tauri uygulaması bunu düzeltebilir. Hangi olayın bildirim ürettiği `docs/spec/interfaces.md` içinde.
 
 **Plugin kurulumu.**
 

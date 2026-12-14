@@ -100,6 +100,16 @@ pub enum EngineEvent {
     /// Something went wrong that no request is waiting for, e.g. a log that
     /// could not be written. Also kept in [`Engine::problems`].
     Problem(String),
+    /// A procedure file became invalid when the files were read again; its
+    /// schedule is paused (ADR-007). Files invalid from the start are in
+    /// [`Engine::procedures`].
+    Invalid {
+        /// Relative to the workspace root.
+        path: PathBuf,
+        id: Option<String>,
+        /// The first error.
+        error: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +176,8 @@ pub struct Engine {
     /// The run's `tz` when the procedure has none (manual runs).
     fallback_tz: String,
     problems: Vec<String>,
+    /// Events from `open`, before anyone could subscribe.
+    early: Option<broadcast::Receiver<EngineEvent>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -186,7 +198,8 @@ impl Engine {
         let lock = ws.lock()?;
         let procedures = ws.load_procedures()?;
         let (done_tx, done_rx) = mpsc::unbounded_channel();
-        let (events, _) = broadcast::channel(1024);
+        // Keeps what `open` itself announces until someone takes it.
+        let (events, early) = broadcast::channel(1024);
         let fallback_tz = jiff::tz::TimeZone::system()
             .iana_name()
             .unwrap_or("UTC")
@@ -205,6 +218,7 @@ impl Engine {
             home: std::env::home_dir(),
             fallback_tz,
             problems: Vec::new(),
+            early: Some(early),
         };
         let now = engine.clock.now();
 
@@ -261,6 +275,19 @@ impl Engine {
         }
         // What came due while the core was not running (sleep, shutdown):
         // the `missed` rules, and pending runs whose turn it is.
+        // Files invalid from the start: their schedules never start (ADR-007).
+        let invalid: Vec<EngineEvent> = engine
+            .procedures
+            .invalid()
+            .map(|e| EngineEvent::Invalid {
+                path: e.path.clone(),
+                id: e.parsed.declared_id.clone(),
+                error: e.first_error(),
+            })
+            .collect();
+        for e in invalid {
+            let _ = engine.events.send(e);
+        }
         engine.tick();
         Ok(engine)
     }
@@ -325,6 +352,16 @@ impl Engine {
     /// Every event written from now on, and every notice.
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.events.subscribe()
+    }
+
+    /// What [`Engine::open`] announced before anyone could subscribe: steps
+    /// interrupted by the last stop, files invalid from the start, runs
+    /// started for missed occurrences. Empty the second time.
+    pub fn take_early_events(&mut self) -> Vec<EngineEvent> {
+        let Some(mut rx) = self.early.take() else {
+            return Vec::new();
+        };
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
     /// The open runs: pending, running or waiting.
@@ -418,7 +455,17 @@ impl Engine {
     /// missed follows `missed:` (ADR-001, ADR-007).
     pub fn reload(&mut self) -> Result<()> {
         let now = self.clock.now();
+        let was_invalid: Vec<PathBuf> = self.procedures.invalid().map(|e| e.path.clone()).collect();
         self.procedures = self.ws.load_procedures()?;
+        for e in self.procedures.invalid() {
+            if !was_invalid.contains(&e.path) {
+                let _ = self.events.send(EngineEvent::Invalid {
+                    path: e.path.clone(),
+                    id: e.parsed.declared_id.clone(),
+                    error: e.first_error(),
+                });
+            }
+        }
         let invalid: Vec<String> = self
             .procedures
             .entries

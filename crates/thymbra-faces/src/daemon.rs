@@ -3,10 +3,12 @@
 //! One task runs the engine ([`Engine::serve`]); each connection has its own
 //! task, which reads one request per line and sends the engine a job for it.
 //! Read-only requests are answered from the files, without the engine, the
-//! same way a CLI does without a daemon.
+//! same way a CLI does without a daemon. Engine events become OS
+//! notifications ([`crate::notify`]).
 
 use std::future::Future;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use interprocess::local_socket::tokio::{Listener, Stream};
@@ -25,6 +27,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::endpoint::{DaemonFile, Endpoint};
+use crate::notify::{Decision, Notifications, Notifier};
 use crate::protocol::{
     Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, VERSION, code,
 };
@@ -49,6 +52,24 @@ pub enum DaemonError {
     },
 }
 
+/// What the daemon uses besides the workspace.
+pub struct Services {
+    pub clock: Arc<dyn Clock>,
+    pub approvals: ApprovalStore,
+    /// The user's `settings.toml`; `None`: the defaults.
+    pub settings: Option<PathBuf>,
+    pub notifier: Arc<dyn Notifier>,
+}
+
+impl std::fmt::Debug for Services {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Services")
+            .field("approvals", &self.approvals)
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What every connection task needs.
 struct Shared {
     ws: Workspace,
@@ -64,13 +85,24 @@ struct Shared {
 /// workspace fails with [`engine::Error::Lock`].
 pub async fn run(
     ws: Workspace,
-    clock: Arc<dyn Clock>,
-    approvals: ApprovalStore,
+    services: Services,
     stop: impl Future<Output = ()>,
 ) -> Result<(), DaemonError> {
-    let engine = Engine::open(ws.clone(), clock.clone(), approvals.clone())?;
+    let Services {
+        clock,
+        approvals,
+        settings,
+        notifier,
+    } = services;
+    let mut engine = Engine::open(ws.clone(), clock.clone(), approvals.clone())?;
     for p in engine.problems() {
         log(&format!("problem: {p}"));
+    }
+    // What happened while the engine opened: interrupted steps, invalid
+    // files, runs for missed occurrences.
+    let mut notifications = Notifications::new(settings);
+    for event in engine.take_early_events() {
+        handle(&event, &mut notifications, &notifier);
     }
     let endpoint = Endpoint::for_daemon(&ws).map_err(|source| DaemonError::Listen {
         endpoint: ws.state_dir().display().to_string(),
@@ -109,7 +141,7 @@ pub async fn run(
         started,
     });
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
-    let logger = tokio::spawn(log_events(events));
+    let logger = tokio::spawn(watch_events(events, notifications, notifier));
 
     let mut serve = Box::pin(engine.serve(jobs_rx));
     tokio::select! {
@@ -145,20 +177,58 @@ async fn accept_loop(listener: Listener, shared: Arc<Shared>) {
 }
 
 /// Prints problems and notices to the daemon's output (`.thymbra/daemon.log`
-/// when started in the background).
-async fn log_events(mut events: tokio::sync::broadcast::Receiver<EngineEvent>) {
+/// when started in the background) and shows notifications.
+async fn watch_events(
+    mut events: tokio::sync::broadcast::Receiver<EngineEvent>,
+    mut notifications: Notifications,
+    notifier: Arc<dyn Notifier>,
+) {
     use tokio::sync::broadcast::error::RecvError;
     loop {
-        match events.recv().await {
-            Ok(EngineEvent::Problem(p)) => log(&format!("problem: {p}")),
-            Ok(EngineEvent::Notice {
-                run_id,
-                procedure_id,
-                notice,
-            }) => log(&format!("{procedure_id} {run_id}: {notice:?}")),
-            Ok(EngineEvent::Appended { .. }) => {}
-            Err(RecvError::Lagged(_)) => {}
+        let event = match events.recv().await {
+            Ok(e) => e,
+            Err(RecvError::Lagged(n)) => {
+                log(&format!("missed {n} events"));
+                continue;
+            }
             Err(RecvError::Closed) => return,
+        };
+        handle(&event, &mut notifications, &notifier);
+    }
+}
+
+fn handle(event: &EngineEvent, notifications: &mut Notifications, notifier: &Arc<dyn Notifier>) {
+    match event {
+        EngineEvent::Problem(p) => log(&format!("problem: {p}")),
+        EngineEvent::Notice {
+            run_id,
+            procedure_id,
+            notice,
+        } => log(&format!("{procedure_id} {run_id}: {notice:?}")),
+        EngineEvent::Invalid { error, .. } => log(&format!("invalid: {error}")),
+        EngineEvent::Appended { .. } => {}
+    }
+    tell(notifications, notifier, event);
+}
+
+/// Shows the notification for `event`, if it gives one, on a thread of its
+/// own; logs it either way.
+fn tell(notifications: &mut Notifications, notifier: &Arc<dyn Notifier>, event: &EngineEvent) {
+    let decision = notifications.decide(event);
+    if let Some(p) = notifications.take_problem() {
+        log(&format!("problem: {p}; using the default settings"));
+    }
+    match decision {
+        None => {}
+        Some(Decision::Off(n)) => log(&format!("notify (off): {}: {}", n.title, n.body)),
+        Some(Decision::Show(n)) => {
+            log(&format!("notify: {}: {}", n.title, n.body));
+            let notifier = notifier.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = notifier.show(&n) {
+                    log(&format!("cannot show the notification: {e}"));
+                }
+            });
         }
     }
 }

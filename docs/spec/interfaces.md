@@ -51,6 +51,34 @@ When the daemon is not running (ADR-017):
 
 **Known limitation (Windows, v1).** A daemon that a command starts in the background inherits that command's inheritable handles, its stdout and stderr included. If that output goes to a pipe (`out=$(thymbra run x)`, `thymbra run x | findstr …`), the pipe stays open until the daemon stops and the reader waits. Start the daemon first (`thymbra daemon start` without a pipe, or at login), or send the output to a file. Stable Rust cannot start a process without passing handles yet (`CommandExt::inherit_handles` is unstable). To be solved before `thymbra mcp` (step 8), which agent clients start with pipes.
 
+### Starting at login
+
+`thymbra daemon install` registers the workspace's daemon for the current user, without administrator rights (ADR-017). `<hash>` is the first 16 hex digits of the SHA-256 of the workspace path, so every workspace has its own entry. `--dry-run` prints what would be written and run, and changes nothing.
+
+| OS | Registration | Runs |
+| --- | --- | --- |
+| macOS | LaunchAgent `~/Library/LaunchAgents/thymbra.daemon.<hash>.plist`, `RunAtLoad`, no `KeepAlive` | `thymbra --workspace <dir> daemon run` |
+| Linux | systemd user unit `~/.config/systemd/user/thymbra-<hash>.service` (or under `$XDG_CONFIG_HOME`), then `systemctl --user enable`; `Restart=on-failure` except exit code 3 | `thymbra --workspace <dir> daemon run` |
+| Windows | Task Scheduler task `\Thymbra\daemon-<hash>`: at this user's logon, interactive, least privilege, no time limit | `thymbra-daemon.exe --workspace <dir>`, which runs `thymbra daemon run` without a console window |
+
+- The daemon's output is appended to `.thymbra/daemon.log`. On macOS and Linux the registration carries the `PATH` (and `THYMBRA_CONFIG_DIR`, if set) of the terminal that ran `install`, so shell steps find the same programs as with `daemon start`.
+- Registering does not start the daemon (`thymbra daemon start` does), and `uninstall` does not stop it (`thymbra daemon stop` does). Installing again replaces the entry, e.g. after the program moved.
+- Linux: the unit runs while the user is logged in; `loginctl enable-linger` keeps it running otherwise. It is suggested, never run.
+- `thymbra daemon status` says whether the daemon is registered. `list` and `validate` add a note when scheduled procedures exist and the daemon is not running.
+
+### OS notifications
+
+The daemon shows them (ADR-014), so they appear in the session it runs in. Which events give one:
+
+| Event | Kind in `notify_on` |
+| --- | --- |
+| A step waits: for input, an approval, an agent, a decision after an interruption; a run waits for its procedure approval; a reminder (`remind_after`) | `waiting` |
+| A run ends `failed`, `succeeded` or `cancelled` | `failed`, `succeeded`, `cancelled` |
+| An occurrence is skipped because a run has not ended: once per blocking run (ADR-001) | always |
+| A procedure file is invalid when the daemon starts, or becomes invalid (ADR-007) | always |
+
+`os_notifications = false` turns all of them off. `settings.toml` is read for each notification, so a change applies at once; an invalid file is reported in the log and the defaults apply. The daemon writes each one to its log, `notify: <title>: <body>`, or `notify (off): …` when they are turned off.
+
 ## MCP — stdio server for agents
 
 `thymbra mcp` speaks MCP on stdio and forwards each call to the daemon over the same IPC channel (ADR-017). It holds no state of its own.

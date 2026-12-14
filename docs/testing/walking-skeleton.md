@@ -62,7 +62,7 @@ env:
 run: echo hello %NAME%
 ```
 
-The automated test is `crates/thymbra/tests/cli.rs`. It uses `every 5s`, so it does not wait for minutes, and checks the notification of step 6 once OS notifications exist (step 4d).
+The automated test is `crates/thymbra/tests/cli.rs`. It uses `every 5s`, so it does not wait for minutes. It turns OS notifications off in `settings.toml` and finds the notifications of steps 6 and 7 in `.thymbra/daemon.log` instead; a real notification and a real `daemon install` are checked by hand.
 
 ## Failure checks
 
