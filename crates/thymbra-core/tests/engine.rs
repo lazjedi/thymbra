@@ -3,6 +3,8 @@
 //! (`docs/testing/walking-skeleton.md`) without the CLI and IPC, which come
 //! with step 4c.
 
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +12,7 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use jiff::Timestamp;
 use serde_json::json;
+use support::http_server::Server;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::clock::{Clock, FakeClock};
 use thymbra_core::engine::{Engine, EngineEvent, EngineNotice, Error};
@@ -793,4 +796,157 @@ run: {h} env GONE
         "{log}"
     );
     assert_eq!(state.status(), RunStatus::Failed);
+}
+
+/// An http step and a notify step: the request carries a secret that the
+/// log masks, and the message goes to the OS and to the webhook, whose URL
+/// and token are secrets too.
+#[tokio::test]
+async fn http_and_notify_steps() {
+    let server = Server::start().await;
+    let src = format!(
+        r#"---
+thymbra: 1
+id: call
+capabilities:
+  hosts: [127.0.0.1]
+  plugins: [http, notify]
+  secrets: [tok]
+---
+# Call the API
+
+## Get
+
+```step
+id: get
+executor: plugin:http
+secrets: [tok]
+with:
+  url: {url}
+  headers:
+    authorization: Bearer ${{{{ secrets.tok }}}}
+```
+
+## Tell
+
+```step
+id: tell
+executor: plugin:notify
+with:
+  message: "status ${{{{ steps.get.outputs.status }}}}"
+```
+"#,
+        url = server.url("/echo")
+    );
+    let w = World::new(&[("call.md", src)], "2026-12-15T09:00:00Z");
+    std::fs::write(
+        w.root.join("thymbra.toml"),
+        "[notify.webhook]\nurl_secret = \"hook_url\"\nsecret = \"hook_tok\"\n",
+    )
+    .unwrap();
+    let now = ts("2026-12-15T08:00:00Z");
+    let secrets = w.secrets();
+    secrets.set("tok", "s3cret-value", now).unwrap();
+    secrets.set("hook_url", &server.url("/hook"), now).unwrap();
+    secrets.set("hook_tok", "hook-s3cret", now).unwrap();
+    let mut engine = w.engine().unwrap();
+    let mut rx = engine.subscribe();
+    engine.approve_procedure("call", Actor::Cli).unwrap();
+    let run = engine.start_run("call", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    finish_step(&mut engine).await;
+
+    let scan = w.scan();
+    let stored = &scan.runs[0];
+    let (_, state) = views::run_state(stored).unwrap();
+    assert_eq!(state.status(), RunStatus::Succeeded);
+    let get = state.step("get").unwrap();
+    assert_eq!(get.outputs["status"], 200);
+    assert_eq!(get.outputs["json"]["authorization"], "Bearer ***");
+    let log = std::fs::read_to_string(&stored.path).unwrap();
+    let out = std::fs::read_to_string(stored.path.with_extension("d").join("get.1.log")).unwrap();
+    for text in [&log, &out] {
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+
+    assert!(
+        notices(&mut rx).contains(&EngineNotice::Message {
+            step: "tell".into(),
+            title: "Call the API".into(),
+            message: "status 200".into(),
+        }),
+        "the OS notification"
+    );
+    let got = server.wait_for(2).await;
+    assert_eq!(got[0].header("authorization"), Some("Bearer s3cret-value"));
+    let hook = &got[1];
+    assert_eq!(hook.path, "/hook");
+    assert_eq!(hook.header("authorization"), Some("Bearer hook-s3cret"));
+    let body: serde_json::Value = serde_json::from_str(&hook.body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "text": "Call the API\nstatus 200",
+            "title": "Call the API",
+            "message": "status 200",
+            "event": "message",
+            "procedure": "call",
+            "run": run.to_string(),
+            "step": "tell",
+        })
+    );
+}
+
+/// A webhook that does not answer 2xx fails the notify step; with
+/// `to: [webhook]` no OS notification is shown.
+#[tokio::test]
+async fn a_notify_step_fails_with_its_webhook() {
+    let server = Server::start().await;
+    let src = r#"---
+thymbra: 1
+id: tell
+capabilities:
+  plugins: [notify]
+---
+# Tell
+
+## Tell
+
+```step
+id: tell
+executor: plugin:notify
+with:
+  message: hello
+  to: [webhook]
+```
+"#;
+    let w = World::new(&[("tell.md", src.into())], "2026-12-15T09:00:00Z");
+    std::fs::write(
+        w.root.join("thymbra.toml"),
+        format!("[notify.webhook]\nurl = \"{}\"\n", server.url("/hook-fail")),
+    )
+    .unwrap();
+    let mut engine = w.engine().unwrap();
+    let mut rx = engine.subscribe();
+    engine.approve_procedure("tell", Actor::Cli).unwrap();
+    engine.start_run("tell", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    assert_eq!(
+        state.step("tell").unwrap().status,
+        StepStatus::Failed(FailReason::ToolError)
+    );
+    let log = std::fs::read_to_string(&scan.runs[0].path).unwrap();
+    assert!(
+        log.contains("the webhook answered HTTP 500 Internal Server Error"),
+        "{log}"
+    );
+    assert!(
+        !notices(&mut rx)
+            .iter()
+            .any(|n| matches!(n, EngineNotice::Message { .. })),
+        "no OS notification"
+    );
 }

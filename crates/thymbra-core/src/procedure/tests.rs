@@ -868,7 +868,8 @@ fn interpolation_allowed_places() {
     valid(&shell_step(
         "id: a\nexecutor: plugin:shell\nsecrets: [tok]\nenv:\n  TOKEN: ${{ secrets.tok }}\nrun: deploy\n",
     ));
-    valid(&shell_step(
+    valid(&one_step(
+        "capabilities:\n  plugins: [http]\n  hosts: [x]\n  secrets: [tok]\n",
         "id: a\nexecutor: plugin:http\nsecrets: [tok]\nwith:\n  url: https://x\n  headers: {Authorization: 'Bearer ${{ secrets.tok }}'}\n",
     ));
     valid(&shell_step(
@@ -1030,11 +1031,67 @@ fn retry_on_non_idempotent_step_warns() {
 
 #[test]
 fn idempotent_defaults() {
-    let front = "capabilities:\n  plugins: [shell, http, notify]\n";
-    let body = "## A\n\n```step\nid: get\nexecutor: plugin:http\nwith: {url: 'https://x'}\n```\n\n## B\n\n```step\nid: post\nexecutor: plugin:http\nwith: {method: POST, url: 'https://x'}\n```\n\n## C\n\n```step\nid: n\nexecutor: plugin:notify\n```\n";
+    let front = "capabilities:\n  plugins: [shell, http, notify]\n  hosts: [x]\n";
+    let body = "## A\n\n```step\nid: get\nexecutor: plugin:http\nwith: {url: 'https://x'}\n```\n\n## B\n\n```step\nid: post\nexecutor: plugin:http\nwith: {method: POST, url: 'https://x'}\n```\n\n## C\n\n```step\nid: n\nexecutor: plugin:notify\nwith: {message: hi}\n```\n";
     let p = valid(&doc(front, body));
     let known: Vec<Option<bool>> = p.steps.iter().map(Step::idempotent_known).collect();
     assert_eq!(known, [Some(true), Some(false), Some(false)]);
+}
+
+#[test]
+fn built_in_plugin_arguments() {
+    // The block YAML starts on line 12.
+    let front =
+        "capabilities:\n  plugins: [http, notify]\n  hosts: [api.example.com]\n  secrets: [tok]\n";
+    let src = one_step(
+        front,
+        "id: a\nexecutor: plugin:http\nwith:\n  url: https://other.example.com/x\n  verb: GET\n",
+    );
+    assert_error(
+        &src,
+        15,
+        "steps.a.with.url",
+        "host `other.example.com` is not in the capabilities' `hosts`",
+    );
+    assert_error(
+        &src,
+        16,
+        "steps.a.with.verb",
+        "`verb` is not an argument of plugin:http",
+    );
+    // No `with` at all: the error is on the block's fence.
+    let src = one_step(front, "id: a\nexecutor: plugin:http\n");
+    assert_error(&src, 11, "steps.a.with", "needs `with.url`");
+    // A step whose own capabilities have no hosts reaches none.
+    let src = one_step(
+        front,
+        "id: a\nexecutor: plugin:http\ncapabilities: {plugins: [http]}\nwith: {url: 'https://api.example.com/'}\n",
+    );
+    assert_error(&src, 15, "steps.a.with", "and there are none");
+    // `tool` is for external plugins; `http` starts no program, so no `env`.
+    let src = one_step(
+        front,
+        "id: a\nexecutor: plugin:http\ntool: get\nenv: {A: b}\nwith: {url: 'https://api.example.com/'}\n",
+    );
+    assert_error(&src, 14, "steps.a.tool", "does not apply");
+    assert_error(&src, 15, "steps.a.env", "does not apply");
+
+    // A notification never holds a secret.
+    let src = one_step(
+        front,
+        "id: n\nexecutor: plugin:notify\nwith:\n  message: 'token ${{ secrets.tok }}'\n",
+    );
+    assert_error(&src, 15, "steps.n.with.message", "never holds a secret");
+    let src = one_step(
+        front,
+        "id: n\nexecutor: plugin:notify\nsecrets: [tok]\nwith:\n  title: T\n",
+    );
+    assert_error(&src, 14, "steps.n.secrets", "does not apply");
+    assert_error(&src, 15, "steps.n.with", "needs `with.message`");
+    valid(&one_step(
+        front,
+        "id: n\nexecutor: plugin:notify\nwith:\n  message: 'Done: ${{ run.id }}'\n  to: [os, webhook]\n",
+    ));
 }
 
 #[test]

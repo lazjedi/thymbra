@@ -705,13 +705,48 @@ fn check_step(
         );
     }
     // Built-in plugins use secrets in `with` themselves; external plugins get
-    // secrets only through their manifest's `secret_env` (ADR-015).
-    let with_secrets = (executor.is_external_plugin()).then_some(NO_SECRETS_IN_EXTERNAL_WITH);
+    // secrets only through their manifest's `secret_env` (ADR-015). A
+    // notification is shown and sent away, so it never holds one.
+    let with_secrets = if executor.is_external_plugin() {
+        Some(NO_SECRETS_IN_EXTERNAL_WITH)
+    } else if executor.is_plugin("notify") {
+        Some(NO_SECRETS_IN_NOTIFY)
+    } else {
+        None
+    };
     for (name, value) in &raw.with {
         let line = at(value.referenced.line());
         for s in interp::strings_in(&value.value) {
             refs.template(d, line, &format!("{}.{name}", f("with")), s, with_secrets);
         }
+    }
+    // The built-in plugins' arguments.
+    let with: IndexMap<String, serde_json::Value> = raw
+        .with
+        .iter()
+        .map(|(k, v)| (k.clone(), v.value.clone()))
+        .collect();
+    let problems = match executor.plugin_id() {
+        Some("http") => {
+            let hosts = capabilities.as_ref().map_or(&ceiling.hosts, |c| &c.hosts);
+            crate::plugins::http::check_with(&with, hosts)
+        }
+        Some("notify") => crate::plugins::notify::check_with(&with),
+        _ => Vec::new(),
+    };
+    for p in problems {
+        let (line, field) = match &p.key {
+            Some(k) => (
+                raw.with
+                    .get(k)
+                    .map(|v| v.referenced.line())
+                    .and_then(at)
+                    .or_else(|| line_of("with")),
+                format!("{}.{k}", f("with")),
+            ),
+            None => (line_of("with"), f("with")),
+        };
+        d.error(line, &field, p.message);
     }
     if executor == Executor::Agent {
         refs.template(
@@ -743,7 +778,7 @@ fn check_step(
         run: raw.run.map(|r| r.value),
         shell,
         tool: raw.tool.map(|t| t.value),
-        with: raw.with.into_iter().map(|(k, v)| (k, v.value)).collect(),
+        with,
     };
     if step.retry.is_some_and(|r| r.get() > 1) && step.idempotent_known() == Some(false) {
         d.warning(
@@ -760,12 +795,17 @@ fn check_step(
 fn applies(executor: &Executor, field: &str) -> bool {
     let plugin = executor.plugin_id().is_some();
     let shell = executor.is_plugin("shell");
+    let external = executor.is_external_plugin();
     match field {
         "choice" | "remind_after" => *executor == Executor::Human,
         "idempotent" | "retry" | "capabilities" => plugin || *executor == Executor::Agent,
-        "secrets" | "env" => plugin,
+        // A notification never holds secrets; `http` and `notify` start no
+        // program, so they have no environment.
+        "secrets" => plugin && !executor.is_plugin("notify"),
+        "env" => shell || external,
         "run" | "shell" => shell,
-        "tool" | "with" => plugin && !shell,
+        "tool" => external,
+        "with" => plugin && !shell,
         _ => true,
     }
 }
@@ -886,6 +926,8 @@ const NO_SECRETS_IN_RUN: &str = "a secret cannot go into `run`: command-line arg
 const NO_SECRETS_IN_EXTERNAL_WITH: &str =
     "an external plugin gets secrets only through its manifest's `secret_env`, not through `with`";
 const NO_SECRETS_FOR_AGENTS: &str = "an agent's task text never contains secrets";
+const NO_SECRETS_IN_NOTIFY: &str =
+    "a notification is shown on screen, sent to the webhook and logged, so it never holds a secret";
 
 /// Checks `${{ … }}` references in one field of one step.
 struct RefScope<'a> {

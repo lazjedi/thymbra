@@ -152,11 +152,18 @@ pub struct NotifySection {
     pub webhook: Option<Webhook>,
 }
 
+/// `[notify.webhook]`: exactly one of `url` and `url_secret`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Webhook {
-    pub url: String,
-    /// Secret *name*, never the value (ADR-008).
+    /// The URL, when it is no secret.
+    pub url: Option<String>,
+    /// The name of a secret that holds the whole URL, for services whose
+    /// URL is the secret (Slack, Discord, Google Chat). `thymbra.toml` may
+    /// go to git, so such a URL does not belong there.
+    pub url_secret: Option<String>,
+    /// Secret *name*, never the value (ADR-008); sent as
+    /// `Authorization: Bearer <value>`.
     pub secret: Option<String>,
     #[serde(default = "default_webhook_events")]
     pub events: Vec<NotifyEvent>,
@@ -176,16 +183,69 @@ pub enum NotifyEvent {
     Cancelled,
 }
 
+impl NotifyEvent {
+    /// The name used in `thymbra.toml` and `settings.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotifyEvent::Waiting => "waiting",
+            NotifyEvent::Failed => "failed",
+            NotifyEvent::Succeeded => "succeeded",
+            NotifyEvent::Cancelled => "cancelled",
+        }
+    }
+}
+
 impl WorkspaceConfig {
     /// Parses `thymbra.toml`. `file` is only used in the message.
     pub fn parse(file: &Path, src: &str) -> Result<WorkspaceConfig, Box<Diagnostic>> {
-        toml::from_str(src).map_err(|e| {
-            let line = e.span().map(|s| LineIndex::new(src).line_of(s.start));
+        let error = |line: Option<u64>, field: &str, message: String| {
             let mut d = Diagnostics::new(file);
-            d.error(line, "", e.message().to_string());
+            d.error(line, field, message);
             Box::new(d.into_vec().remove(0))
-        })
+        };
+        let config: WorkspaceConfig = toml::from_str(src).map_err(|e| {
+            let line = e.span().map(|s| LineIndex::new(src).line_of(s.start));
+            error(line, "", e.message().to_string())
+        })?;
+        if let Some(hook) = &config.notify.webhook {
+            let line = src
+                .lines()
+                .position(|l| l.trim_start().starts_with("[notify.webhook]"))
+                .map(|i| i as u64 + 1);
+            let field = "notify.webhook";
+            match (&hook.url, &hook.url_secret) {
+                (Some(_), Some(_)) | (None, None) => {
+                    return Err(error(
+                        line,
+                        field,
+                        "give the webhook either `url` or `url_secret` (the name of a secret that holds the URL)".into(),
+                    ));
+                }
+                (Some(url), None) if !is_http_url(url) => {
+                    return Err(error(
+                        line,
+                        field,
+                        format!("`url` is not an http:// or https:// URL: {url}"),
+                    ));
+                }
+                _ => {}
+            }
+            for name in [&hook.url_secret, &hook.secret].into_iter().flatten() {
+                if !crate::interp::is_name(name) {
+                    return Err(error(
+                        line,
+                        field,
+                        format!("`{name}` is not a secret name: use letters, digits, `_` and `-`"),
+                    ));
+                }
+            }
+        }
+        Ok(config)
     }
+}
+
+fn is_http_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
 // ---------------------------------------------------------------------------
@@ -627,8 +687,18 @@ events = ["waiting", "failed"]
         assert_eq!(c.defaults.retry_backoff.to_string(), "30s");
         assert_eq!(c.git.auto_commit, AutoCommit::OnRunEnd);
         let hook = c.notify.webhook.unwrap();
+        assert_eq!(hook.url.as_deref(), Some("https://example.com/hook"));
         assert_eq!(hook.secret.as_deref(), Some("webhook_token"));
         assert_eq!(hook.events, [NotifyEvent::Waiting, NotifyEvent::Failed]);
+
+        let src = "[notify.webhook]\nurl_secret = \"slack_hook\"\n";
+        let hook = WorkspaceConfig::parse(Path::new(CONFIG_FILE), src)
+            .unwrap()
+            .notify
+            .webhook
+            .unwrap();
+        assert_eq!(hook.url_secret.as_deref(), Some("slack_hook"));
+        assert_eq!(hook.url, None);
     }
 
     #[test]
@@ -642,6 +712,13 @@ events = ["waiting", "failed"]
             ("[defaults]\nagent_timeout = \"2 hours\"\n", 2),
             ("[git]\nauto_commit = \"yes\"\n", 2),
             ("[nope]\n", 1),
+            ("[git]\n\n[notify.webhook]\nsecret = \"t\"\n", 3),
+            (
+                "[notify.webhook]\nurl = \"https://x\"\nurl_secret = \"h\"\n",
+                1,
+            ),
+            ("[notify.webhook]\nurl = \"ftp://x\"\n", 1),
+            ("[notify.webhook]\nurl_secret = \"a b\"\n", 1),
         ] {
             let d = WorkspaceConfig::parse(Path::new(CONFIG_FILE), src).unwrap_err();
             assert_eq!(d.line, Some(line), "{src:?}: {d}");

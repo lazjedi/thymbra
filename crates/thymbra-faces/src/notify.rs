@@ -6,7 +6,11 @@
 //!   is in `notify_on` (default: waiting and failed).
 //! - An occurrence skipped behind a run that has not ended gives one, once
 //!   per run (ADR-001); a procedure that became invalid gives one (ADR-007).
+//! - A `plugin:notify` step's message gives one (`to: os`, the default).
 //! - `os_notifications = false` turns them all off.
+//!
+//! The workspace's webhook (`[notify.webhook]`) hears the run changes in its
+//! `events` ([`for_webhook`]); the daemon sends them.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -201,6 +205,7 @@ fn describe(
                 ),
             ),
         ),
+        EngineNotice::Message { title, message, .. } => (None, n(title.clone(), message.clone())),
         EngineNotice::OverlapSkipped { .. } => (
             None,
             n(
@@ -208,6 +213,46 @@ fn describe(
                 format!("Run {run} has not ended, so later runs are skipped until it does."),
             ),
         ),
+    })
+}
+
+/// A run change for the workspace's webhook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookNote {
+    pub kind: NotifyEvent,
+    pub procedure: String,
+    pub run: Ulid,
+    pub step: Option<String>,
+    pub notification: Notification,
+}
+
+/// What the webhook hears about `event`: a run change whose kind is in
+/// `events` (`[notify.webhook] events`), with the text of its notification.
+/// `plugin:notify` messages are not here: the step posts them itself.
+pub fn for_webhook(event: &EngineEvent, events: &[NotifyEvent]) -> Option<WebhookNote> {
+    let EngineEvent::Notice {
+        run_id,
+        procedure_id,
+        notice,
+    } = event
+    else {
+        return None;
+    };
+    let (kind, notification) = describe(procedure_id, *run_id, notice)?;
+    let kind = kind.filter(|k| events.contains(k))?;
+    let step = match notice {
+        EngineNotice::Run(Notice::Waiting { step, .. }) => step.clone(),
+        EngineNotice::Remind { step } | EngineNotice::PluginNotTrusted { step, .. } => {
+            Some(step.clone())
+        }
+        _ => None,
+    };
+    Some(WebhookNote {
+        kind,
+        procedure: procedure_id.clone(),
+        run: *run_id,
+        step,
+        notification,
     })
 }
 
@@ -305,6 +350,51 @@ mod tests {
         let n = shown(ns.decide(&e));
         assert_eq!(n.title, "hello is invalid");
         assert!(n.body.starts_with("procedures/hello.md:4"), "{}", n.body);
+    }
+
+    #[test]
+    fn a_notify_step_message_is_always_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        // `notify_on` is about run changes; a message was asked for.
+        std::fs::write(&file, "notify_on = []\n").unwrap();
+        let mut ns = Notifications::new(Some(file));
+        let n = shown(ns.decide(&notice(EngineNotice::Message {
+            step: "tell".into(),
+            title: "Backup".into(),
+            message: "Done".into(),
+        })));
+        assert_eq!(
+            n,
+            Notification {
+                title: "Backup".into(),
+                body: "Done".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_webhook_hears_the_kinds_it_asks_for() {
+        let events = [NotifyEvent::Waiting];
+        let note = for_webhook(&waiting(WaitReason::NeedsInput), &events).unwrap();
+        assert_eq!(note.kind, NotifyEvent::Waiting);
+        assert_eq!(note.procedure, "hello");
+        assert_eq!(note.step.as_deref(), Some("confirm"));
+        assert_eq!(note.notification.title, "hello needs you");
+        assert_eq!(for_webhook(&finished(RunStatus::Failed), &events), None);
+        let note = for_webhook(&finished(RunStatus::Failed), &[NotifyEvent::Failed]).unwrap();
+        assert_eq!((note.kind, note.step), (NotifyEvent::Failed, None));
+        // Messages are posted by their step; other notices have no kind.
+        let message = notice(EngineNotice::Message {
+            step: "tell".into(),
+            title: "T".into(),
+            message: "M".into(),
+        });
+        assert_eq!(for_webhook(&message, &events), None);
+        let overlap = notice(EngineNotice::OverlapSkipped {
+            scheduled_for: "2026-12-15T09:00:00Z".parse().unwrap(),
+        });
+        assert_eq!(for_webhook(&overlap, &events), None);
     }
 
     #[test]

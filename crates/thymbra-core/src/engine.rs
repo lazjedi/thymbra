@@ -30,7 +30,7 @@ use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::shell::{self, PrepareError};
 use crate::plugins::trust::{TrustError, Trusted};
-use crate::plugins::{manifest, mcp};
+use crate::plugins::{http, manifest, mcp, notify, webhook};
 use crate::procedure::BUILTIN_PLUGINS;
 use crate::run::{
     self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, TrustCheck,
@@ -147,6 +147,12 @@ pub enum EngineNotice {
     PluginNotTrusted {
         step: String,
         plugin: String,
+    },
+    /// A `plugin:notify` step's message for an OS notification.
+    Message {
+        step: String,
+        title: String,
+        message: String,
     },
 }
 
@@ -914,6 +920,10 @@ impl Engine {
             .unwrap_or(self.ws.config.defaults.plugin_timeout)
             .as_std();
         let masker = r.sink.writer.masker().clone();
+        let caps = step
+            .capabilities
+            .clone()
+            .unwrap_or_else(|| machine.procedure().capabilities.clone());
         match step.executor.plugin_id() {
             Some("shell") => {
                 match shell::prepare(&step, &lookup, self.home.as_deref(), self.ws.root()) {
@@ -928,6 +938,79 @@ impl Engine {
                         });
                     }
                 }
+            }
+            Some("http") => match http::prepare(&step, &caps.hosts, &lookup) {
+                Err(e) => finish(prepared(e), None),
+                Ok(req) => {
+                    let (kill, cancel) = oneshot::channel();
+                    r.kills.insert(step.id.clone(), kill);
+                    tokio::spawn(async move {
+                        let outcome = http::execute(&req, &file, timeout, &masker, cancel).await;
+                        finish(outcome, None);
+                    });
+                }
+            },
+            Some("notify") => {
+                let hook = self.ws.config.notify.webhook.as_ref();
+                let title = &machine.procedure().title;
+                let msg = match notify::prepare(&step, title, &lookup, hook.is_some()) {
+                    Ok(m) => m,
+                    Err(e) => return finish(prepared(e), None),
+                };
+                // The webhook's own secrets, read now and masked from now on.
+                let target = match hook.filter(|_| msg.webhook) {
+                    None => None,
+                    Some(hook) => match webhook::Target::resolve(hook, &store) {
+                        Ok(t) => {
+                            r.sink.writer.masker_mut().extend(t.secrets());
+                            Some(t)
+                        }
+                        Err(e) => return finish(failed(FailReason::ToolError, e), None),
+                    },
+                };
+                if msg.os {
+                    let _ = self.events.send(EngineEvent::Notice {
+                        run_id,
+                        procedure_id: r.sink.procedure_id.clone(),
+                        notice: EngineNotice::Message {
+                            step: step.id.clone(),
+                            title: msg.title.clone(),
+                            message: msg.message.clone(),
+                        },
+                    });
+                }
+                let succeeded = Outcome::Succeeded {
+                    outputs: Default::default(),
+                    output_file: None,
+                };
+                let Some(target) = target else {
+                    return finish(succeeded, None);
+                };
+                let masker = r.sink.writer.masker().clone();
+                let procedure = r.sink.procedure_id.clone();
+                let (kill, mut cancel) = oneshot::channel();
+                r.kills.insert(step.id.clone(), kill);
+                tokio::spawn(async move {
+                    let m = webhook::Message {
+                        event: "message",
+                        title: &msg.title,
+                        message: &msg.message,
+                        procedure: &procedure,
+                        run: run_id,
+                        step: Some(&step.id),
+                    };
+                    let outcome = tokio::select! {
+                        sent = webhook::post(&target, &m, timeout) => match sent {
+                            Ok(()) => succeeded,
+                            Err(e) => failed(FailReason::ToolError, masker.mask_str(&e)),
+                        },
+                        _ = &mut cancel => failed(
+                            FailReason::Cancelled,
+                            "the run was cancelled".into(),
+                        ),
+                    };
+                    finish(outcome, None);
+                });
             }
             Some(id) if BUILTIN_PLUGINS.contains(&id) => finish(
                 failed(
@@ -949,10 +1032,6 @@ impl Engine {
                         );
                     }
                 };
-                let caps = step
-                    .capabilities
-                    .clone()
-                    .unwrap_or_else(|| machine.procedure().capabilities.clone());
                 match mcp::prepare(&step, &plugin, &caps, &lookup, self.home.as_deref()) {
                     Err(e) => finish(prepared(e), None),
                     Ok(call) => {
