@@ -88,6 +88,20 @@ The same folder holds files that must not live in the workspace, so that whoever
   A plugin is trusted when a record has its `id`, `version` and current folder hash. The records are not tied to a workspace: the same folder is trusted in every workspace. A file that cannot be read trusts nothing and is never overwritten.
 
   The folder hash is `sha256:` + the SHA-256 of one line per file under `plugins/<id>/`, at any depth, sorted by path (`/` between folders): `f`, the path and the hex SHA-256 of the file, separated by a NUL byte and ended by `\n`. A link is not followed: its line is `l`, its path and its target. Empty folders do not count. Any changed, added or removed file, the manifest too, changes the hash.
+- `secrets.toml` (mode `0600`) — the names of the user's secrets, where each value is and when it was set (ADR-008). The OS keychain cannot list its entries, so the names are kept here; the values are in the keychain (service `thymbra`, account = the secret's name). Only when there is no keychain is the value here too. Format:
+
+  ```toml
+  [github_token]
+  store = "keychain"                  # or "file"
+  set_at = "2026-12-15T09:00:00Z"
+
+  [webhook_token]
+  store = "file"                      # no OS keychain on this machine
+  set_at = "2026-12-15T09:05:00Z"
+  value = "…"                         # only with store = "file"
+  ```
+
+  A file that cannot be read gives no secrets and is never overwritten.
 - `plugin-hashes/<key>.json` — a cache of each plugin file's hash with its size and modification time, so that only changed files are read again; `<key>` is the workspace key as in `approvals.toml`. It is here, not in `.thymbra/`, so that whoever can change the workspace cannot also make the cache hide a change. A cached hash is used only if the file was last changed at least 2 seconds before it was hashed. Deleting the file is safe: the hashes are computed again.
 
 ## Plugin folder

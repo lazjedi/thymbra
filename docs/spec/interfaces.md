@@ -20,7 +20,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
 | `cancel <run>` | Cancel a run |
-| `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
+| `secret set <name> \| list \| rm <name>` | Manage secrets; values are never printed (see *Secrets*) |
 | `plugin add <folder> [--trust] \| list \| trust <id>` | Install a plugin from a local folder, list plugins with their trust, trust one (see *Plugins*) |
 | `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
@@ -37,7 +37,7 @@ When the daemon is not running (ADR-017):
 
 - Read-only commands (`list`, `runs`, `show`) read the files directly, without the lock and without writing anything. `validate` always reads the files, daemon or not: it checks what is on disk.
 - Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
-- Management commands (`init`, `new`, `approve-procedure`, `secret`, `plugin`) do not touch run state and work without the daemon; when it runs they also notify it over IPC.
+- Management commands (`init`, `new`, `approve-procedure`, `plugin`) do not touch run state and work without the daemon; when it runs they also notify it over IPC. `secret` needs neither a workspace nor the daemon: secrets belong to the user, and the core reads them when a step starts.
 - `migrate` refuses to run while the daemon is running.
 
 ### Daemon protocol
@@ -78,6 +78,15 @@ The daemon shows them (ADR-014), so they appear in the session it runs in. Which
 | A procedure file is invalid when the daemon starts, or becomes invalid (ADR-007) | always |
 
 `os_notifications = false` turns all of them off. `settings.toml` is read for each notification, so a change applies at once; an invalid file is reported in the log and the defaults apply. The daemon writes each one to its log, `notify: <title>: <body>`, or `notify (off): …` when they are turned off.
+
+### Secrets
+
+Secret values are in the OS keychain (ADR-008); the user config folder keeps their names (`docs/spec/workspace.md`, `secrets.toml`). A secret belongs to the user: the same name has the same value in every workspace. A procedure gets one only through its approved `capabilities.secrets`.
+
+- `secret set <name>` asks for the value without echo in a terminal; otherwise it reads all of stdin, without its last line break (`… | thymbra secret set tok`). The value is never taken from an argument, where other programs could see it. Setting a name again replaces its value. Names are reference names: letters, digits, `_` and `-`, at most 64.
+- When the OS keychain cannot be opened (Linux without a Secret Service, e.g. headless), the value goes into `secrets.toml` (`0600`) and `set` prints a warning. `THYMBRA_SECRET_STORE=file` chooses the file on purpose (tests, portable setups).
+- `secret list` prints each name, where its value is (`keychain`, or `file (not in the keychain)`) and when it was set. Never a value.
+- `secret rm <name>` removes the name and its value.
 
 ### Plugins
 

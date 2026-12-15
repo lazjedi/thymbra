@@ -12,6 +12,7 @@ mod local;
 mod os_notify;
 mod plugin;
 mod render;
+mod secret;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -105,6 +106,11 @@ enum Cmd {
     },
     /// Cancel a run
     Cancel { run: String },
+    /// Set, list and remove secrets (values are never printed)
+    Secret {
+        #[command(subcommand)]
+        action: SecretCmd,
+    },
     /// Install, list and trust external plugins
     Plugin {
         #[command(subcommand)]
@@ -115,6 +121,16 @@ enum Cmd {
         #[command(subcommand)]
         action: DaemonCmd,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SecretCmd {
+    /// Set a secret. The value is asked for without echo, or read from stdin
+    Set { name: String },
+    /// List the secrets' names and where their values are
+    List,
+    /// Remove a secret and its value
+    Rm { name: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -215,9 +231,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         local::init(&dir)?;
         return Ok(ExitCode::SUCCESS);
     }
+    // Secrets belong to the user, not to a workspace.
+    if let Cmd::Secret { action } = &cli.command {
+        match action {
+            SecretCmd::Set { name } => secret::set(name)?,
+            SecretCmd::List => print!("{}", secret::list()?),
+            SecretCmd::Rm { name } => secret::remove(name)?,
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let ws = open_workspace(cli.workspace)?;
     match cli.command {
-        Cmd::Init { .. } => unreachable!("handled above"),
+        Cmd::Init { .. } | Cmd::Secret { .. } => unreachable!("handled above"),
         Cmd::New { id } => {
             let path = local::new_procedure(&ws, &id)?;
             println!("Created {}", path.display());

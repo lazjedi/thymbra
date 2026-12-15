@@ -157,7 +157,7 @@ fn parse_path(path: &str) -> Result<Reference, TemplateError> {
 }
 
 /// A path part: letters, digits, `_` and `-`.
-fn is_name(s: &str) -> bool {
+pub fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

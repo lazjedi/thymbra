@@ -41,6 +41,7 @@ use crate::runlog::{
     WriteError, store,
 };
 use crate::scheduler::{Action, ProcedureSchedule, RunInfo, RunPhase};
+use crate::secrets::SecretError;
 use crate::views::{self, FindError};
 use crate::workspace::{LockError, ProcedureSet, Workspace, WorkspaceError, WorkspaceLock};
 
@@ -852,26 +853,51 @@ impl Engine {
         let Some(r) = self.runs.get_mut(&run_id) else {
             return;
         };
-        let Some(machine) = r.machine.as_ref() else {
-            return;
-        };
-        let Some(step) = machine
-            .procedure()
-            .steps
-            .iter()
-            .find(|s| s.id == step_id)
-            .cloned()
-        else {
+        let Some(step) = r.machine.as_ref().and_then(|m| {
+            m.procedure()
+                .steps
+                .iter()
+                .find(|s| s.id == step_id)
+                .cloned()
+        }) else {
             return;
         };
         let failed = |reason, message: String| Outcome::Failed { reason, message };
-        // Secrets come from the OS keychain with step 6; until then a step
-        // that uses one fails with `missing_value`.
+        // The step's secrets (ADR-008), read now. From now on this run's log
+        // and the step's output file show them as `***`.
+        let store = self.approvals.secrets();
+        let mut secrets = BTreeMap::new();
+        let mut unread = BTreeMap::new();
+        for name in &step.secrets {
+            match store.get(name) {
+                Ok(value) => {
+                    secrets.insert(name.clone(), value);
+                }
+                Err(e) => {
+                    let reason = match e {
+                        SecretError::NotSet(_) => FailReason::MissingValue,
+                        _ => FailReason::ToolError,
+                    };
+                    unread.insert(name.clone(), (reason, e.to_string()));
+                }
+            }
+        }
+        r.sink.writer.masker_mut().extend(secrets.values().cloned());
+        let Some(machine) = r.machine.as_ref() else {
+            return;
+        };
         let lookup = |r: &Reference| match r {
-            Reference::Secret(_) => None,
+            Reference::Secret(name) => secrets.get(name).cloned(),
             other => machine.lookup(other),
         };
         let prepared = |e: PrepareError| match e {
+            PrepareError::Missing(Reference::Secret(name)) => {
+                let (reason, message) = unread.get(&name).cloned().unwrap_or((
+                    FailReason::MissingValue,
+                    format!("secret `{name}` is not in the step's `secrets`"),
+                ));
+                failed(reason, message)
+            }
             PrepareError::Missing(r) => failed(
                 FailReason::MissingValue,
                 format!("`${{{{ {r} }}}}` has no value in this run"),

@@ -9,6 +9,8 @@
 //! OS notifications are off (`settings.toml`), so tests show nothing on the
 //! screen; the daemon still writes each one to `.thymbra/daemon.log`. The
 //! home folder is a temporary one, so `daemon install --dry-run` points there.
+//! Secrets go to a file in the temporary config folder, never to the OS
+//! keychain (`THYMBRA_SECRET_STORE=file`).
 
 use std::cell::Cell;
 use std::fs::File;
@@ -92,6 +94,21 @@ impl Ws {
     }
 
     fn spawn_program(&self, program: &str, cwd: &Path, args: &[&str]) -> Pending {
+        self.spawn_with(program, cwd, args, Stdio::null())
+    }
+
+    /// Runs a command with `input` on its stdin (from a file, like the output).
+    fn thymbra_with_input(&self, args: &[&str], input: &str) -> Out {
+        let file = self
+            .dir
+            .path()
+            .join(format!("out/{}.stdin", self.n.get() + 1));
+        std::fs::write(&file, input).unwrap();
+        let stdin = Stdio::from(File::open(&file).unwrap());
+        self.spawn_with(THYMBRA, &self.root, args, stdin).wait()
+    }
+
+    fn spawn_with(&self, program: &str, cwd: &Path, args: &[&str], stdin: Stdio) -> Pending {
         let n = self.n.get() + 1;
         self.n.set(n);
         let stdout = self.dir.path().join(format!("out/{n}.stdout"));
@@ -104,7 +121,9 @@ impl Ws {
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env_remove("THYMBRA_WORKSPACE")
-            .stdin(Stdio::null())
+            // Never the real OS keychain.
+            .env("THYMBRA_SECRET_STORE", "file")
+            .stdin(stdin)
             .stdout(File::create(&stdout).unwrap())
             .stderr(File::create(&stderr).unwrap())
             .spawn()
@@ -566,4 +585,62 @@ fn plugins_are_added_listed_and_trusted() {
         "{out:?}"
     );
     assert!(!w.root.join("plugins/whole").exists());
+}
+
+#[test]
+fn secrets_are_set_listed_used_and_removed() {
+    let w = Ws::new();
+    // Set from stdin: the last line break is not part of the value.
+    let out = w
+        .thymbra_with_input(&["secret", "set", "tok"], "s3cret-value\n")
+        .ok();
+    assert!(out.stdout.contains("Set `tok` in "), "{out:?}");
+    assert!(out.stderr.contains("not in the OS keychain"), "{out:?}");
+    let out = w
+        .thymbra_with_input(&["secret", "set", "tok"], "s3cret-value\r\n")
+        .ok();
+    assert!(out.stdout.contains("Replaced `tok`"), "{out:?}");
+    let file = std::fs::read_to_string(w.dir.path().join("config/secrets.toml")).unwrap();
+    assert!(file.contains("value = \"s3cret-value\"\n"), "{file}");
+
+    let out = w.thymbra(&["secret", "list"]).ok();
+    assert!(
+        out.stdout.contains("tok   file (not in the keychain)"),
+        "{out:?}"
+    );
+    assert!(!out.stdout.contains("s3cret"), "{out:?}");
+
+    // A run gets it and shows `***`.
+    let echo = if cfg!(windows) {
+        "echo %TOK%"
+    } else {
+        "echo \"$TOK\""
+    };
+    w.write(
+        "deploy.md",
+        &format!(
+            "---\nthymbra: 1\nid: deploy\ncapabilities:\n  plugins: [shell]\n  secrets: [tok]\n---\n# Deploy\n\n## Use\n\n```step\nid: use\nexecutor: plugin:shell\nsecrets: [tok]\nenv:\n  TOK: ${{{{ secrets.tok }}}}\nshell: true\nrun: {echo}\n```\n"
+        ),
+    );
+    w.thymbra(&["approve-procedure", "deploy"]).ok();
+    let run = started(&w.thymbra(&["run", "deploy"]).ok());
+    let shown = w.wait_for_show(&run, "Status     succeeded");
+    assert!(shown.contains("***"), "{shown}");
+    assert!(!shown.contains("s3cret"), "{shown}");
+    w.thymbra(&["daemon", "stop"]).ok();
+
+    // No value, a bad name, an unknown name.
+    let out = w.thymbra_with_input(&["secret", "set", "empty"], "");
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("no value given"), "{out:?}");
+    let out = w.thymbra_with_input(&["secret", "set", "a.b"], "v");
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("not a secret name"), "{out:?}");
+
+    w.thymbra(&["secret", "rm", "tok"]).ok();
+    let out = w.thymbra(&["secret", "rm", "tok"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("secret `tok` is not set"), "{out:?}");
+    let out = w.thymbra(&["secret", "list"]).ok();
+    assert!(out.stdout.contains("No secrets"), "{out:?}");
 }

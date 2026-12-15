@@ -18,6 +18,7 @@ use thymbra_core::runlog::{
     Actor, ApprovalSubject, Event, FailReason, OccurrenceSkipReason, Resolution, SkipReason,
     Trigger, WaitReason, store,
 };
+use thymbra_core::secrets::{Mode, SecretStore};
 use thymbra_core::views;
 use thymbra_core::workspace::{LockError, Workspace};
 use tokio::sync::broadcast;
@@ -82,6 +83,14 @@ impl World {
 
     fn write(&self, name: &str, src: &str) {
         std::fs::write(self.root.join("procedures").join(name), src).unwrap();
+    }
+
+    /// The secrets the engine reads, in a file: never the real keychain.
+    fn secrets(&self) -> SecretStore {
+        SecretStore::at(
+            self._dir.path().join("config").join("secrets.toml"),
+            Mode::File,
+        )
     }
 
     fn scan(&self) -> store::RunScan {
@@ -713,4 +722,75 @@ async fn a_step_waits_until_its_plugin_is_trusted() {
     assert_eq!(step_status(&engine, run, "flaky"), StepStatus::Running);
     finish_step(&mut engine).await;
     assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}
+
+#[tokio::test]
+async fn a_step_gets_its_secrets_and_logs_them_masked() {
+    let src = format!(
+        r#"---
+thymbra: 1
+id: deploy
+capabilities:
+  plugins: [shell]
+  secrets: [tok, gone]
+---
+# Deploy
+
+## Use the token
+
+```step
+id: use
+executor: plugin:shell
+secrets: [tok]
+env:
+  TOK: ${{{{ secrets.tok }}}}
+run: {h} env TOK
+on_failure: continue
+```
+
+## A secret that is not set
+
+```step
+id: unset
+executor: plugin:shell
+secrets: [gone]
+env:
+  GONE: ${{{{ secrets.gone }}}}
+run: {h} env GONE
+```
+"#,
+        h = helper()
+    );
+    let w = World::new(&[("deploy.md", src)], "2026-12-15T09:00:00Z");
+    w.secrets()
+        .set("tok", "s3cret-value", ts("2026-12-15T08:00:00Z"))
+        .unwrap();
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("deploy", Actor::Cli).unwrap();
+    engine.start_run("deploy", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    finish_step(&mut engine).await;
+
+    let scan = w.scan();
+    let stored = &scan.runs[0];
+    let (_, state) = views::run_state(stored).unwrap();
+    // The program got the value; the log and the output file show `***`.
+    assert_eq!(state.step("use").unwrap().status, StepStatus::Succeeded);
+    assert_eq!(state.step("use").unwrap().outputs["stdout"], "***");
+    let log = std::fs::read_to_string(&stored.path).unwrap();
+    let out = std::fs::read_to_string(stored.path.with_extension("d").join("use.1.log")).unwrap();
+    assert!(!log.contains("s3cret-value"), "{log}");
+    assert!(!out.contains("s3cret-value"), "{out}");
+    assert!(out.contains("***"), "{out}");
+
+    // A secret without a value: the step does not start the program.
+    assert_eq!(
+        state.step("unset").unwrap().status,
+        StepStatus::Failed(FailReason::MissingValue)
+    );
+    assert!(
+        log.contains("secret `gone` is not set; set it with `thymbra secret set gone`"),
+        "{log}"
+    );
+    assert_eq!(state.status(), RunStatus::Failed);
 }
