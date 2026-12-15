@@ -75,7 +75,20 @@ The same folder holds files that must not live in the workspace, so that whoever
   ```
 
   A file that cannot be read approves nothing and is never overwritten.
-- `plugin-trust.toml` — "don't ask again" records: plugin `id` + `version` + hash of the whole plugin folder (ADR-014). The per-file hash cache is in `.thymbra/` and is rebuildable.
+- `plugin-trust.toml` — plugin trust, "don't ask again" (ADR-014). One record per trusted `id` + `version` + folder hash; trusting a changed plugin adds a record and keeps the older ones. Format:
+
+  ```toml
+  [[trusted]]
+  id = "weather"
+  version = "0.1.0"
+  hash = "sha256:…"                   # of the whole plugin folder, below
+  trusted_at = "2026-12-15T09:00:00Z"
+  ```
+
+  A plugin is trusted when a record has its `id`, `version` and current folder hash. The records are not tied to a workspace: the same folder is trusted in every workspace. A file that cannot be read trusts nothing and is never overwritten.
+
+  The folder hash is `sha256:` + the SHA-256 of one line per file under `plugins/<id>/`, at any depth, sorted by path (`/` between folders): `f`, the path and the hex SHA-256 of the file, separated by a NUL byte and ended by `\n`. A link is not followed: its line is `l`, its path and its target. Empty folders do not count. Any changed, added or removed file, the manifest too, changes the hash.
+- `plugin-hashes/<key>.json` — a cache of each plugin file's hash with its size and modification time, so that only changed files are read again; `<key>` is the workspace key as in `approvals.toml`. It is here, not in `.thymbra/`, so that whoever can change the workspace cannot also make the cache hide a change. A cached hash is used only if the file was last changed at least 2 seconds before it was hashed. Deleting the file is safe: the hashes are computed again.
 
 ## Plugin folder
 
@@ -104,4 +117,4 @@ read_args = ["{path}"]
 - `[capabilities]`: `read_args` is added once per path in the step's `read` (the step's own `capabilities`, else the procedure's), with `{path}` replaced; `write_args` the same for `write`; `hosts_args` once per host in `hosts`, with `{host}`. A leading `~` in a path is expanded. A capability without its list is not passed on, so the server is not held to it (ADR-005).
 - A manifest that cannot be read makes every procedure using the plugin invalid.
 
-First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + the hash of the whole plugin folder; changing any file shows the warning again (ADR-014).
+A plugin runs only when trusted (ADR-014): plugins are not OS-sandboxed in v1. `thymbra plugin add` and `thymbra plugin trust` show a security warning and record trust (`docs/spec/interfaces.md`, *Plugins*). Trust is bound to `id` + `version` + the hash of the whole plugin folder (*User settings* above), so changing any file needs trust again. Until then, steps that use the plugin wait (`docs/spec/run-log.md`, *Plugin trust*).
