@@ -13,6 +13,7 @@ Status: Accepted (2026-12-13)
 - Ek kanallar plugin olarak eklenebilir.
 - E-posta, SMTP sunucusu gibi harici bir kaynak gerektirdiği için ilk sürümlerde yoktur.
 - Uygulama notu (2026-12-14, adım 4d): OS bildirimlerini daemon `notify-rust` crate'iyle gösterir (Linux'ta D-Bus, macOS'ta bildirim merkezi, Windows'ta toast). Kayıtlı bir uygulama kimliği olmadığından bildirim Windows'ta PowerShell'den, macOS'ta sistemin varsayılan uygulamasından geliyor gibi görünür; 9. adımdaki Tauri uygulaması bunu düzeltebilir. Hangi olayın bildirim ürettiği `docs/spec/interfaces.md` içinde.
+- Uygulama notu (2026-12-15, adım 6b): Webhook kanalı `thymbra.toml` içindeki `[notify.webhook]` ile kurulur. Slack, Discord ve Google Chat'te URL'nin kendisi gizli olduğundan ve `thymbra.toml` git'e gidebileceğinden, URL ya `url` ile açık yazılır ya da `url_secret` ile bir secret'tan okunur. `secret` alanı `Authorization: Bearer` olarak gönderilir. Daemon `events` içindeki run değişikliklerini sırayla gönderir. `plugin:notify` adımı ise mesajını OS bildirimine, webhook'a ya da ikisine birden kendisi gönderir (`to`). Gövde JSON'dur; içindeki `text` alanını Slack, Mattermost ve Google Chat olduğu gibi gösterir. Biçim `docs/spec/workspace.md` içinde.
 
 **Plugin kurulumu.**
 

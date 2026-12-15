@@ -63,14 +63,14 @@ Optional description in free Markdown.
 | `idempotent` | bool | plugin, agent | derived, see *Idempotent defaults* | Explicit value always wins (ADR-002). |
 | `retry` | int | plugin, agent | workspace default (3) | Total attempts, the first one included; only when `idempotent: true`. |
 | `capabilities` | map | plugin, agent | procedure's | Narrows the procedure ceiling. |
-| `secrets` | list | plugin | `[]` | Secret names this step may use; must be in the ceiling (ADR-008). Their values are read when the step starts. A value that is used but not set fails the step with `reason: missing_value`; a keychain that cannot be read, with `reason: tool_error`. |
-| `env` | map | plugin | `{}` | Environment variables for the step. Values may use `${{ … }}`, secrets included (ADR-015). |
+| `secrets` | list | plugins except `plugin:notify` | `[]` | Secret names this step may use; must be in the ceiling (ADR-008). Their values are read when the step starts. A value that is used but not set fails the step with `reason: missing_value`; a keychain that cannot be read, with `reason: tool_error`. |
+| `env` | map | `plugin:shell`, external plugins | `{}` | Environment variables for the step. Values may use `${{ … }}`, secrets included (ADR-015). |
 | `choice` | list | human | none | Options shown to the user; chosen value becomes `outputs.choice`. |
 | `remind_after` | duration | human | workspace default (24h) | |
 | `run` | string | `plugin:shell` | — | Command line. See *Shell steps*. |
 | `shell` | bool | `plugin:shell` | `false` | Run `run` through the system shell (`sh -c` / `cmd /C`). |
-| `tool` | string | MCP plugins | — | MCP tool name. |
-| `with` | map | plugins | `{}` | Tool arguments (`plugin:http`: `method`, `url`, `headers`, `body`). |
+| `tool` | string | external plugins | — | MCP tool name. |
+| `with` | map | plugins except `plugin:shell` | `{}` | Arguments: the MCP tool's for external plugins; see *HTTP steps* and *Notify steps* for the built-ins. |
 
 ### Idempotent defaults
 
@@ -96,6 +96,40 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 - Outputs: `exit_code` (always `0` on success) and `stdout`, the whole stdout without its last line break, if it is at most 16 KiB. Longer output is only in the output file.
 - A non-zero exit code, or a program that cannot be started, fails the step with `reason: tool_error`; a timeout with `reason: timeout`.
 - `plugin:shell` is not sandboxed in v1: it runs with the user's permissions and `capabilities.read` / `write` cannot be enforced for it. The procedure approval screen says so when a procedure has a shell step (ADR-004).
+
+### HTTP steps
+
+`plugin:http` sends one request per attempt (ADR-005). `with`:
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `url` | — (required) | `http://` or `https://`. Its host must be in the capabilities' `hosts` (the step's own, else the procedure's): a host name or IP address, in any case, without a port (ADR-004). A URL without `${{ … }}` is checked by the validator, any other when the step starts. |
+| `method` | `GET` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`, in any case. |
+| `headers` | none | A map of header names to values: text, a number or a bool. |
+| `body` | none | Text is sent as it is. A map, a list, a number or a bool is sent as JSON, with `content-type: application/json` unless `headers` set one. |
+
+- `${{ … }}` is filled in every string of `with`, secrets included: the core uses them itself and masks them (ADR-015).
+- Redirects are followed, at most 10, only to hosts in `hosts` and never from `https` to `http`; any other redirect fails the step.
+- TLS certificates are checked against the OS's certificate store. The OS's proxy settings and `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` apply.
+- Output file `<step>.<attempt>.log`: the request (`> ` lines: method and URL, headers, body), the response (`< ` lines: status, headers with `set-cookie` values left out), then the response body, all masked (ADR-008). At most 1 MiB of the body is read; the file says when there was more.
+- Outputs: `status` (a number) and `headers` (names in lower case; a repeated header joined with `, `; `set-cookie` left out). When the body was read whole and is UTF-8 of at most 16 KiB, also `body`, and `json` when `content-type` is `application/json` or `…+json` and the body parses.
+- A status other than 2xx fails the step with `reason: tool_error` and a message like `HTTP 404 Not Found: <the start of the body>`. So do a connection or TLS error and a refused redirect; a timeout gives `reason: timeout`.
+- `idempotent` default: `true` for `GET` and `HEAD` (*Idempotent defaults*). A `method` with `${{ … }}` counts as neither.
+
+### Notify steps
+
+`plugin:notify` sends a message to the user (ADR-014). `with`:
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `message` | — (required) | Text. |
+| `title` | the procedure's title | |
+| `to` | `os`, and `webhook` when `thymbra.toml` has `[notify.webhook]` | One or a list of: `os` (an OS notification, shown by the daemon) and `webhook` (`docs/spec/workspace.md`). |
+
+- `message` and `title` may use `${{ inputs.… }}`, `${{ steps.… }}` and `${{ run.… }}`, never secrets: a notification is shown on screen, sent away and written to the daemon's log. A notify step has no `secrets`.
+- The OS notification is shown also when `notify_on` lists no run change; `os_notifications = false` turns it off (`docs/spec/interfaces.md`). Showing it never fails the step.
+- The webhook gets the message with `event: message` and the step's id. An answer other than 2xx, or none within the step's timeout, fails the step with `reason: tool_error`, and so does `to: webhook` without `[notify.webhook]`. The webhook's own secrets are read when the step starts and masked from then on.
+- No outputs and no output file. `idempotent` default: `false`.
 
 ### External plugin steps
 
@@ -188,12 +222,14 @@ Reported with file, line and field. Each is an error unless marked as a warning.
 - A `##` heading with zero or more than one `step` block that is meant to be a step; a `step` block without a heading.
 - Duplicate step `id`; `when` referencing an unknown or later step.
 - `executor: plugin:<id>` not installed or not in `capabilities.plugins`.
+- A field that does not apply to the step's executor (*Applies to* above), e.g. `tool` or `env` on `plugin:http`.
+- A built-in plugin's `with`: an unknown key, a missing `url` or `message`, a value of the wrong type, an unknown `method` or `to`; a `plugin:http` step without `hosts`, or with a URL without `${{ … }}` whose host is not in them.
 - Step `capabilities` or `secrets` wider than the procedure ceiling.
 - Invalid cron, duration, time zone, or condition syntax (CEL reports line and column).
 - An input without `default` in a procedure with `schedule`.
 - An external plugin's manifest `secrets` not all granted by the step's `secrets`.
 - `schedule` set without `tz`.
-- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run`, anything in `run` with `shell: true`).
+- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run` or in `plugin:notify`'s `with`, anything in `run` with `shell: true`).
 - `${{ secrets.<name> }}` where `<name>` is not in the step's `secrets`.
 - Warning: a cron expression that can never fire (e.g. `0 0 30 2 *`).
 

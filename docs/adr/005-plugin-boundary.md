@@ -44,6 +44,14 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 - `readOnlyHint` adım çalışırken `tools/list`'ten okunur ve yalnızca bellekte tutulur. Çekirdek yeniden başlarsa bilinmez; `idempotent` yazılmamış yarım kalmış bir adım bu yüzden insanı bekler. Bu, ADR-002'nin güvenli yönüdür.
 - `structuredContent` yoksa sonucun metni `outputs.text` olur (en çok 16 KiB). Böylece yalnızca metin döndüren server'ların çıktısı da `when:` koşullarında kullanılabilir.
 
+**Uygulama notu (2026-12-15, adım 6b).**
+
+- Yerleşik `plugin:http` ve `plugin:notify` çekirdekte çalışır; `plugin:git` adım 6c'dedir. HTTP istemcisi `reqwest` 0.13'tür: TLS rustls ile yapılır, sertifikalar işletim sisteminin deposuna göre doğrulanır, işletim sisteminin proxy ayarları geçerlidir.
+- `plugin:http` capability'leri gerçekten uygular (ADR-004): URL'nin ana makinesi `hosts` içinde olmalıdır. Yönlendirmeler de en çok 10 kez, yalnızca `hosts` içindeki makinelere ve https'ten http'ye inmeden izlenir. `${{ … }}` içermeyen bir URL'yi doğrulayıcı da denetler.
+- 2xx dışındaki bir durum kodu adımı `reason: tool_error` ile başarısız yapar; yanıtın tamamı adımın çıktı dosyasındadır (`curl --fail` gibi). Çıktılar: `status`, `headers`, kısa bir UTF-8 gövdede `body`, JSON yanıtta `json`. `set-cookie` değerleri ne çıktıya ne çıktı dosyasına yazılır.
+- Yerleşik plugin'lerde `tool` alanı yoktur. Süreç başlatmayan `http` ve `notify` adımlarında `env` de yoktur.
+- Biçim ve kurallar `docs/spec/procedure-format.md` içinde, *HTTP steps* ve *Notify steps* başlıklarında.
+
 ## Tarihçe
 
 İlk öneri (2026-12-10) B seçeneğiydi: kendi stdio JSON protokolümüz ve `protocol`, `idempotent` alanları olan bir manifest. Sözleşme dondurulmadan önce MCP spike'ı yapılmasına karar verildi. Aşağıdaki notlar o sürecin kaydıdır.

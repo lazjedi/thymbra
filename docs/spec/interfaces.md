@@ -76,8 +76,11 @@ The daemon shows them (ADR-014), so they appear in the session it runs in. Which
 | A run ends `failed`, `succeeded` or `cancelled` | `failed`, `succeeded`, `cancelled` |
 | An occurrence is skipped because a run has not ended: once per blocking run (ADR-001) | always |
 | A procedure file is invalid when the daemon starts, or becomes invalid (ADR-007) | always |
+| A `plugin:notify` step's message, with `to: os` (the default) | always |
 
 `os_notifications = false` turns all of them off. `settings.toml` is read for each notification, so a change applies at once; an invalid file is reported in the log and the defaults apply. The daemon writes each one to its log, `notify: <title>: <body>`, or `notify (off): …` when they are turned off.
+
+The workspace's webhook (`[notify.webhook]`, `docs/spec/workspace.md`) gets the run changes whose kind is in its `events`, with the same title and text. The daemon logs each one, `webhook: <title>: <body>`, or `cannot send to the webhook: …`.
 
 ### Secrets
 

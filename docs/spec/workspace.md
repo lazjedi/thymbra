@@ -44,10 +44,26 @@ heartbeat = "1m"
 auto_commit = "off"         # "off" | "on_run_end" (ADR-009)
 
 [notify.webhook]            # optional; absent = disabled
-url = "https://example.com/hook"
+url = "https://example.com/hook"  # or url_secret = "<secret name>"
 secret = "webhook_token"    # secret name, never the value (ADR-008)
 events = ["waiting", "failed"]
 ```
+
+The daemon reads `thymbra.toml` when it starts; a change applies once it is started again (`thymbra daemon stop`, then any command that starts it).
+
+`[notify.webhook]` is a channel for messages to the user, next to OS notifications (ADR-014):
+
+- It needs exactly one of `url` and `url_secret`. `url_secret` names a secret whose value is the whole URL, for services whose URL is the secret (Slack, Discord, Google Chat): `thymbra.toml` may go to git. `secret` names a secret sent as `Authorization: Bearer <value>`. These secrets belong to the workspace's channel; they are read for each message and need not be in a procedure's `capabilities`.
+- `events`: the run changes the daemon posts, the same kinds as `notify_on` in the user settings (default `waiting`, `failed`). `plugin:notify` steps post their messages themselves (`docs/spec/procedure-format.md`, *Notify steps*).
+- Each message is one `POST` with a JSON body. `text` holds the title and the message on two lines, which Slack, Mattermost and Google Chat show as they are; a run change has the same title and text as its OS notification, and `step` when it is about one:
+
+  ```json
+  {"text": "backup needs you\nStep `look` waits for you (run 01M9RDSB45GB).",
+   "title": "backup needs you", "message": "Step `look` waits for you (run 01M9RDSB45GB).",
+   "event": "waiting", "procedure": "backup", "run": "01M9RDSB45GBNZWE1DDA8X0KR7", "step": "look"}
+  ```
+
+- The daemon posts run changes one after another and waits at most 30 seconds for each. A failure is written to its log, masked; it is not retried.
 
 ## User settings
 
