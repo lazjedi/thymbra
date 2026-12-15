@@ -53,7 +53,7 @@ attempt: 1
 - An event whose closing fence is missing (torn write) is ignored and later events are not accepted after it.
 - Before the core appends to a log with a torn last block, it cuts that block off, so the file stays readable. The block never counted as an event.
 - The heading line is for humans only; the parser reads the block.
-- Secret values are masked as `***` before writing (ADR-008).
+- Secret values are masked as `***` before writing (ADR-008). A step's secrets are read when the step starts; from then on the run masks them in every event and output file it writes.
 
 ## Event types
 

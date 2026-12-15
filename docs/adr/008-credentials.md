@@ -33,3 +33,11 @@ Status: Accepted
 -kabul
 
 **Karar (2026-12-11).** Kabul: secret değerleri OS keychain'inde; headless ortamda `0600` dosya ve açık uyarı.
+
+**Uygulama notu (2026-12-15, adım 6a).**
+
+- Keychain'e `keyring` crate'inin 4. sürümüyle erişilir (Linux'ta zbus üzerinden Secret Service; C kütüphanesi gerekmez). Kayıtların servis adı `thymbra`, hesap adı secret'ın adıdır.
+- Keychain kayıtları listelenemediği için adlar, değerin nerede durduğu ve ayarlandığı an kullanıcı yapılandırma klasöründeki `secrets.toml` dosyasında tutulur (`0600`). Değer yalnızca keychain hiç açılamıyorsa bu dosyaya yazılır ve `thymbra secret set` uyarı verir; `THYMBRA_SECRET_STORE=file` dosyayı bilerek seçer (testler, taşınabilir kurulum).
+- Secret'lar workspace'e değil kullanıcıya aittir: aynı ad her workspace'te aynı değeri verir. Procedure yine de bir secret'ı yalnızca onaylanmış `capabilities.secrets` ile alır (ADR-004).
+- Değer, adımın `secrets` listesindeki adlar için adım başlarken okunur ve o andan itibaren run'ın log'unda ve çıktı dosyalarında `***` olarak maskelenir.
+- Değer komut satırından alınmaz: terminalde gizli sorulur, değilse stdin'den okunur.
