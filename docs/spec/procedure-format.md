@@ -101,6 +101,8 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 
 An external plugin is an MCP server in `plugins/<id>/` (manifest: `docs/spec/workspace.md`). Each attempt starts the server, calls `tool` once with `with` as arguments, and stops the server (ADR-005).
 
+- An attempt starts only when the plugin is trusted, or a person allows that one attempt; until then the step waits with `what: plugin` (ADR-014, `docs/spec/run-log.md`, *Plugin trust*). Validation does not check trust: a procedure whose plugin is not trusted is valid.
+
 - `${{ … }}` is filled in every string of `with`, at any depth; secrets are not allowed there and reach the server only through the manifest's `secret_env` (ADR-015).
 - The server runs in its own process group (Unix) or Job Object (Windows). When the call is over, on timeout and on cancel the core kills that whole tree; MCP cancellation is not used.
 - Handshake: `server/discover` first (MCP 2026-07-28); a server that does not know it gets `initialize`.

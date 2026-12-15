@@ -45,7 +45,7 @@ fn load(src: &str) -> crate::procedure::Procedure {
     let parsed = parse(
         Path::new("procedures/t.md"),
         src,
-        &ValidationContext::default(),
+        &ValidationContext::with_installed(["weather"]),
     );
     match parsed.procedure {
         Some(p) => p,
@@ -68,6 +68,7 @@ fn setup_for(src: &str, inputs: Values) -> RunSetup {
         procedure,
         defaults: Defaults::default(),
         header,
+        trust: TrustCheck::none(),
     }
 }
 
@@ -230,6 +231,7 @@ fn hello(name: Option<&str>) -> RunSetup {
         procedure,
         defaults: Defaults::default(),
         header,
+        trust: TrustCheck::none(),
     }
 }
 
@@ -998,4 +1000,121 @@ fn a_torn_block_is_cut_before_appending() {
     assert!(log.torn.is_none());
     assert_eq!(log.events.len(), 2);
     assert_eq!(log.events[1].line, rec.line);
+}
+
+// ---------------------------------------------------------------------------
+// Plugin trust (ADR-014)
+
+/// One step with the external plugin `weather`, retried once when it fails.
+fn weather(trust: TrustCheck) -> RunSetup {
+    let src = "---\nthymbra: 1\nid: t\ncapabilities:\n  plugins: [weather]\n---\n# T\n\n## W\n\n```step\nid: w\nexecutor: plugin:weather\ntool: forecast\nidempotent: true\nretry: 2\n```\n";
+    RunSetup {
+        trust,
+        ..setup_for(src, Values::new())
+    }
+}
+
+fn approve(step: &str) -> Command {
+    Command::Approve {
+        step: step.into(),
+        by: Actor::Cli,
+    }
+}
+
+#[test]
+fn a_trusted_plugin_runs_at_once() {
+    let (run, effects) = Run::start_with(weather(TrustCheck::all()), true);
+    assert_eq!(effects, [execute("w", 1)]);
+    run.assert_replays();
+}
+
+#[test]
+fn an_untrusted_plugin_waits_and_an_approval_lets_one_attempt_run() {
+    let (mut run, effects) = Run::start_with(weather(TrustCheck::none()), true);
+    let plugin = Some(ApprovalSubject::Plugin);
+    assert_eq!(effects, [waiting("w", WaitReason::NeedsApproval, plugin)]);
+    assert_eq!(
+        run.types(),
+        ["run_started", "step_waiting"],
+        "nothing starts before the approval"
+    );
+    let effects = run.handle(at(1), approve("w")).unwrap();
+    assert_eq!(effects, [execute("w", 1)]);
+    run.assert_replays();
+
+    // The approval was for that attempt only: the retry asks again.
+    run.fail(at(2), "w", 1);
+    let effects = run.tick(at(120));
+    assert_eq!(effects, [waiting("w", WaitReason::NeedsApproval, plugin)]);
+    let effects = run.handle(at(121), approve("w")).unwrap();
+    assert_eq!(effects, [execute("w", 2)]);
+    run.ok(at(122), "w", 2, Values::new());
+    assert_eq!(run.status(), RunStatus::Succeeded);
+    run.assert_replays();
+}
+
+#[test]
+fn rejecting_an_untrusted_plugin_fails_the_step() {
+    let (mut run, _) = Run::start_with(weather(TrustCheck::none()), true);
+    let reject = Command::Reject {
+        step: "w".into(),
+        by: Actor::Cli,
+    };
+    run.handle(at(1), reject).unwrap();
+    assert_eq!(run.step("w"), &StepStatus::Failed(FailReason::Rejected));
+    assert_eq!(
+        run.status(),
+        RunStatus::Failed,
+        "not retried: a person said no"
+    );
+    run.assert_replays();
+}
+
+#[test]
+fn trusting_the_plugin_starts_the_waiting_step() {
+    let trusted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = trusted.clone();
+    let check =
+        TrustCheck::new(move |id| id == "weather" && t.load(std::sync::atomic::Ordering::SeqCst));
+    let (mut run, _) = Run::start_with(weather(check), true);
+    // Nothing happens while it is still untrusted.
+    let effects = run
+        .m
+        .plugins_trusted(&mut run.log, at(1), Actor::Cli)
+        .unwrap();
+    assert!(effects.is_empty(), "{effects:?}");
+    trusted.store(true, std::sync::atomic::Ordering::SeqCst);
+    let effects = run
+        .m
+        .plugins_trusted(&mut run.log, at(2), Actor::Cli)
+        .unwrap();
+    assert_eq!(effects, [execute("w", 1)]);
+    assert!(run.log.records.iter().any(|r| matches!(
+        &r.event,
+        Event::Approved {
+            what: ApprovalSubject::Plugin,
+            by: Actor::Cli,
+            ..
+        }
+    )));
+    run.assert_replays();
+}
+
+#[test]
+fn a_plugin_trusted_while_the_core_was_down_runs_on_resume() {
+    let (run, _) = Run::start_with(weather(TrustCheck::none()), true);
+    let mut log = run.log;
+    let events = log.records.clone();
+    let setup = weather(TrustCheck::all());
+    let (m, effects) = RunMachine::resume(setup, &events, &mut log, at(10), true).unwrap();
+    assert_eq!(effects, [execute("w", 1)]);
+    assert!(log.records.iter().any(|r| matches!(
+        &r.event,
+        Event::Approved {
+            what: ApprovalSubject::Plugin,
+            by: Actor::Stored,
+            ..
+        }
+    )));
+    assert_eq!(m.state().step("w").unwrap().status, StepStatus::Running);
 }

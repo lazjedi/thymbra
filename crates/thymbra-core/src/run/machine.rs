@@ -31,6 +31,7 @@
 //! a failed step ends `failed`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 
@@ -38,7 +39,7 @@ use super::state::{ReplayError, RunState, RunStatus, StepStatus};
 use crate::condition::{self, EvalError};
 use crate::duration::Duration;
 use crate::interp::{self, Reference, Template};
-use crate::procedure::{Approval, Executor, OnFailure, Procedure, Step};
+use crate::procedure::{Approval, BUILTIN_PLUGINS, Executor, OnFailure, Procedure, Step};
 use crate::runlog::{
     Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, Resolution, RunHeader,
     SkipReason, Values, WaitReason, WriteError,
@@ -142,6 +143,37 @@ pub enum EngineError {
     Stale { step: String, attempt: u32 },
 }
 
+/// Whether an external plugin may run now (ADR-014). The engine asks the
+/// trust store each time a step would start; tests give a fixed answer.
+#[derive(Clone)]
+pub struct TrustCheck(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl TrustCheck {
+    pub fn new(trusted: impl Fn(&str) -> bool + Send + Sync + 'static) -> TrustCheck {
+        TrustCheck(Arc::new(trusted))
+    }
+
+    /// Every plugin is trusted.
+    pub fn all() -> TrustCheck {
+        TrustCheck::new(|_| true)
+    }
+
+    /// No plugin is trusted.
+    pub fn none() -> TrustCheck {
+        TrustCheck::new(|_| false)
+    }
+
+    pub fn trusted(&self, plugin: &str) -> bool {
+        (self.0)(plugin)
+    }
+}
+
+impl std::fmt::Debug for TrustCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TrustCheck")
+    }
+}
+
 /// What a run needs besides its log.
 #[derive(Debug, Clone)]
 pub struct RunSetup {
@@ -151,6 +183,9 @@ pub struct RunSetup {
     /// The workspace `[defaults]`; the procedure's `defaults:` are applied on top.
     pub defaults: Defaults,
     pub header: RunHeader,
+    /// Asked before an external plugin step starts; built-in plugins are
+    /// always trusted.
+    pub trust: TrustCheck,
 }
 
 /// One run's state machine.
@@ -168,6 +203,7 @@ pub struct RunMachine {
     /// External plugins' `readOnlyHint` for a step's tool, heard while the
     /// step ran ([`RunMachine::learn_read_only`]).
     read_only: HashMap<String, bool>,
+    trust: TrustCheck,
 }
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -220,6 +256,8 @@ impl RunMachine {
                 )?;
             }
             m.recover(sink, now)?;
+            // Trusted while the core was not running (`plugin trust`).
+            m.start_trusted(sink, now, Actor::Stored)?;
             m.advance(sink, now)?;
         }
         let mut effects = m.drain();
@@ -236,6 +274,7 @@ impl RunMachine {
             effects: Vec::new(),
             reminders: HashMap::new(),
             read_only: HashMap::new(),
+            trust: setup.trust,
         }
     }
 
@@ -322,6 +361,46 @@ impl RunMachine {
         }
         self.advance(sink, now)?;
         Ok(self.drain())
+    }
+
+    /// Starts the steps that wait for their plugin's trust (ADR-014) if it is
+    /// trusted now, e.g. after `thymbra plugin trust`; `by` is recorded as
+    /// who approved.
+    pub fn plugins_trusted(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        by: Actor,
+    ) -> Result<Vec<Effect>> {
+        self.start_trusted(sink, now, by)?;
+        self.advance(sink, now)?;
+        Ok(self.drain())
+    }
+
+    fn start_trusted(&mut self, sink: &mut dyn EventSink, now: Timestamp, by: Actor) -> Result<()> {
+        let waiting: Vec<String> = self
+            .state
+            .steps
+            .iter()
+            .filter(|(_, s)| {
+                s.status
+                    == StepStatus::Waiting {
+                        reason: WaitReason::NeedsApproval,
+                        what: Some(ApprovalSubject::Plugin),
+                    }
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in waiting {
+            let trusted = match &self.step_def(&id).executor {
+                Executor::Plugin(pid) => self.trust.trusted(pid),
+                _ => false,
+            };
+            if trusted {
+                self.approve(sink, now, &id, by)?;
+            }
+        }
+        Ok(())
     }
 
     /// What an external plugin said about a step's tool: its `readOnlyHint`.
@@ -650,7 +729,20 @@ impl RunMachine {
             // The agent claims the step over MCP; `step_started` follows the
             // approval of its plan (ADR-012).
             Executor::Agent => self.wait(sink, now, &id, WaitReason::NeedsAgent, None, None),
-            Executor::Plugin(_) => {
+            Executor::Plugin(pid) => {
+                // An external plugin runs only when trusted, or allowed for
+                // this attempt (ADR-014).
+                let external = !BUILTIN_PLUGINS.contains(&pid.as_str());
+                if external && !self.state.steps[&id].plugin_approved && !self.trust.trusted(pid) {
+                    return self.wait(
+                        sink,
+                        now,
+                        &id,
+                        WaitReason::NeedsApproval,
+                        Some(ApprovalSubject::Plugin),
+                        None,
+                    );
+                }
                 self.emit(
                     sink,
                     now,
@@ -798,6 +890,19 @@ impl RunMachine {
                 let attempt = self.state.steps[id].attempt + 1;
                 self.start_attempt(sink, now, &def, attempt)
             }
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::Plugin)) => {
+                self.emit(
+                    sink,
+                    now,
+                    Event::Approved {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::Plugin,
+                        by,
+                    },
+                )?;
+                let attempt = self.state.steps[id].attempt + 1;
+                self.start_attempt(sink, now, &def, attempt)
+            }
             (WaitReason::NeedsApproval, Some(ApprovalSubject::After)) => {
                 self.emit(
                     sink,
@@ -875,6 +980,20 @@ impl RunMachine {
                 )?;
                 let attempt = self.state.steps[id].attempt.max(1);
                 let message = "the result was rejected in review".to_string();
+                self.record_failure(sink, now, &def, attempt, FailReason::Rejected, message)
+            }
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::Plugin)) => {
+                self.emit(
+                    sink,
+                    now,
+                    Event::Rejected {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::Plugin,
+                        by,
+                    },
+                )?;
+                let attempt = self.state.steps[id].attempt + 1;
+                let message = "its plugin is not trusted, and running it was rejected".to_string();
                 self.record_failure(sink, now, &def, attempt, FailReason::Rejected, message)
             }
             (

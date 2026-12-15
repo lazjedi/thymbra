@@ -81,6 +81,11 @@ pub enum Call {
     ApproveProcedure {
         id: String,
     },
+    /// Trusts an external plugin as its folder is now (ADR-014); steps
+    /// waiting for it continue. Answer: [`TrustedPlugin`].
+    TrustPlugin {
+        id: String,
+    },
     /// Reads `procedures/` now instead of within 10 seconds.
     Reload,
 }
@@ -187,6 +192,14 @@ pub struct DaemonStatus {
     pub open_runs: usize,
     /// Problems no request was waiting for, e.g. a log that could not be written.
     pub problems: Vec<String>,
+}
+
+/// The answer to `trust_plugin`: what was trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedPlugin {
+    pub version: String,
+    /// `sha256:<hex>` of the plugin folder.
+    pub hash: String,
 }
 
 /// The answer to `start_run`.

@@ -106,6 +106,8 @@ pub struct StepState {
     pub message: Option<String>,
     /// The `approval: before` gate was approved.
     pub before_approved: bool,
+    /// Its untrusted plugin was allowed for the next attempt (ADR-014).
+    pub plugin_approved: bool,
     /// The plan an agent submitted (ADR-004).
     pub plan: Option<serde_json::Value>,
     /// When the status last changed.
@@ -122,6 +124,7 @@ impl Default for StepState {
             output_file: None,
             message: None,
             before_approved: false,
+            plugin_approved: false,
             plan: None,
             since: None,
         }
@@ -267,6 +270,7 @@ impl RunState {
                 }
                 st.attempt = *attempt;
                 st.message = None;
+                st.plugin_approved = false;
                 set(st, StepStatus::Running);
             }
             Event::StepWaiting { step: None, .. } => self.awaiting_procedure_approval = true,
@@ -326,8 +330,10 @@ impl RunState {
                 ..
             } => {
                 let st = step_mut(&mut self.steps, id, rec)?;
-                if *what == ApprovalSubject::Before {
-                    st.before_approved = true;
+                match what {
+                    ApprovalSubject::Before => st.before_approved = true,
+                    ApprovalSubject::Plugin => st.plugin_approved = true,
+                    _ => {}
                 }
             }
             // The outcome of a rejection follows as its own event.

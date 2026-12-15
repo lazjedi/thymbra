@@ -29,14 +29,16 @@ use crate::clock::Clock;
 use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::shell::{self, PrepareError};
+use crate::plugins::trust::{TrustError, Trusted};
 use crate::plugins::{manifest, mcp};
 use crate::procedure::BUILTIN_PLUGINS;
 use crate::run::{
-    self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, new_header,
-    resolve_inputs,
+    self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, TrustCheck,
+    new_header, resolve_inputs,
 };
 use crate::runlog::{
-    Actor, Event, EventRecord, EventSink, FailReason, RunLogWriter, Trigger, WriteError, store,
+    Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, RunLogWriter, Trigger,
+    WriteError, store,
 };
 use crate::scheduler::{Action, ProcedureSchedule, RunInfo, RunPhase};
 use crate::views::{self, FindError};
@@ -59,6 +61,8 @@ pub enum Error {
     Workspace(#[from] WorkspaceError),
     #[error(transparent)]
     Approval(#[from] ApprovalError),
+    #[error(transparent)]
+    Trust(#[from] TrustError),
     #[error(transparent)]
     Run(#[from] run::EngineError),
     #[error(transparent)]
@@ -136,6 +140,12 @@ pub enum EngineNotice {
     /// An occurrence was skipped because this run had not ended (ADR-001).
     OverlapSkipped {
         scheduled_for: Timestamp,
+    },
+    /// A step waits because its plugin is not trusted, or changed since it
+    /// was (ADR-014).
+    PluginNotTrusted {
+        step: String,
+        plugin: String,
     },
 }
 
@@ -319,6 +329,7 @@ impl Engine {
             procedure,
             defaults: self.ws.config.defaults.clone(),
             header,
+            trust: self.trust_check(),
         };
         let sink = RunSink {
             run_id: info.run_id,
@@ -436,6 +447,45 @@ impl Engine {
         self.apply_effects(run_id, effects);
         self.check_end(run_id);
         Ok(())
+    }
+
+    /// Trusts plugin `id` as its folder is now (ADR-014); steps waiting for
+    /// that continue.
+    pub fn trust_plugin(&mut self, id: &str, by: Actor) -> Result<Trusted> {
+        let now = self.clock.now();
+        let trusted = self
+            .approvals
+            .plugin_trust()
+            .trust(&self.ws.plugins_dir(), id, now)?;
+        let open: Vec<Ulid> = self.runs.keys().copied().collect();
+        for run_id in open {
+            let Some(r) = self.runs.get_mut(&run_id) else {
+                continue;
+            };
+            let Some(machine) = r.machine.as_mut() else {
+                continue;
+            };
+            match machine.plugins_trusted(&mut r.sink, now, by) {
+                Ok(effects) => self.apply_effects(run_id, effects),
+                Err(e) => self.problem(format!("run {run_id}: {e}")),
+            }
+            self.check_end(run_id);
+        }
+        Ok(trusted)
+    }
+
+    /// Asks the trust store whether a plugin is trusted as it is now.
+    fn trust_check(&self) -> TrustCheck {
+        let store = self.approvals.plugin_trust();
+        let plugins = self.ws.plugins_dir();
+        TrustCheck::new(move |id| store.status(&plugins, id).is_trusted())
+    }
+
+    /// The plugin id of `step` in an open run.
+    fn plugin_of(&self, run_id: Ulid, step: &str) -> Option<String> {
+        let machine = self.runs.get(&run_id)?.machine.as_ref()?;
+        let def = machine.procedure().steps.iter().find(|s| s.id == step)?;
+        def.executor.plugin_id().map(str::to_string)
     }
 
     /// Approves `procedure_id`'s current `capabilities` (ADR-004); its runs
@@ -662,6 +712,7 @@ impl Engine {
             procedure,
             defaults: self.ws.config.defaults.clone(),
             header,
+            trust: self.trust_check(),
         };
         self.runs.insert(
             run_id,
@@ -768,6 +819,14 @@ impl Engine {
                     {
                         let _ = kill.send(());
                     }
+                }
+                Effect::Notify(Notice::Waiting {
+                    step: Some(step),
+                    what: Some(ApprovalSubject::Plugin),
+                    ..
+                }) => {
+                    let plugin = self.plugin_of(run_id, &step).unwrap_or_default();
+                    self.notice(run_id, EngineNotice::PluginNotTrusted { step, plugin });
                 }
                 Effect::Notify(n) => self.notice(run_id, EngineNotice::Run(n)),
                 Effect::Remind { step } => self.notice(run_id, EngineNotice::Remind { step }),

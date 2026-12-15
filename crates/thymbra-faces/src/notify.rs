@@ -148,6 +148,7 @@ fn describe(
                         Some(ApprovalSubject::PlanExtension) => "a plan extension",
                         Some(ApprovalSubject::Before) => "a start",
                         Some(ApprovalSubject::After) => "its result",
+                        Some(ApprovalSubject::Plugin) => "its plugin",
                         _ => "a decision",
                     };
                     n(
@@ -189,6 +190,15 @@ fn describe(
             n(
                 format!("{procedure} still needs you"),
                 format!("Step `{step}` is still waiting (run {run})."),
+            ),
+        ),
+        EngineNotice::PluginNotTrusted { step, plugin } => (
+            waiting,
+            n(
+                format!("{procedure} needs approval"),
+                format!(
+                    "Step `{step}` uses plugin `{plugin}`, which is not trusted yet or changed since it was. Trust it: thymbra plugin trust {plugin}, or allow it this once: thymbra approve {run} {step}"
+                ),
             ),
         ),
         EngineNotice::OverlapSkipped { .. } => (
@@ -252,6 +262,26 @@ mod tests {
         );
         assert_eq!(ns.decide(&finished(RunStatus::Succeeded)), None);
         assert_eq!(ns.decide(&finished(RunStatus::Skipped)), None);
+    }
+
+    #[test]
+    fn an_untrusted_plugin_says_how_to_go_on() {
+        let mut ns = Notifications::new(None);
+        let n = shown(ns.decide(&notice(EngineNotice::PluginNotTrusted {
+            step: "fetch".into(),
+            plugin: "weather".into(),
+        })));
+        assert_eq!(n.title, "hello needs approval");
+        assert!(
+            n.body.contains("thymbra plugin trust weather"),
+            "{}",
+            n.body
+        );
+        assert!(
+            n.body.contains("thymbra approve 01M9RDSB45GB fetch"),
+            "{}",
+            n.body
+        );
     }
 
     #[test]

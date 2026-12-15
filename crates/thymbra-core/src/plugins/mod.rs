@@ -1,10 +1,12 @@
 //! Plugins (ADR-005). Built in: `plugin:shell` (step 4); `http`, `notify` and
 //! `git` follow with step 6. External plugins are MCP servers in
-//! `plugins/<id>/` with a manifest ([`manifest`]); [`mcp`] runs their steps.
+//! `plugins/<id>/` with a manifest ([`manifest`]); [`mcp`] runs their steps,
+//! once a person trusted the plugin ([`trust`]).
 
 pub mod manifest;
 pub mod mcp;
 pub mod shell;
+pub mod trust;
 
 use std::process::Stdio;
 

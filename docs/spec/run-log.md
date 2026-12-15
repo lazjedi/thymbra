@@ -63,11 +63,11 @@ attempt: 1
 | `run_skipped` | `reason`: `missed`, `count`, `first`, `last` — the only event of a run file that records occurrences skipped under `missed: skip` on one wake (ADR-001) |
 | `occurrence_skipped` | `reason`: `overlap` with `scheduled_for`, appended to the run that blocked the occurrence; or `reason`: `missed` with `count`, `first`, `last`, appended to a `missed: once` late run for the occurrences it did not catch up (ADR-001) |
 | `step_started` | `step`, `attempt` |
-| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`. `step` is absent for `what: procedure` (the run waits before its first step). With `what: after` also `outputs`? and `output_file`?: the result under review; it becomes the step's outputs only with `approved` (then `step_succeeded` repeats it) |
+| `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after` \| `plugin`. `step` is absent for `what: procedure` (the run waits before its first step). `what: plugin`: the step's external plugin is not trusted, or changed since it was; the step waits before `step_started` (ADR-014). With `what: after` also `outputs`? and `output_file`?: the result under review; it becomes the step's outputs only with `approved` (then `step_succeeded` repeats it) |
 | `step_claimed` | `step`, `agent` (client name), `lease_until` |
 | `claim_expired` | `step`, `agent` |
 | `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
-| `approved` / `rejected` | `step`?, `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after`, `by`: `ui` \| `cli` \| `http` \| `stored` (`stored`: a `plan_approval: once` plan or a procedure approval already on record) |
+| `approved` / `rejected` | `step`?, `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after` \| `plugin`, `by`: `ui` \| `cli` \| `http` \| `stored` (`stored`: a `plan_approval: once` plan, a procedure approval or a plugin trust already on record) |
 | `tool_called` | `step`, `plugin`, `tool`, `args` (secrets masked), `status`: `ok` \| `error` \| `denied`, `duration_ms` (ADR-018) |
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
 | `interruption_resolved` | `step`, `resolution`: `retry` \| `mark_done` \| `cancel_run`, `by` |
@@ -90,7 +90,13 @@ On startup the core replays every unfinished run. A step left `started` without 
 - `idempotent: false` → `step_waiting` with `reason: interrupted`. The run stays open until a human sends `interruption_resolved`: `retry` starts a new attempt, `mark_done` records `step_succeeded` with empty `outputs`, `cancel_run` ends the run with `run_cancelled`.
 - A `human` step goes back to `step_waiting` with `reason: needs_input`; an `agent` step follows its lease (ADR-012).
 
-Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`.
+Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`. A rejected `what: plugin` also gives `step_failed` with `reason: rejected`, and is not retried.
+
+Plugin trust (ADR-014): before each attempt of an external plugin step the core checks the plugin's trust (`docs/spec/workspace.md`). If it is not trusted, the step waits with `what: plugin`, and one of these ends the wait:
+
+- `approved` from `thymbra approve <run> <step>`: this attempt runs. It does not trust the plugin, so a retry waits again.
+- The plugin is trusted (`thymbra plugin trust <id>`): every step waiting for it gets `approved` with the `by` of that command. A plugin trusted while the core was not running is found on the next start: `by: stored`.
+- `rejected` from `thymbra reject <run> <step>`: the step fails (above).
 
 Run result (ADR-002): `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
 

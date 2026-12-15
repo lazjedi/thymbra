@@ -29,7 +29,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::endpoint::{DaemonFile, Endpoint};
 use crate::notify::{Decision, Notifications, Notifier};
 use crate::protocol::{
-    Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, VERSION, code,
+    Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, TrustedPlugin, VERSION, code,
 };
 use crate::read;
 
@@ -437,6 +437,15 @@ fn apply(
         )),
         Call::Cancel { run } => done(engine.command(&run, Command::Cancel { by })),
         Call::ApproveProcedure { id } => done(engine.approve_procedure(&id, by)),
+        Call::TrustPlugin { id } => engine
+            .trust_plugin(&id, by)
+            .map(|t| {
+                to_value(&TrustedPlugin {
+                    version: t.version,
+                    hash: t.hash,
+                })
+            })
+            .map_err(|e| e.to_string()),
         Call::Reload => done(engine.reload()),
         other => Err(format!("`{other:?}` is not handled by the engine")),
     }

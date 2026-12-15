@@ -15,13 +15,13 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `run <procedure> [--input k=v]` | Start a manual run |
 | `runs [--procedure id] [--status s]` | List runs |
 | `show <run>` | Show a run's steps, outputs and log |
-| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension or a `before`/`after` gate |
+| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted |
 | `approve-procedure <id>` | Approve a procedure's `capabilities` (stored in the user config folder, ADR-004); runs waiting with `what: procedure` continue |
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
 | `cancel <run>` | Cancel a run |
 | `secret set \| list \| rm <name>` | Manage secrets (values never printed) |
-| `plugin add <path> \| list \| trust <id>` | Install and trust local plugins |
+| `plugin add <folder> [--trust] \| list \| trust <id>` | Install a plugin from a local folder, list plugins with their trust, trust one (see *Plugins*) |
 | `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
 | `migrate` | Upgrade run log schema after a backup |
@@ -43,7 +43,7 @@ When the daemon is not running (ADR-017):
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `reload`, `shutdown`. Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
@@ -72,12 +72,22 @@ The daemon shows them (ADR-014), so they appear in the session it runs in. Which
 
 | Event | Kind in `notify_on` |
 | --- | --- |
-| A step waits: for input, an approval, an agent, a decision after an interruption; a run waits for its procedure approval; a reminder (`remind_after`) | `waiting` |
+| A step waits: for input, an approval, an agent, a decision after an interruption, its plugin's trust (the text names `thymbra plugin trust` and `thymbra approve`); a run waits for its procedure approval; a reminder (`remind_after`) | `waiting` |
 | A run ends `failed`, `succeeded` or `cancelled` | `failed`, `succeeded`, `cancelled` |
 | An occurrence is skipped because a run has not ended: once per blocking run (ADR-001) | always |
 | A procedure file is invalid when the daemon starts, or becomes invalid (ADR-007) | always |
 
 `os_notifications = false` turns all of them off. `settings.toml` is read for each notification, so a change applies at once; an invalid file is reported in the log and the defaults apply. The daemon writes each one to its log, `notify: <title>: <body>`, or `notify (off): …` when they are turned off.
+
+### Plugins
+
+`thymbra plugin` manages the external plugins in `plugins/` (ADR-014; the folder and the trust records: `docs/spec/workspace.md`).
+
+- `plugin add <folder>` copies a local folder to `plugins/<id>/`, with the `id` from its `thymbra-plugin.toml`, which must be valid. It refuses when `plugins/<id>/` exists (remove it to install again) and when the folder holds the workspace's `plugins/`. On macOS and Linux links are copied as links; on Windows a link to a file is copied as the file and a link to a folder is left out with a note. Then it shows the security warning and trusts the plugin with `--trust`, or after `y` to a question in a terminal; otherwise the plugin is installed untrusted.
+- `plugin list` prints each installed plugin's `id`, `version` and trust: `trusted`, `not trusted`, `changed since trusted`, or `cannot be used: <why>` (a broken manifest, an unreadable folder). Then the built-in plugins.
+- `plugin trust <id>` shows the warning and records trust in the folder as it is now. It does not ask: running it is the answer. Steps of open runs that wait for the plugin continue at once.
+- The warning says that the plugin is not sandboxed, runs with the user's permissions, and is held to a procedure's capabilities only where its manifest maps them onto launch arguments (ADR-005).
+- A step whose plugin is not trusted, or changed since it was, waits (`docs/spec/run-log.md`, *Plugin trust*). `thymbra approve <run> <step>` runs that one attempt without trusting the plugin; `thymbra reject <run> <step>` fails the step.
 
 ## MCP — stdio server for agents
 
