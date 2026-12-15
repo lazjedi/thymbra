@@ -547,3 +547,121 @@ async fn missed_occurrences_are_handled_on_start() {
         }
     )));
 }
+
+/// `plugins/<id>/`: the helper program as an MCP server, with `read` paths
+/// passed as `--read <path>`.
+fn add_helper_plugin(w: &World, id: &str) {
+    let dir = w.root.join("plugins").join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = format!(
+        "id = \"{id}\"\nversion = \"1.0.0\"\ncommand = [\"{}\", \"mcp\"]\n\n[capabilities]\nread_args = [\"--read\", \"{{path}}\"]\n",
+        helper()
+    );
+    std::fs::write(dir.join("thymbra-plugin.toml"), manifest).unwrap();
+}
+
+const FORECAST: &str = r#"---
+thymbra: 1
+id: forecast
+inputs:
+  city: {type: string, default: Izmir}
+capabilities:
+  read: [/data]
+  plugins: [helper]
+---
+# Forecast
+
+## Ask
+
+```step
+id: ask
+executor: plugin:helper
+tool: echo
+with:
+  city: ${{ inputs.city }}
+```
+
+## Launch arguments
+
+```step
+id: again
+executor: plugin:helper
+tool: launch
+```
+
+## Flaky
+
+```step
+id: flaky
+executor: plugin:helper
+tool: flaky
+retry: 2
+```
+"#;
+
+#[tokio::test]
+async fn an_external_plugin_step_runs_its_tool() {
+    let w = World::new(
+        &[("forecast.md", FORECAST.to_string())],
+        "2026-12-14T09:00:00Z",
+    );
+    add_helper_plugin(&w, "helper");
+    let mut engine = w.engine().unwrap();
+    let invalid: Vec<_> = engine.procedures().invalid().collect();
+    assert!(
+        invalid.is_empty(),
+        "{:?}",
+        invalid.iter().map(|e| e.first_error()).collect::<Vec<_>>()
+    );
+    engine.approve_procedure("forecast", Actor::Cli).unwrap();
+    let run = engine.start_run("forecast", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await; // ask
+    finish_step(&mut engine).await; // again
+    finish_step(&mut engine).await; // flaky, attempt 1
+
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    let outputs = |step: &str| match &state.step(step).unwrap().status {
+        StepStatus::Succeeded => state.step(step).unwrap().outputs.clone(),
+        other => panic!("{step}: {other:?}"),
+    };
+    assert_eq!(outputs("ask")["city"], json!("Izmir"));
+    assert_eq!(outputs("again")["args"], json!(["--read", "/data"]));
+    // `flaky` is read-only, so it is idempotent by default and retried
+    // (ADR-005): the hint came from the server while the step ran.
+    let stored = views::find(&scan, &run.to_string()).unwrap();
+    assert!(stored.log.events.iter().any(|e| matches!(
+        &e.event,
+        Event::StepRetryScheduled { step, next_attempt: 2, .. } if step == "flaky"
+    )));
+    w.clock.set(ts("2026-12-14T09:05:00Z"));
+    engine.tick();
+    finish_step(&mut engine).await; // flaky, attempt 2: no attempts left
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    assert_eq!(state.status(), RunStatus::Failed);
+    let flaky = state.step("flaky").unwrap();
+    assert_eq!(flaky.status, StepStatus::Failed(FailReason::ToolError));
+    assert_eq!(flaky.attempt, 2);
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}
+
+#[tokio::test]
+async fn a_broken_manifest_makes_the_procedure_invalid() {
+    let w = World::new(
+        &[("forecast.md", FORECAST.to_string())],
+        "2026-12-14T09:00:00Z",
+    );
+    add_helper_plugin(&w, "helper");
+    let file = w.root.join("plugins/helper/thymbra-plugin.toml");
+    let src = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, src.replace("version = \"1.0.0\"\n", "")).unwrap();
+    let engine = w.engine().unwrap();
+    let invalid: Vec<_> = engine.procedures().invalid().collect();
+    assert_eq!(invalid.len(), 1);
+    let error = invalid[0].first_error();
+    assert!(
+        error.contains("plugin `helper` cannot be used") && error.contains("version"),
+        "{error}"
+    );
+}

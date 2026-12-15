@@ -13,7 +13,7 @@ mod model;
 mod raw;
 mod validate;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub use model::*;
@@ -25,6 +25,9 @@ use crate::diagnostics::Diagnostic;
 pub struct ValidationContext {
     /// Plugin ids that can be used: the built-ins plus installed plugin folders.
     pub plugins: BTreeSet<String>,
+    /// External plugins' manifests: the secrets each one needs, or why it
+    /// cannot be read. A plugin missing here is not checked further.
+    pub manifests: BTreeMap<String, Result<Vec<String>, String>>,
     /// `false` when reading a run's procedure snapshot: the run already
     /// started, so a plugin removed since then must not make it unreadable.
     pub check_installed: bool,
@@ -35,6 +38,7 @@ impl Default for ValidationContext {
     fn default() -> Self {
         ValidationContext {
             plugins: BUILTIN_PLUGINS.iter().map(|s| s.to_string()).collect(),
+            manifests: BTreeMap::new(),
             check_installed: true,
         }
     }

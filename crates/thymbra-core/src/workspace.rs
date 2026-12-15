@@ -277,8 +277,7 @@ impl Workspace {
         self.root.join(STATE_DIR)
     }
 
-    /// Ids of the plugin folders that have a manifest. The manifest itself is
-    /// read with the plugin protocol (implementation step 5).
+    /// Ids of the plugin folders that have a manifest.
     pub fn installed_plugins(&self) -> BTreeSet<String> {
         let Ok(entries) = std::fs::read_dir(self.plugins_dir()) else {
             return BTreeSet::new();
@@ -290,9 +289,21 @@ impl Workspace {
             .collect()
     }
 
-    /// The validation context for this workspace.
+    /// The validation context for this workspace: the installed plugins and
+    /// what their manifests say.
     pub fn validation_context(&self) -> ValidationContext {
-        ValidationContext::with_installed(self.installed_plugins())
+        let installed = self.installed_plugins();
+        let mut ctx = ValidationContext::with_installed(installed.iter().cloned());
+        // A folder named like a built-in plugin is never used.
+        let external = installed
+            .into_iter()
+            .filter(|id| !crate::procedure::BUILTIN_PLUGINS.contains(&id.as_str()));
+        for id in external {
+            let m = crate::plugins::manifest::load(&self.plugins_dir(), &id)
+                .map(|p| p.manifest.secrets);
+            ctx.manifests.insert(id, m);
+        }
+        ctx
     }
 
     /// Reads and validates every procedure under `procedures/`.

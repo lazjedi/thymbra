@@ -165,6 +165,9 @@ pub struct RunMachine {
     /// When each waiting human step is next reminded. Kept in memory only: a
     /// restart may repeat one reminder.
     reminders: HashMap<String, Timestamp>,
+    /// External plugins' `readOnlyHint` for a step's tool, heard while the
+    /// step ran ([`RunMachine::learn_read_only`]).
+    read_only: HashMap<String, bool>,
 }
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -232,6 +235,7 @@ impl RunMachine {
             state,
             effects: Vec::new(),
             reminders: HashMap::new(),
+            read_only: HashMap::new(),
         }
     }
 
@@ -318,6 +322,15 @@ impl RunMachine {
         }
         self.advance(sink, now)?;
         Ok(self.drain())
+    }
+
+    /// What an external plugin said about a step's tool: its `readOnlyHint`.
+    /// It gives the `idempotent` default of a step without its own value
+    /// (ADR-005). Call it before [`RunMachine::step_finished`]. It is kept in
+    /// memory only: after a restart it is unknown, so a step interrupted then
+    /// waits for a person (ADR-002).
+    pub fn learn_read_only(&mut self, step: &str, read_only: bool) {
+        self.read_only.insert(step.to_string(), read_only);
     }
 
     /// Records how a plugin step's attempt ended.
@@ -1109,7 +1122,9 @@ impl RunMachine {
     }
 
     fn idempotent(&self, step: &Step) -> bool {
-        step.idempotent_known().unwrap_or(false)
+        step.idempotent_known()
+            .or_else(|| self.read_only.get(&step.id).copied())
+            .unwrap_or(false)
     }
 
     fn max_attempts(&self, step: &Step) -> u32 {

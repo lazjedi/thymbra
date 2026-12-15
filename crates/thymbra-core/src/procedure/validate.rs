@@ -645,6 +645,30 @@ fn check_step(
     }
     let step_secrets: Vec<String> = raw.secrets.iter().map(|s| s.value.clone()).collect();
 
+    // An external plugin's manifest: readable, and its secrets granted.
+    if let (true, Executor::Plugin(pid)) = (scope.ctx.check_installed, &executor) {
+        match scope.ctx.manifests.get(pid) {
+            Some(Err(e)) => {
+                d.error(
+                    executor_line,
+                    &f("executor"),
+                    format!("plugin `{pid}` cannot be used: {e}"),
+                );
+            }
+            Some(Ok(needed)) => {
+                for s in needed.iter().filter(|s| !step_secrets.contains(s)) {
+                    d.error(
+                        executor_line,
+                        &f("secrets"),
+                        format!("plugin `{pid}` needs secret `{s}`, which is not in the step's `secrets`"),
+                    )
+                    .hint(format!("its manifest lists it; add `secrets: [{s}]` to the step"));
+                }
+            }
+            None => {}
+        }
+    }
+
     // ${{ … }} references
     let refs = RefScope {
         scope,

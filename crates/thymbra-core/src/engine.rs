@@ -29,6 +29,8 @@ use crate::clock::Clock;
 use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::shell::{self, PrepareError};
+use crate::plugins::{manifest, mcp};
+use crate::procedure::BUILTIN_PLUGINS;
 use crate::run::{
     self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, new_header,
     resolve_inputs,
@@ -82,6 +84,8 @@ pub struct Finished {
     pub step: String,
     pub attempt: u32,
     pub outcome: Outcome,
+    /// An external plugin's `readOnlyHint` for the step's tool.
+    pub read_only: Option<bool>,
 }
 
 /// What subscribers hear: every event written, and notices for people.
@@ -109,6 +113,16 @@ pub enum EngineEvent {
         id: Option<String>,
         /// The first error.
         error: String,
+    },
+    /// An external plugin step reported progress (ADR-005): a ratio from 0
+    /// to 1 when the plugin gave a total, and a short message. A few per
+    /// second at most; never written to the log.
+    Progress {
+        run_id: Ulid,
+        procedure_id: String,
+        step: String,
+        ratio: Option<f64>,
+        message: Option<String>,
     },
 }
 
@@ -557,6 +571,9 @@ impl Engine {
         let Some(machine) = r.machine.as_mut() else {
             return;
         };
+        if let Some(read_only) = f.read_only {
+            machine.learn_read_only(&f.step, read_only);
+        }
         match machine.step_finished(&mut r.sink, now, &f.step, f.attempt, f.outcome) {
             Ok(effects) => self.apply_effects(f.run_id, effects),
             // The run moved on (cancelled): the late result is dropped.
@@ -763,12 +780,13 @@ impl Engine {
         let done = self.done_tx.clone();
         let finish = {
             let step = step_id.clone();
-            move |outcome: Outcome| {
+            move |outcome: Outcome, read_only: Option<bool>| {
                 let _ = done.send(Finished {
                     run_id,
                     step,
                     attempt,
                     outcome,
+                    read_only,
                 });
             }
         };
@@ -788,45 +806,94 @@ impl Engine {
             return;
         };
         let failed = |reason, message: String| Outcome::Failed { reason, message };
+        // Secrets come from the OS keychain with step 6; until then a step
+        // that uses one fails with `missing_value`.
+        let lookup = |r: &Reference| match r {
+            Reference::Secret(_) => None,
+            other => machine.lookup(other),
+        };
+        let prepared = |e: PrepareError| match e {
+            PrepareError::Missing(r) => failed(
+                FailReason::MissingValue,
+                format!("`${{{{ {r} }}}}` has no value in this run"),
+            ),
+            e => failed(FailReason::ToolError, e.to_string()),
+        };
+        let file = r
+            .sink
+            .writer
+            .sidecar_dir()
+            .join(format!("{}.{attempt}.log", step.id));
+        let timeout = machine
+            .attempt_timeout(&step.id)
+            .unwrap_or(self.ws.config.defaults.plugin_timeout)
+            .as_std();
+        let masker = r.sink.writer.masker().clone();
         match step.executor.plugin_id() {
             Some("shell") => {
-                // Secrets come from the OS keychain with step 6; until then a
-                // step that uses one fails with `missing_value`.
-                let lookup = |r: &Reference| match r {
-                    Reference::Secret(_) => None,
-                    other => machine.lookup(other),
-                };
                 match shell::prepare(&step, &lookup, self.home.as_deref(), self.ws.root()) {
-                    Err(PrepareError::Missing(r)) => finish(failed(
-                        FailReason::MissingValue,
-                        format!("`${{{{ {r} }}}}` has no value in this run"),
-                    )),
-                    Err(e) => finish(failed(FailReason::ToolError, e.to_string())),
+                    Err(e) => finish(prepared(e), None),
                     Ok(cmd) => {
-                        let file = r
-                            .sink
-                            .writer
-                            .sidecar_dir()
-                            .join(format!("{}.{attempt}.log", step.id));
-                        let timeout = machine
-                            .attempt_timeout(&step.id)
-                            .unwrap_or(self.ws.config.defaults.plugin_timeout)
-                            .as_std();
-                        let masker = r.sink.writer.masker().clone();
                         let (kill, cancel) = oneshot::channel();
                         r.kills.insert(step.id.clone(), kill);
                         tokio::spawn(async move {
                             let outcome =
                                 shell::execute(&cmd, &file, timeout, &masker, cancel).await;
-                            finish(outcome);
+                            finish(outcome, None);
                         });
                     }
                 }
             }
-            Some(other) => finish(failed(
-                FailReason::ToolError,
-                format!("plugin:{other} is not available in this version of Thymbra yet"),
-            )),
+            Some(id) if BUILTIN_PLUGINS.contains(&id) => finish(
+                failed(
+                    FailReason::ToolError,
+                    format!("plugin:{id} is not available in this version of Thymbra yet"),
+                ),
+                None,
+            ),
+            Some(id) => {
+                let plugin = match manifest::load(&self.ws.plugins_dir(), id) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return finish(
+                            failed(
+                                FailReason::ToolError,
+                                format!("plugin `{id}` cannot be used: {e}"),
+                            ),
+                            None,
+                        );
+                    }
+                };
+                let caps = step
+                    .capabilities
+                    .clone()
+                    .unwrap_or_else(|| machine.procedure().capabilities.clone());
+                match mcp::prepare(&step, &plugin, &caps, &lookup, self.home.as_deref()) {
+                    Err(e) => finish(prepared(e), None),
+                    Ok(call) => {
+                        let (kill, cancel) = oneshot::channel();
+                        r.kills.insert(step.id.clone(), kill);
+                        let events = self.events.clone();
+                        let procedure_id = r.sink.procedure_id.clone();
+                        let step_id = step.id.clone();
+                        let progress = Arc::new(move |p: mcp::Progress| {
+                            let _ = events.send(EngineEvent::Progress {
+                                run_id,
+                                procedure_id: procedure_id.clone(),
+                                step: step_id.clone(),
+                                ratio: p.ratio,
+                                message: p.message,
+                            });
+                        });
+                        tokio::spawn(async move {
+                            let ended =
+                                mcp::execute(&call, &file, timeout, &masker, cancel, progress)
+                                    .await;
+                            finish(ended.outcome, ended.read_only);
+                        });
+                    }
+                }
+            }
             None => {}
         }
     }

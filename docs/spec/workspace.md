@@ -98,4 +98,10 @@ secret_env = { weather_api_key = "WEATHER_API_KEY" }
 read_args = ["{path}"]
 ```
 
+- `id` must equal the folder name and must not be a built-in plugin (`shell`, `http`, `notify`, `git`); `version` and `command` are required. Unknown keys are errors.
+- The server starts in the plugin folder. A relative program with a folder in it (`bin/server`, `./run.sh`) is taken from the plugin folder; a bare name (`node`) is looked up in `PATH`.
+- Environment: the core's own, plus `env`, plus the step's `env`, plus each secret under the name `secret_env` gives it. Every manifest secret must be in the step's `secrets` (a validation error otherwise).
+- `[capabilities]`: `read_args` is added once per path in the step's `read` (the step's own `capabilities`, else the procedure's), with `{path}` replaced; `write_args` the same for `write`; `hosts_args` once per host in `hosts`, with `{host}`. A leading `~` in a path is expanded. A capability without its list is not passed on, so the server is not held to it (ADR-005).
+- A manifest that cannot be read makes every procedure using the plugin invalid.
+
 First use shows a security warning (plugins are not OS-sandboxed in v1). "Don't ask again" is bound to `id` + `version` + the hash of the whole plugin folder; changing any file shows the warning again (ADR-014).
