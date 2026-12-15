@@ -614,6 +614,7 @@ async fn an_external_plugin_step_runs_its_tool() {
         invalid.iter().map(|e| e.first_error()).collect::<Vec<_>>()
     );
     engine.approve_procedure("forecast", Actor::Cli).unwrap();
+    engine.trust_plugin("helper", Actor::Cli).unwrap();
     let run = engine.start_run("forecast", &IndexMap::new()).unwrap();
     finish_step(&mut engine).await; // ask
     finish_step(&mut engine).await; // again
@@ -664,4 +665,52 @@ async fn a_broken_manifest_makes_the_procedure_invalid() {
         error.contains("plugin `helper` cannot be used") && error.contains("version"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_step_waits_until_its_plugin_is_trusted() {
+    let w = World::new(
+        &[("forecast.md", FORECAST.to_string())],
+        "2026-12-14T09:00:00Z",
+    );
+    add_helper_plugin(&w, "helper");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("forecast", Actor::Cli).unwrap();
+    let mut events = engine.subscribe();
+    let run = engine.start_run("forecast", &IndexMap::new()).unwrap();
+    let plugin_wait = StepStatus::Waiting {
+        reason: WaitReason::NeedsApproval,
+        what: Some(ApprovalSubject::Plugin),
+    };
+    assert_eq!(step_status(&engine, run, "ask"), plugin_wait);
+    assert!(
+        notices(&mut events).contains(&EngineNotice::PluginNotTrusted {
+            step: "ask".into(),
+            plugin: "helper".into(),
+        }),
+        "the person hears which plugin"
+    );
+
+    // Trusting it lets the waiting step go on.
+    let t = engine.trust_plugin("helper", Actor::Cli).unwrap();
+    assert_eq!(t.version, "1.0.0");
+    assert_eq!(step_status(&engine, run, "ask"), StepStatus::Running);
+    finish_step(&mut engine).await; // ask
+    finish_step(&mut engine).await; // again
+    finish_step(&mut engine).await; // flaky, attempt 1
+
+    // A changed file needs trust again: the retry of `flaky` waits. Allowed
+    // once, it runs.
+    std::fs::write(w.root.join("plugins/helper/notes.txt"), "changed").unwrap();
+    w.clock.set(ts("2026-12-14T09:05:00Z"));
+    engine.tick();
+    assert_eq!(step_status(&engine, run, "flaky"), plugin_wait);
+    let once = Command::Approve {
+        step: "flaky".into(),
+        by: Actor::Cli,
+    };
+    engine.command(&run.to_string(), once).unwrap();
+    assert_eq!(step_status(&engine, run, "flaky"), StepStatus::Running);
+    finish_step(&mut engine).await;
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
 }

@@ -198,6 +198,18 @@ async fn requests_over_ipc() {
         .unwrap_err();
     assert_eq!(rpc_code(e), code::FAILED);
 
+    // Trusting a plugin that is not installed fails and names the manifest
+    // it looked for.
+    let e = c
+        .call::<serde_json::Value>(Call::TrustPlugin {
+            id: "nothing".into(),
+        })
+        .await
+        .unwrap_err();
+    let message = e.to_string();
+    assert_eq!(rpc_code(e), code::FAILED);
+    assert!(message.contains("thymbra-plugin.toml"), "{message}");
+
     let status: DaemonStatus = c.call(Call::Status).await.unwrap();
     assert_eq!(status.pid, std::process::id());
     assert_eq!(status.open_runs, 0);

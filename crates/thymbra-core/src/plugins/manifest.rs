@@ -68,6 +68,13 @@ pub fn load(plugins_dir: &Path, id: &str) -> Result<Plugin, String> {
     Ok(Plugin { dir, manifest })
 }
 
+/// The `id` a manifest declares, if it can be read; for installing a
+/// folder whose name may differ.
+pub fn declared_id(src: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(src).ok()?;
+    table.get("id")?.as_str().map(str::to_string)
+}
+
 /// Parses and checks a manifest for the plugin folder `folder`.
 pub fn parse(src: &str, folder: &str) -> Result<Manifest, String> {
     // One line, e.g. "line 3: missing field `version`".

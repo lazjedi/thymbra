@@ -15,7 +15,7 @@ pub fn time(t: Timestamp) -> String {
 }
 
 /// Rows padded into columns; the last column is not padded.
-fn table(header: &[&str], rows: &[Vec<String>]) -> String {
+pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {

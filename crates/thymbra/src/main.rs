@@ -10,6 +10,7 @@ mod connect;
 mod install;
 mod local;
 mod os_notify;
+mod plugin;
 mod render;
 
 use std::path::PathBuf;
@@ -104,11 +105,32 @@ enum Cmd {
     },
     /// Cancel a run
     Cancel { run: String },
+    /// Install, list and trust external plugins
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCmd,
+    },
     /// Control the background core of the workspace
     Daemon {
         #[command(subcommand)]
         action: DaemonCmd,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCmd {
+    /// Copy a plugin folder to plugins/<id>/
+    Add {
+        /// A folder with a thymbra-plugin.toml
+        path: PathBuf,
+        /// Trust it at once, without asking
+        #[arg(long)]
+        trust: bool,
+    },
+    /// List the plugins in plugins/ and whether they are trusted
+    List,
+    /// Trust a plugin as its folder is now; steps waiting for it continue
+    Trust { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -301,6 +323,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("Cancelled");
         }
         Cmd::ApproveProcedure { id } => approve_procedure(&ws, &id).await?,
+        Cmd::Plugin { action } => match action {
+            PluginCmd::Add { path, trust } => plugin::add(&ws, &path, trust).await?,
+            PluginCmd::List => print!("{}", plugin::list(&ws)?),
+            PluginCmd::Trust { id } => plugin::trust(&ws, &id).await?,
+        },
         Cmd::Daemon { action } => return daemon_command(ws, action).await,
     }
     Ok(ExitCode::SUCCESS)

@@ -495,3 +495,75 @@ fn the_launcher_runs_the_daemon() {
     let log = std::fs::read_to_string(w.root.join(".thymbra/daemon.log")).unwrap();
     assert!(log.contains("listening at"), "{log}");
 }
+
+#[test]
+fn plugins_are_added_listed_and_trusted() {
+    let w = Ws::new();
+    // A plugin folder outside the workspace, named unlike its id.
+    let src = w.dir.path().join("downloads").join("weather-plugin");
+    std::fs::create_dir_all(src.join("lib")).unwrap();
+    std::fs::write(
+        src.join("thymbra-plugin.toml"),
+        "id = \"weather\"\nversion = \"0.1.0\"\ncommand = [\"node\", \"index.js\"]\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("index.js"), "main()").unwrap();
+    std::fs::write(src.join("lib").join("a.js"), "a()").unwrap();
+    let src = src.to_str().unwrap();
+
+    // Not a terminal, no --trust: installed, warned, not trusted.
+    let out = w.thymbra(&["plugin", "add", src]).ok();
+    assert!(
+        out.stdout
+            .contains("Installed `weather` in plugins/weather/"),
+        "{out:?}"
+    );
+    assert!(out.stdout.contains("not sandboxed"), "{out:?}");
+    assert!(out.stdout.contains("Not trusted yet"), "{out:?}");
+    assert!(w.root.join("plugins/weather/lib/a.js").is_file());
+    let out = w.thymbra(&["plugin", "list"]).ok();
+    assert!(
+        out.stdout.contains("weather  0.1.0    not trusted"),
+        "{out:?}"
+    );
+
+    let out = w.thymbra(&["plugin", "trust", "weather"]).ok();
+    assert!(
+        out.stdout.contains("Trusted `weather` 0.1.0 (sha256:"),
+        "{out:?}"
+    );
+    let out = w.thymbra(&["plugin", "list"]).ok();
+    assert!(out.stdout.contains("weather  0.1.0    trusted"), "{out:?}");
+    // The record is in the user config folder, not in the workspace.
+    assert!(w.dir.path().join("config/plugin-trust.toml").is_file());
+
+    // Any changed file: trust again.
+    std::fs::write(w.root.join("plugins/weather/lib/a.js"), "b()").unwrap();
+    let out = w.thymbra(&["plugin", "list"]).ok();
+    assert!(out.stdout.contains("changed since trusted"), "{out:?}");
+
+    // Installing over it is refused; an unknown plugin cannot be trusted.
+    let out = w.thymbra(&["plugin", "add", src]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("already exists"), "{out:?}");
+    let out = w.thymbra(&["plugin", "trust", "nothing"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(
+        out.stderr.contains("plugins/nothing/thymbra-plugin.toml"),
+        "{out:?}"
+    );
+
+    // A folder that holds plugins/ is not copied into itself.
+    std::fs::write(
+        w.root.join("thymbra-plugin.toml"),
+        "id = \"whole\"\nversion = \"1.0.0\"\ncommand = [\"x\"]\n",
+    )
+    .unwrap();
+    let out = w.thymbra(&["plugin", "add", w.root.to_str().unwrap()]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(
+        out.stderr.contains("holds the workspace's plugins/"),
+        "{out:?}"
+    );
+    assert!(!w.root.join("plugins/whole").exists());
+}

@@ -292,6 +292,9 @@ pub enum ApprovalSubject {
     PlanExtension,
     Before,
     After,
+    /// An external plugin that is not trusted yet (ADR-014). Approving lets
+    /// this attempt run once; `thymbra plugin trust` trusts the plugin.
+    Plugin,
 }
 
 /// Who acted. `stored`: a `plan_approval: once` plan or a procedure approval

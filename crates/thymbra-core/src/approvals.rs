@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::plugins::trust::{TRUST_FILE, TrustStore};
 use crate::procedure::{Capabilities, Procedure};
 
 /// Overrides the user config folder: for tests, and for a portable setup.
@@ -105,6 +106,17 @@ impl ApprovalStore {
             path: file,
             workspace: workspace_key(root),
         }
+    }
+
+    /// Plugin trust (ADR-014), next to the approvals: the records in
+    /// `plugin-trust.toml`, this workspace's hash cache in `plugin-hashes/`.
+    pub fn plugin_trust(&self) -> TrustStore {
+        TrustStore::at(
+            self.path.with_file_name(TRUST_FILE),
+            self.path
+                .with_file_name("plugin-hashes")
+                .join(format!("{}.json", self.workspace)),
+        )
     }
 
     fn key(&self, procedure_id: &str) -> String {
