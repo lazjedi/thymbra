@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::manifest;
+use crate::fsutil::write_private;
 
 /// The trust records' file name, in the user config folder.
 pub const TRUST_FILE: &str = "plugin-trust.toml";
@@ -152,7 +153,7 @@ impl TrustStore {
                 trusted_at: now,
             });
             let text = toml::to_string(&records).map_err(|e| self.err(e))?;
-            write_atomic(&self.path, &text).map_err(|e| self.err(e))?;
+            write_private(&self.path, &text).map_err(|e| self.err(e))?;
         }
         Ok(Trusted { version, hash })
     }
@@ -167,22 +168,6 @@ impl TrustStore {
         let _ = cache.save(&self.cache);
         Ok((plugin.manifest.version, hash))
     }
-}
-
-/// Writes a temporary file, then renames it, so a crash never leaves half a
-/// file. Owner-only on Unix.
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&tmp, path)
 }
 
 /// Each file's hash, with what it was taken from.
@@ -217,7 +202,7 @@ impl HashCache {
         if !self.changed {
             return Ok(());
         }
-        write_atomic(path, &serde_json::to_string(self).unwrap_or_default())
+        write_private(path, &serde_json::to_string(self).unwrap_or_default())
     }
 }
 

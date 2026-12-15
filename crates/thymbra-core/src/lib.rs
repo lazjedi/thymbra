@@ -27,8 +27,10 @@ pub mod run;
 pub mod runlog;
 pub mod schedule;
 pub mod scheduler;
+pub mod secrets;
 pub mod settings;
 pub mod views;
 pub mod workspace;
 
+mod fsutil;
 mod text;

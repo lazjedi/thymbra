@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::plugins::trust::{TRUST_FILE, TrustStore};
 use crate::procedure::{Capabilities, Procedure};
+use crate::secrets::{Mode, SECRETS_FILE, SecretStore};
 
 /// Overrides the user config folder: for tests, and for a portable setup.
 pub const CONFIG_DIR_ENV: &str = "THYMBRA_CONFIG_DIR";
@@ -117,6 +118,11 @@ impl ApprovalStore {
                 .with_file_name("plugin-hashes")
                 .join(format!("{}.json", self.workspace)),
         )
+    }
+
+    /// The user's secrets (ADR-008), next to the approvals.
+    pub fn secrets(&self) -> SecretStore {
+        SecretStore::at(self.path.with_file_name(SECRETS_FILE), Mode::from_env())
     }
 
     fn key(&self, procedure_id: &str) -> String {
