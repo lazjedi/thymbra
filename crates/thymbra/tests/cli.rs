@@ -13,11 +13,12 @@
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use thymbra_core::run::RunStatus;
 use thymbra_core::runlog::store;
 use thymbra_core::views;
@@ -697,4 +698,104 @@ fn secrets_are_set_listed_used_and_removed() {
     assert!(out.stderr.contains("secret `tok` is not set"), "{out:?}");
     let out = w.thymbra(&["secret", "list"]).ok();
     assert!(out.stdout.contains("No secrets"), "{out:?}");
+}
+
+const THINK: &str = "---\nthymbra: 1\nid: think\n---\n# Think\n\n## Ponder\n\nThink it over.\n\n```step\nid: ponder\nexecutor: agent\n```\n";
+
+/// An agent client's side of `thymbra mcp`: JSON-RPC lines on its pipes.
+struct McpPipes {
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    id: u64,
+}
+
+impl McpPipes {
+    fn send(&mut self, msg: Value) {
+        writeln!(self.stdin, "{msg}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// Sends a request; its `result`.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let line = self
+            .lines
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("no answer to `{method}`"));
+        // Every line on standard output is an MCP message.
+        let answer: Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: not MCP: {line}"));
+        assert_eq!(answer["id"], id, "{answer}");
+        answer["result"].clone()
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        let result = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(result["isError"], false, "{result}");
+        result["structuredContent"].clone()
+    }
+}
+
+/// `thymbra mcp`, started by an agent client (ADR-018): it starts the
+/// daemon, its standard output carries MCP only, and it ends when the
+/// client closes its standard input. The daemon goes on.
+#[test]
+fn an_agent_client_runs_thymbra_mcp() {
+    let w = Ws::new();
+    w.write("think.md", THINK);
+    let stderr = w.dir.path().join("out/mcp.stderr");
+    let mut child = w
+        .command(THYMBRA, &w.root, &["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut mcp = McpPipes {
+        stdin: child.stdin.take().unwrap(),
+        lines,
+        id: 0,
+    };
+
+    let hello = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test-agent", "version": "1.0"},
+    });
+    let server = mcp.request("initialize", hello);
+    assert_eq!(server["serverInfo"]["name"], "thymbra", "{server}");
+    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    let started = mcp.tool("start_run", json!({"procedure": "think"}));
+    let run = started["run_id"].as_str().unwrap().to_string();
+    let claim = mcp.tool("claim_step", json!({"run": run, "step": "ponder"}));
+    assert!(claim["lease"].is_string(), "{claim}");
+
+    drop(mcp);
+    let end = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("`thymbra mcp` did not end with its standard input");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let errors = std::fs::read_to_string(&stderr).unwrap();
+    assert!(status.success(), "{errors}");
+    assert_eq!(errors, "");
+    w.wait_for_show(&run, "claimed by test-agent");
 }

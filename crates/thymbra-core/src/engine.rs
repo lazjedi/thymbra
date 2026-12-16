@@ -201,9 +201,10 @@ pub enum EngineEvent {
         /// The first error.
         error: String,
     },
-    /// An external plugin step reported progress (ADR-005): a ratio from 0
-    /// to 1 when the plugin gave a total, and a short message. A few per
-    /// second at most; never written to the log.
+    /// An external plugin step reported progress (ADR-005), or an agent
+    /// did (`report_progress`): a ratio from 0 to 1 when there is a total,
+    /// and a short message. Never written to the log; a plugin's come a few
+    /// per second at most.
     Progress {
         run_id: Ulid,
         procedure_id: String,
@@ -653,6 +654,32 @@ impl Engine {
                 .step(step)
                 .is_some_and(|s| s.status == StepStatus::Running);
             Ok((started, effects))
+        })
+    }
+
+    /// The agent with `lease` reports how far it got with `step`: a ratio
+    /// from 0 to 1 and a short message. Sent live as [`EngineEvent::Progress`],
+    /// masked, never written to the log (ADR-010).
+    pub fn report_progress(
+        &mut self,
+        run: &str,
+        step: &str,
+        lease: &str,
+        ratio: Option<f64>,
+        message: Option<String>,
+    ) -> Result<()> {
+        self.with_machine(run, |m, sink, now| {
+            m.check_lease(now, step, lease)?;
+            let ratio = ratio.filter(|r| r.is_finite()).map(|r| r.clamp(0.0, 1.0));
+            let message = message.map(|t| sink.writer.masker().mask_str(&t));
+            let _ = sink.events.send(EngineEvent::Progress {
+                run_id: sink.run_id,
+                procedure_id: sink.procedure_id.clone(),
+                step: step.to_string(),
+                ratio,
+                message,
+            });
+            Ok(((), Vec::new()))
         })
     }
 

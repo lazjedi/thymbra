@@ -29,7 +29,7 @@ indexmap = "2.15.0"
 notify-rust = "4.19.0"
 jiff = "1.1.1"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal", "io-std"] }
 # `thymbra secret set` asks for the value without echo.
 rpassword = "7.5.5"
 

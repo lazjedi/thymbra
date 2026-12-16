@@ -1229,6 +1229,22 @@ async fn an_agent_step_and_its_once_plan() {
     let kept = w.approvals.stored_plan("notes", "sum").unwrap();
     assert_eq!(kept.summary, "Read the notes");
 
+    // Progress is live only: an event for the UI, nothing in the log.
+    let mut events = engine.subscribe();
+    engine
+        .report_progress(&r, "sum", &claim.lease, Some(1.7), Some("half".into()))
+        .unwrap();
+    let heard: Vec<EngineEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        matches!(
+            &heard[..],
+            [EngineEvent::Progress { ratio: Some(1.0), message: Some(m), .. }] if m == "half"
+        ),
+        "{heard:?}"
+    );
+    let wrong = engine.report_progress(&r, "sum", "not-the-lease", None, None);
+    assert!(wrong.is_err());
+
     w.clock.set(ts("2026-12-16T09:04:00Z"));
     let until = engine.heartbeat(&r, "sum", &claim.lease).unwrap();
     assert_eq!(until, ts("2026-12-16T09:09:00Z"));

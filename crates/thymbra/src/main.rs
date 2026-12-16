@@ -30,6 +30,7 @@ use thymbra_core::settings::UserSettings;
 use thymbra_core::workspace::{LockError, Workspace};
 use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::http;
+use thymbra_faces::mcp;
 use thymbra_faces::protocol::{
     Call, DaemonStatus, ProcedureInfo, RunInfo, RunSummary, Started, VERSION,
 };
@@ -117,6 +118,8 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// Serve MCP on stdin and stdout for an agent client (starts the daemon)
+    Mcp,
     /// Control the background core of the workspace
     Daemon {
         #[command(subcommand)]
@@ -357,6 +360,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             PluginCmd::List => print!("{}", plugin::list(&ws)?),
             PluginCmd::Trust { id } => plugin::trust(&ws, &id).await?,
         },
+        Cmd::Mcp => serve_mcp(ws).await?,
         Cmd::Daemon { action } => return daemon_command(ws, action).await,
     }
     Ok(ExitCode::SUCCESS)
@@ -465,6 +469,23 @@ async fn daemon_status(ws: &Workspace) -> anyhow::Result<()> {
         None => println!("The daemon is not running"),
     }
     Ok(())
+}
+
+/// `thymbra mcp` (ADR-018): MCP on the standard streams, each tool call
+/// forwarded to the daemon, which is started if none runs. Standard output
+/// carries MCP only; errors go to standard error. Ends when the agent client
+/// closes standard input.
+async fn serve_mcp(ws: Workspace) -> anyhow::Result<()> {
+    let first = connect::ensure(&ws).await?;
+    // After the daemon went away: the next tool call starts it again.
+    let connect: mcp::Connect = Arc::new(move || {
+        let ws = ws.clone();
+        Box::pin(async move { connect::ensure(&ws).await.map_err(|e| format!("{e:#}")) })
+    });
+    mcp::Server::with_client(connect, first)
+        .serve(tokio::io::stdin(), tokio::io::stdout())
+        .await
+        .map_err(anyhow::Error::msg)
 }
 
 /// The daemon in the foreground, until Ctrl-C, SIGTERM or `daemon stop`.
