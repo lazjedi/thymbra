@@ -19,6 +19,8 @@ getrandom = "0.4"
 indexmap = { version = "2.15.0", features = ["serde"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 jiff = { version = "1.1.1", features = ["serde"] }
+# `thymbra mcp` (ADR-018): the MCP server side, on the standard streams.
+rmcp = { version = "3.14.0", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
@@ -34,6 +36,8 @@ rustix = { version = "1.1.6", features = ["process", "fs"] }
 widestring = "1"
 
 [dev-dependencies]
+# An agent's MCP client for the tests.
+rmcp = { version = "3.14.0", default-features = false, features = ["client", "server", "transport-io"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net"] }
 

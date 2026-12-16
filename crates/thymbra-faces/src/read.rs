@@ -15,7 +15,7 @@ use thymbra_core::runlog::store::{self, RunScan};
 use thymbra_core::views::{self, FindError, ProcedureView, RunView};
 use thymbra_core::workspace::{Workspace, WorkspaceError};
 
-use crate::protocol::{EventInfo, ProcedureInfo, RunInfo, RunSummary, StepInfo};
+use crate::protocol::{EventInfo, ProcedureDetail, ProcedureInfo, RunInfo, RunSummary, StepInfo};
 
 /// Every procedure file with its state and next scheduled run.
 pub fn procedures(
@@ -29,6 +29,33 @@ pub fn procedures(
         .into_iter()
         .map(procedure_info)
         .collect())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProcedureError {
+    #[error("no procedure `{0}`")]
+    NotFound(String),
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    #[error("cannot read {path}: {source}")]
+    Read { path: PathBuf, source: io::Error },
+}
+
+/// The procedure with `id`, valid or not, with its file as written.
+pub fn procedure(
+    ws: &Workspace,
+    approvals: &ApprovalStore,
+    now: Timestamp,
+    id: &str,
+) -> Result<ProcedureDetail, ProcedureError> {
+    let info = procedures(ws, approvals, now)?
+        .into_iter()
+        .find(|p| p.id.as_deref() == Some(id))
+        .ok_or_else(|| ProcedureError::NotFound(id.into()))?;
+    let path = ws.root().join(&info.path);
+    let source =
+        std::fs::read_to_string(&path).map_err(|source| ProcedureError::Read { path, source })?;
+    Ok(ProcedureDetail { info, source })
 }
 
 /// The runs, oldest first, optionally of one procedure or in one status.

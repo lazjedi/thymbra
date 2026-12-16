@@ -582,6 +582,13 @@ impl RunMachine {
         Ok((until, self.drain()))
     }
 
+    /// Whether the agent that sends `token` holds `id` now, with a valid
+    /// lease: for what it may do without changing the run, such as
+    /// reporting progress.
+    pub fn check_lease(&self, now: Timestamp, id: &str, token: &str) -> Result<()> {
+        self.lease(id, token, now).map(|_| ())
+    }
+
     /// The agent that holds `id` is still at work: its lease starts again.
     /// Returns when it ends now.
     pub fn heartbeat(&mut self, now: Timestamp, id: &str, token: &str) -> Result<Timestamp> {

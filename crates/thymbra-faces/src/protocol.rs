@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -37,6 +37,10 @@ pub enum Call {
     Status,
     /// Answer: `Vec<ProcedureInfo>`.
     ListProcedures,
+    /// One procedure by its `id`. Answer: [`ProcedureDetail`].
+    GetProcedure {
+        id: String,
+    },
     /// Answer: `Vec<RunSummary>`, oldest first.
     ListRuns {
         #[serde(default)]
@@ -114,6 +118,16 @@ pub enum Call {
         lease: String,
         plan: Value,
     },
+    /// Live only (ADR-010): `progress` from 0 to 1, a short `message`.
+    ReportProgress {
+        run: String,
+        step: String,
+        lease: String,
+        #[serde(default)]
+        progress: Option<f64>,
+        #[serde(default)]
+        message: Option<String>,
+    },
     CompleteStep {
         run: String,
         step: String,
@@ -135,7 +149,10 @@ impl Call {
     pub fn is_read_only(&self) -> bool {
         matches!(
             self,
-            Call::ListProcedures | Call::ListRuns { .. } | Call::GetRun { .. }
+            Call::ListProcedures
+                | Call::GetProcedure { .. }
+                | Call::ListRuns { .. }
+                | Call::GetRun { .. }
         )
     }
 }
@@ -327,6 +344,14 @@ pub struct ProcedureInfo {
     pub next_run: Option<Timestamp>,
     /// Errors and warnings, one line each (`file:line: error: field: …`).
     pub diagnostics: Vec<String>,
+}
+
+/// A procedure as `list_procedures` gives it, and its file as written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcedureDetail {
+    #[serde(flatten)]
+    pub info: ProcedureInfo,
+    pub source: String,
 }
 
 /// A run as `runs` lists it.

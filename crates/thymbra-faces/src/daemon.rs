@@ -32,6 +32,7 @@ use thymbra_core::views::FindError;
 use thymbra_core::workspace::{NotifyEvent, Webhook, Workspace};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::JoinSet;
 
 use crate::endpoint::{DaemonFile, Endpoint};
 use crate::http;
@@ -282,15 +283,23 @@ pub async fn run(
 }
 
 async fn accept_loop(listener: Listener, shared: Arc<Shared>) {
+    // The open connections end with this task, when the daemon stops: a
+    // stopped daemon answers nothing, and its clients see the connection
+    // close.
+    let mut connections = JoinSet::new();
     loop {
-        match listener.accept().await {
-            Ok(conn) => {
-                tokio::spawn(serve_connection(conn, shared.clone()));
-            }
-            Err(e) => {
-                log(&format!("accept failed: {e}"));
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(conn) => {
+                    connections.spawn(serve_connection(conn, shared.clone()));
+                }
+                Err(e) => {
+                    log(&format!("accept failed: {e}"));
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            },
+            // Forget the connections that ended.
+            Some(_) = connections.join_next() => {}
         }
     }
 }
@@ -544,6 +553,13 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
         Call::ListProcedures => read::procedures(&ws, &approvals, now)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e.to_string())),
+        Call::GetProcedure { id } => match read::procedure(&ws, &approvals, now, &id) {
+            Ok(p) => Ok(to_value(&p)),
+            Err(e @ read::ProcedureError::NotFound(_)) => {
+                Err(Failure::new(FailureKind::NotFound, e.to_string()))
+            }
+            Err(e) => Err(Failure::new(Internal, e.to_string())),
+        },
         Call::ListRuns { procedure, status } => {
             let status = match status.as_deref().map(|s| (s, read::parse_status(s))) {
                 None => None,
@@ -692,6 +708,13 @@ fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Resu
             let approved = engine.submit_plan(&run, &step, &lease, plan)?;
             Ok(to_value(&PlanInfo { approved }))
         }
+        Call::ReportProgress {
+            run,
+            step,
+            lease,
+            progress,
+            message,
+        } => done(engine.report_progress(&run, &step, &lease, progress, message)),
         Call::CompleteStep {
             run,
             step,
