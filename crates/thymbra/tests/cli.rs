@@ -2,9 +2,8 @@
 //! the walking skeleton (`docs/testing/walking-skeleton.md`) and the daemon
 //! checks of ADR-017.
 //!
-//! Output goes to files, not pipes: on Windows a daemon started by a command
-//! inherits that command's handles and would keep a pipe open
-//! (`docs/spec/interfaces.md`, known limitation).
+//! Output goes to files, which is simpler to read back;
+//! `a_daemon_started_from_a_pipe_does_not_hold_it` checks pipes.
 //!
 //! OS notifications are off (`settings.toml`), so tests show nothing on the
 //! screen; the daemon still writes each one to `.thymbra/daemon.log`. The
@@ -14,6 +13,7 @@
 
 use std::cell::Cell;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -108,21 +108,28 @@ impl Ws {
         self.spawn_with(THYMBRA, &self.root, args, stdin).wait()
     }
 
-    fn spawn_with(&self, program: &str, cwd: &Path, args: &[&str], stdin: Stdio) -> Pending {
-        let n = self.n.get() + 1;
-        self.n.set(n);
-        let stdout = self.dir.path().join(format!("out/{n}.stdout"));
-        let stderr = self.dir.path().join(format!("out/{n}.stderr"));
+    /// A command with the test's environment.
+    fn command(&self, program: &str, cwd: &Path, args: &[&str]) -> Command {
         let home = self.dir.path().join("home");
-        let child = Command::new(program)
-            .args(args)
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .current_dir(cwd)
             .env("THYMBRA_CONFIG_DIR", self.dir.path().join("config"))
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env_remove("THYMBRA_WORKSPACE")
             // Never the real OS keychain.
-            .env("THYMBRA_SECRET_STORE", "file")
+            .env("THYMBRA_SECRET_STORE", "file");
+        cmd
+    }
+
+    fn spawn_with(&self, program: &str, cwd: &Path, args: &[&str], stdin: Stdio) -> Pending {
+        let n = self.n.get() + 1;
+        self.n.set(n);
+        let stdout = self.dir.path().join(format!("out/{n}.stdout"));
+        let stderr = self.dir.path().join(format!("out/{n}.stderr"));
+        let child = self
+            .command(program, cwd, args)
             .stdin(stdin)
             .stdout(File::create(&stdout).unwrap())
             .stderr(File::create(&stderr).unwrap())
@@ -386,6 +393,53 @@ fn two_commands_start_one_daemon() {
     w.thymbra(&["daemon", "stop"]).ok();
     let out = w.thymbra(&["daemon", "status"]).ok();
     assert!(out.stdout.contains("not running"), "{out:?}");
+}
+
+/// A command that starts the daemon ends when it is done, also when its
+/// output goes to pipes (`out=$(thymbra run x)`, an agent client talking to
+/// `thymbra mcp`): the daemon does not get the pipes, so the reader sees
+/// their end at once. On Windows it would, without `keep_standard_handles`.
+#[test]
+fn a_daemon_started_from_a_pipe_does_not_hold_it() {
+    let w = Ws::new();
+    w.write("wait.md", WAIT);
+    let mut child = w
+        .command(THYMBRA, &w.root, &["run", "wait"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Read both pipes to their end on threads, so a pipe kept open shows as
+    // a timeout and not as a test that never ends.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for mut pipe in [
+        Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
+        Box::new(child.stderr.take().unwrap()),
+    ] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+    }
+    let started = Instant::now();
+    let first = rx.recv_timeout(Duration::from_secs(30));
+    let second = rx.recv_timeout(Duration::from_secs(5));
+    let (Ok(a), Ok(b)) = (first, second) else {
+        panic!("a pipe stayed open after {:?}", started.elapsed());
+    };
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success(), "{a}\n{b}");
+    assert!(
+        a.contains("Started run ") || b.contains("Started run "),
+        "{a}\n{b}"
+    );
+    // The daemon goes on.
+    let status = w.thymbra(&["daemon", "status"]).ok().stdout;
+    assert!(status.contains("The daemon is running"), "{status}");
+    assert!(status.contains("open runs  1"), "{status}");
 }
 
 /// The skeleton's failure check: the core dies during a shell step. The

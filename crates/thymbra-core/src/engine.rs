@@ -9,6 +9,8 @@
 //! - one [`RunMachine`] per open run, whose [`Effect`]s it carries out:
 //!   running plugin steps, killing them, announcing notices;
 //! - procedure approvals, from the user config folder (ADR-004);
+//! - agents' claims, plans and results ([`Engine::claim_step`] and the
+//!   methods after it, ADR-012), which `thymbra mcp` forwards;
 //! - `git.auto_commit`: a commit after each run (ADR-009).
 //!
 //! Subscribers hear every event written ([`Engine::subscribe`]) and, on a
@@ -31,20 +33,21 @@ use ulid::Ulid;
 
 use crate::approvals::{ApprovalError, ApprovalStore};
 use crate::clock::Clock;
+use crate::duration::Duration;
 use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::output::{LiveLines, Output};
 use crate::plugins::shell::{self, PrepareError};
 use crate::plugins::trust::{TrustError, Trusted};
 use crate::plugins::{git, http, manifest, mcp, notify, webhook};
-use crate::procedure::BUILTIN_PLUGINS;
+use crate::procedure::{BUILTIN_PLUGINS, Capabilities, PlanApproval};
 use crate::run::{
-    self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, TrustCheck,
-    new_header, resolve_inputs,
+    self, Command, Effect, InputError, Notice, Outcome, Plan, RunMachine, RunSetup, StepStatus,
+    TrustCheck, new_header, resolve_inputs,
 };
 use crate::runlog::{
     Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, RunLogWriter, Trigger,
-    WriteError, store,
+    Values, WaitReason, WriteError, store,
 };
 use crate::scheduler::{Action, ProcedureSchedule, RunInfo, RunPhase};
 use crate::secrets::SecretError;
@@ -99,6 +102,31 @@ pub struct Finished {
     pub outcome: Outcome,
     /// An external plugin's `readOnlyHint` for the step's tool.
     pub read_only: Option<bool>,
+}
+
+/// A step of an open run that waits for an agent (ADR-012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentStep {
+    pub run_id: Ulid,
+    pub procedure_id: String,
+    pub step: String,
+    pub title: String,
+}
+
+/// What an agent gets when it claims a step (ADR-012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Claim {
+    /// The lease: the agent sends it with each later call for the step.
+    pub lease: String,
+    /// The claim ends here without a heartbeat.
+    pub lease_until: Timestamp,
+    /// How often to send one (`[agents] heartbeat`).
+    pub heartbeat: Duration,
+    /// The step's description with its `${{ … }}` filled in.
+    pub task: String,
+    /// The step's capabilities: the plan must stay inside them.
+    pub capabilities: Capabilities,
+    pub plan_approval: PlanApproval,
 }
 
 /// A `git.auto_commit` after a run ended (ADR-009).
@@ -406,6 +434,7 @@ impl Engine {
             defaults: self.ws.config.defaults.clone(),
             header,
             trust: self.trust_check(),
+            agents: self.ws.config.agents.clone(),
         };
         let sink = RunSink {
             run_id: info.run_id,
@@ -536,6 +565,136 @@ impl Engine {
         self.apply_effects(run_id, effects);
         self.check_end(run_id);
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Agents (ADR-012, ADR-004): what `thymbra mcp` forwards. None of these
+    // is a person's decision.
+
+    /// The steps of open runs that wait for an agent, oldest run first.
+    pub fn agent_steps(&self) -> Vec<AgentStep> {
+        let mut out = Vec::new();
+        for (run_id, r) in &self.runs {
+            let Some(m) = &r.machine else {
+                continue;
+            };
+            for (id, st) in &m.state().steps {
+                let StepStatus::Waiting {
+                    reason: WaitReason::NeedsAgent,
+                    ..
+                } = st.status
+                else {
+                    continue;
+                };
+                let title = m
+                    .procedure()
+                    .steps
+                    .iter()
+                    .find(|s| &s.id == id)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_default();
+                out.push(AgentStep {
+                    run_id: *run_id,
+                    procedure_id: r.setup.header.procedure_id.clone(),
+                    step: id.clone(),
+                    title,
+                });
+            }
+        }
+        out
+    }
+
+    /// Agent `agent` (its client name) claims `step` of run `run`.
+    pub fn claim_step(&mut self, run: &str, step: &str, agent: &str) -> Result<Claim> {
+        let token = new_lease_token();
+        let heartbeat = self.ws.config.agents.heartbeat;
+        self.with_machine(run, |m, sink, now| {
+            let (lease_until, effects) = m.claim(sink, now, step, agent, token.clone())?;
+            let claim = Claim {
+                lease: token,
+                lease_until,
+                heartbeat,
+                task: m.agent_task(step).unwrap_or_default(),
+                capabilities: m.step_capabilities(step).cloned().unwrap_or_default(),
+                plan_approval: m.procedure().plan_approval,
+            };
+            Ok((claim, effects))
+        })
+    }
+
+    /// The agent with `lease` is still at work on `step`. Returns when its
+    /// lease ends now.
+    pub fn heartbeat(&mut self, run: &str, step: &str, lease: &str) -> Result<Timestamp> {
+        self.with_machine(run, |m, _, now| {
+            Ok((m.heartbeat(now, step, lease)?, Vec::new()))
+        })
+    }
+
+    /// The agent with `lease` submits its plan for `step`. Returns whether
+    /// it was approved at once: `plan_approval: once` and the plan approved
+    /// last time covers it. Otherwise it waits for a person.
+    pub fn submit_plan(
+        &mut self,
+        run: &str,
+        step: &str,
+        lease: &str,
+        plan: serde_json::Value,
+    ) -> Result<bool> {
+        let plan = Plan::from_value(plan).map_err(run::EngineError::BadPlan)?;
+        let approvals = self.approvals.clone();
+        self.with_machine(run, |m, sink, now| {
+            let stored = match m.procedure().plan_approval {
+                PlanApproval::Once => approvals.stored_plan(&m.header().procedure_id, step),
+                PlanApproval::PerRun => None,
+            };
+            let effects = m.submit_plan(sink, now, step, lease, &plan, stored.as_ref())?;
+            let started = m
+                .state()
+                .step(step)
+                .is_some_and(|s| s.status == StepStatus::Running);
+            Ok((started, effects))
+        })
+    }
+
+    /// The agent with `lease` finished `step` with `outputs`.
+    pub fn complete_step(
+        &mut self,
+        run: &str,
+        step: &str,
+        lease: &str,
+        outputs: Values,
+    ) -> Result<()> {
+        self.with_machine(run, |m, sink, now| {
+            Ok(((), m.agent_complete(sink, now, step, lease, outputs)?))
+        })
+    }
+
+    /// The agent with `lease` gives up on `step`; `message` says why.
+    pub fn fail_step(&mut self, run: &str, step: &str, lease: &str, message: String) -> Result<()> {
+        self.with_machine(run, |m, sink, now| {
+            Ok(((), m.agent_fail(sink, now, step, lease, message)?))
+        })
+    }
+
+    /// Calls `f` with the machine of open run `run` (its id or the start of
+    /// it), then carries out the effects it returns.
+    fn with_machine<T>(
+        &mut self,
+        run: &str,
+        f: impl FnOnce(
+            &mut RunMachine,
+            &mut RunSink,
+            Timestamp,
+        ) -> std::result::Result<(T, Vec<Effect>), run::EngineError>,
+    ) -> Result<T> {
+        let now = self.clock.now();
+        let run_id = self.find_open(run)?;
+        let r = self.runs.get_mut(&run_id).expect("found");
+        let machine = r.machine.as_mut().ok_or(Error::NotStarted(run_id))?;
+        let (value, effects) = f(machine, &mut r.sink, now)?;
+        self.apply_effects(run_id, effects);
+        self.check_end(run_id);
+        Ok(value)
     }
 
     /// Trusts plugin `id` as its folder is now (ADR-014); steps waiting for
@@ -826,6 +985,7 @@ impl Engine {
             defaults: self.ws.config.defaults.clone(),
             header,
             trust: self.trust_check(),
+            agents: self.ws.config.agents.clone(),
         };
         self.runs.insert(
             run_id,
@@ -943,6 +1103,22 @@ impl Engine {
                 }
                 Effect::Notify(n) => self.notice(run_id, EngineNotice::Run(n)),
                 Effect::Remind { step } => self.notice(run_id, EngineNotice::Remind { step }),
+                Effect::RememberPlan { step, plan } => {
+                    let procedure_id = self
+                        .runs
+                        .get(&run_id)
+                        .map(|r| r.setup.header.procedure_id.clone())
+                        .unwrap_or_default();
+                    let now = self.clock.now();
+                    if let Err(e) = self
+                        .approvals
+                        .remember_plan(&procedure_id, &step, &plan, now)
+                    {
+                        self.problem(format!(
+                            "run {run_id}: the approved plan of `{step}` was not kept: {e}"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1280,6 +1456,19 @@ impl Engine {
         let _ = self.events.send(EngineEvent::Problem(message.clone()));
         self.problems.push(message);
     }
+}
+
+/// A new agent lease: 32 random bytes as hex. It is given to the agent only
+/// and never written down.
+fn new_lease_token() -> String {
+    let mut bytes = [0u8; 32];
+    // Without the OS's randomness the token is still unique (a new ULID's
+    // random part each time), only easier to guess; it guards against a
+    // mix-up between agents, not against the user.
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes[..16].copy_from_slice(&Ulid::generate().random().to_be_bytes()[..16]);
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A new run id whose time part is `now` (ULIDs sort by time).

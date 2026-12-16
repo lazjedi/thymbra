@@ -20,7 +20,8 @@ use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::endpoint::{DaemonFile, Endpoint};
 use thymbra_faces::notify::{Notification, Notifier};
 use thymbra_faces::protocol::{
-    Call, DaemonStatus, Hello, ProcedureInfo, RunInfo, RunSummary, Started, code,
+    AgentStepInfo, Call, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PlanInfo, ProcedureInfo,
+    RunInfo, RunSummary, Started, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
@@ -219,6 +220,122 @@ async fn requests_over_ipc() {
     let status: DaemonStatus = c.call(Call::Status).await.unwrap();
     assert_eq!(status.pid, std::process::id());
     assert_eq!(status.open_runs, 0);
+
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+const THINK: &str = "---\nthymbra: 1\nid: think\n---\n# Think\n\n## Ponder\n\nThink it over.\n\n```step\nid: ponder\nexecutor: agent\n```\n";
+
+/// What `thymbra mcp` forwards for an agent (ADR-012), with a person's
+/// approval of the plan in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_over_ipc() {
+    let w = World::new();
+    std::fs::write(w.ws.root().join("procedures/think.md"), THINK).unwrap();
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    let started: Started = c
+        .call(Call::StartRun {
+            procedure: "think".into(),
+            inputs: Default::default(),
+        })
+        .await
+        .unwrap();
+    let run = started.run_id.to_string();
+
+    let steps: Vec<AgentStepInfo> = c.call(Call::ListAgentSteps).await.unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].step, "ponder");
+    let claim: ClaimInfo = c
+        .call(Call::ClaimStep {
+            run: run.clone(),
+            step: "ponder".into(),
+            agent: "claude-code".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(claim.task.trim(), "Think it over.");
+    assert_eq!(claim.heartbeat_seconds, 60);
+    assert_eq!(claim.plan_approval, "per_run");
+    assert!(claim.capabilities.plugins.is_empty());
+
+    // A plan that asks for more than the step may: refused.
+    let wide = serde_json::json!({"summary": "s", "calls": [{"plugin": "shell", "tool": "run", "command": "ls"}]});
+    let e = c
+        .call::<Value>(Call::SubmitPlan {
+            run: run.clone(),
+            step: "ponder".into(),
+            lease: claim.lease.clone(),
+            plan: wide,
+        })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("not in the capabilities"), "{e}");
+    let answer: PlanInfo = c
+        .call(Call::SubmitPlan {
+            run: run.clone(),
+            step: "ponder".into(),
+            lease: claim.lease.clone(),
+            plan: serde_json::json!({"summary": "Think, and call nothing"}),
+        })
+        .await
+        .unwrap();
+    assert!(!answer.approved);
+
+    // `show` has the plan; a person approves it.
+    let info: RunInfo = c.call(Call::GetRun { run: run.clone() }).await.unwrap();
+    let step = &info.steps[0];
+    assert_eq!(step.status, "waiting (needs_approval: plan)");
+    assert_eq!(step.agent.as_deref(), Some("claude-code"));
+    assert_eq!(
+        step.plan.as_ref().unwrap()["summary"],
+        "Think, and call nothing"
+    );
+    let () = c
+        .call(Call::Approve {
+            run: run.clone(),
+            step: "ponder".into(),
+        })
+        .await
+        .unwrap();
+
+    let lease: LeaseInfo = c
+        .call(Call::Heartbeat {
+            run: run.clone(),
+            step: "ponder".into(),
+            lease: claim.lease.clone(),
+        })
+        .await
+        .unwrap();
+    // The fake clock stands still: the lease ends where it did.
+    assert_eq!(lease.lease_until, claim.lease_until);
+    let e = c
+        .call::<Value>(Call::FailStep {
+            run: run.clone(),
+            step: "ponder".into(),
+            lease: "someone-else".into(),
+            message: "no".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(e), code::FAILED);
+    let outputs = [("answer".to_string(), serde_json::json!(42))]
+        .into_iter()
+        .collect();
+    let () = c
+        .call(Call::CompleteStep {
+            run: run.clone(),
+            step: "ponder".into(),
+            lease: claim.lease,
+            outputs,
+        })
+        .await
+        .unwrap();
+    let info: RunInfo = c.call(Call::GetRun { run }).await.unwrap();
+    assert_eq!(info.summary.status.as_deref(), Some("succeeded"));
+    assert_eq!(info.steps[0].outputs["answer"], 42);
+    assert!(info.steps[0].plan_approved);
 
     let _ = stop.send(());
     task.await.unwrap().unwrap();

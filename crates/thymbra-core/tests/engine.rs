@@ -1151,3 +1151,174 @@ with: {action: commit, message: m}
         format!("git.auto_commit: {err}")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Agent steps (ADR-012, ADR-004)
+
+fn notes() -> String {
+    r#"---
+thymbra: 1
+id: notes
+plan_approval: once
+inputs:
+  folder: {type: string, default: notes}
+capabilities:
+  read: [~/notes]
+  plugins: [http]
+  hosts: [api.example.com]
+---
+# Notes
+
+## Summarize
+
+Summarize the files in ${{ inputs.folder }}.
+
+```step
+id: sum
+executor: agent
+```
+"#
+    .to_string()
+}
+
+#[tokio::test]
+async fn an_agent_step_and_its_once_plan() {
+    let w = World::new(&[("notes.md", notes())], "2026-12-16T09:00:00Z");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("notes", Actor::Cli).unwrap();
+    let run = engine.start_run("notes", &IndexMap::new()).unwrap();
+    let r = run.to_string();
+    let waiting = engine.agent_steps();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (waiting[0].step.as_str(), waiting[0].title.as_str()),
+        ("sum", "Summarize")
+    );
+
+    let claim = engine.claim_step(&r, "sum", "claude-code").unwrap();
+    assert_eq!(claim.lease.len(), 64);
+    assert_eq!(claim.lease_until, ts("2026-12-16T09:05:00Z"));
+    assert_eq!(claim.heartbeat.to_string(), "1m");
+    assert_eq!(claim.task.trim(), "Summarize the files in notes.");
+    assert_eq!(claim.capabilities.hosts, ["api.example.com"]);
+    assert!(engine.agent_steps().is_empty());
+
+    // A plan that cannot be read writes nothing; a good one waits for a person.
+    let bad = engine.submit_plan(&r, "sum", &claim.lease, json!({"summary": "x", "extra": 1}));
+    assert!(
+        matches!(
+            bad,
+            Err(Error::Run(thymbra_core::run::EngineError::BadPlan(_)))
+        ),
+        "{bad:?}"
+    );
+    let plan = json!({
+        "summary": "Read the notes",
+        "calls": [{"plugin": "http", "tool": "request", "hosts": ["api.example.com"]}],
+        "paths": {"read": ["~/notes"]}
+    });
+    assert!(!engine.submit_plan(&r, "sum", &claim.lease, plan).unwrap());
+    assert!(engine.heartbeat(&r, "sum", "not-the-lease").is_err());
+
+    // Approved by a person: kept for the next runs (`plan_approval: once`).
+    let approve = Command::Approve {
+        step: "sum".into(),
+        by: Actor::Cli,
+    };
+    engine.command(&r, approve).unwrap();
+    let kept = w.approvals.stored_plan("notes", "sum").unwrap();
+    assert_eq!(kept.summary, "Read the notes");
+
+    w.clock.set(ts("2026-12-16T09:04:00Z"));
+    let until = engine.heartbeat(&r, "sum", &claim.lease).unwrap();
+    assert_eq!(until, ts("2026-12-16T09:09:00Z"));
+    let outputs = [("summary".to_string(), json!("Three notes"))]
+        .into_iter()
+        .collect();
+    engine
+        .complete_step(&r, "sum", &claim.lease, outputs)
+        .unwrap();
+    assert_eq!(engine.open_runs().count(), 0);
+
+    // The next run's plan is inside the kept one: it starts at once.
+    let run2 = engine.start_run("notes", &IndexMap::new()).unwrap();
+    let r2 = run2.to_string();
+    let claim = engine.claim_step(&r2, "sum", "claude-code").unwrap();
+    let narrower =
+        json!({"summary": "Read this year's notes", "paths": {"read": ["~/notes/2026"]}});
+    assert!(
+        engine
+            .submit_plan(&r2, "sum", &claim.lease, narrower)
+            .unwrap()
+    );
+    assert_eq!(step_status(&engine, run2, "sum"), StepStatus::Running);
+
+    // Its lease runs out. The plan has no calls, so it only reads, and another
+    // agent may claim the step (ADR-012, ADR-018).
+    w.clock.set(ts("2026-12-16T09:09:00Z"));
+    assert_eq!(engine.next_wake(), Some(ts("2026-12-16T09:09:00Z")));
+    engine.tick();
+    assert!(matches!(
+        step_status(&engine, run2, "sum"),
+        StepStatus::Waiting {
+            reason: WaitReason::NeedsAgent,
+            ..
+        }
+    ));
+    assert!(
+        engine
+            .fail_step(&r2, "sum", &claim.lease, "late".into())
+            .is_err()
+    );
+    let claim = engine.claim_step(&r2, "sum", "another-agent").unwrap();
+    engine
+        .fail_step(&r2, "sum", &claim.lease, "the notes folder is empty".into())
+        .unwrap();
+    assert_eq!(engine.open_runs().count(), 0);
+
+    let scan = w.scan();
+    let stored = scan
+        .runs
+        .iter()
+        .find(|s| s.log.header.run_id == run2)
+        .unwrap();
+    let (_, state) = views::run_state(stored).unwrap();
+    assert_eq!(state.status(), RunStatus::Failed);
+    let sum = state.step("sum").unwrap();
+    assert_eq!(sum.status, StepStatus::Failed(FailReason::AgentFailed));
+    assert_eq!(sum.attempt, 2);
+    let types: Vec<&str> = stored
+        .log
+        .events
+        .iter()
+        .map(|r| r.event.type_name())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "run_started",
+            "step_waiting",
+            "step_claimed",
+            "plan_submitted",
+            "approved",
+            "step_started",
+            "claim_expired",
+            "step_waiting",
+            "step_claimed",
+            "step_failed",
+            "run_failed"
+        ]
+    );
+    let by_stored = stored.log.events.iter().any(|r| {
+        matches!(
+            r.event,
+            Event::Approved {
+                what: ApprovalSubject::Plan,
+                by: Actor::Stored,
+                ..
+            }
+        )
+    });
+    assert!(by_stored);
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}

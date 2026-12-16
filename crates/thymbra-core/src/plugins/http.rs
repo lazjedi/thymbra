@@ -207,19 +207,22 @@ fn parse_url(u: &str, hosts: &[String]) -> Result<Url, String> {
     Ok(url)
 }
 
-/// `url`'s host is one of `hosts`: the same name, in any case, without a
-/// port. IPv6 addresses may be written with or without brackets.
+/// `url`'s host is one of `hosts` ([`same_host`]).
 pub fn host_allowed(url: &Url, hosts: &[String]) -> bool {
+    url.host_str()
+        .is_some_and(|h| hosts.iter().any(|x| same_host(x, h)))
+}
+
+/// Two host names are the same: in any case, without a port. IPv6
+/// addresses may be written with or without brackets.
+pub fn same_host(a: &str, b: &str) -> bool {
     let norm = |h: &str| {
         h.trim_start_matches('[')
             .trim_end_matches(']')
             .trim_end_matches('.')
             .to_ascii_lowercase()
     };
-    url.host_str().is_some_and(|h| {
-        let h = norm(h);
-        hosts.iter().any(|x| norm(x) == h)
-    })
+    norm(a) == norm(b)
 }
 
 /// A header's value as written: text, a number or a bool.

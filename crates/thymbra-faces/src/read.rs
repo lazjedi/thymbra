@@ -77,6 +77,9 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
                         outputs: s.outputs.clone(),
                         message: s.message.clone(),
                         output_file: s.output_file.clone(),
+                        agent: s.agent.clone(),
+                        plan: s.plan.clone(),
+                        plan_approved: s.plan_approved,
                     })
                 })
                 .collect();
@@ -197,9 +200,8 @@ fn step_status(s: &StepStatus) -> String {
             Some(what) => format!("waiting ({}: {})", snake(reason), snake(what)),
             None => format!("waiting ({})", snake(reason)),
         },
-        StepStatus::Claimed { agent, lease_until } => {
-            format!("claimed by {agent} until {lease_until}")
-        }
+        // Not `lease_until`: heartbeats move it, and only the daemon knows.
+        StepStatus::Claimed { agent, .. } => format!("claimed by {agent}"),
         StepStatus::RetryScheduled { at } => format!("retry at {at}"),
         StepStatus::Succeeded => "succeeded".into(),
         StepStatus::Failed(reason) => format!("failed ({})", snake(reason)),

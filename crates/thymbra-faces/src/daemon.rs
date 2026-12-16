@@ -24,6 +24,7 @@ use thymbra_core::clock::Clock;
 use thymbra_core::engine::{self, Engine, EngineEvent, Job, Subscriptions};
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::webhook;
+use thymbra_core::procedure::PlanApproval;
 use thymbra_core::run::{self, Command};
 use thymbra_core::runlog::Actor;
 use thymbra_core::secrets::SecretStore;
@@ -36,7 +37,8 @@ use crate::endpoint::{DaemonFile, Endpoint};
 use crate::http;
 use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
-    Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, TrustedPlugin, VERSION, code,
+    AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
+    PlanInfo, Request, Response, Started, TrustedPlugin, VERSION, code,
 };
 use crate::read;
 
@@ -129,7 +131,9 @@ impl From<engine::Error> for Failure {
         use engine::Error as E;
         let kind = match &e {
             E::Find(FindError::NotFound(_)) | E::UnknownProcedure(_) => FailureKind::NotFound,
-            E::Find(FindError::Ambiguous(_)) | E::Input(_) => FailureKind::BadRequest,
+            E::Find(FindError::Ambiguous(_))
+            | E::Input(_)
+            | E::Run(run::EngineError::BadPlan(_)) => FailureKind::BadRequest,
             E::Run(run::EngineError::NotAllowed(_) | run::EngineError::Stale { .. })
             | E::Ended(_)
             | E::NotStarted(_) => FailureKind::Conflict,
@@ -641,6 +645,65 @@ fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Resu
             })
             .map_err(Failure::from),
         Call::Reload => done(engine.reload()),
+        Call::ListAgentSteps => {
+            let steps: Vec<AgentStepInfo> = engine
+                .agent_steps()
+                .into_iter()
+                .map(|s| AgentStepInfo {
+                    run_id: s.run_id,
+                    procedure_id: s.procedure_id,
+                    step: s.step,
+                    title: s.title,
+                })
+                .collect();
+            Ok(to_value(&steps))
+        }
+        Call::ClaimStep { run, step, agent } => {
+            let c = engine.claim_step(&run, &step, &agent)?;
+            let caps = c.capabilities;
+            Ok(to_value(&ClaimInfo {
+                lease: c.lease,
+                lease_until: c.lease_until,
+                heartbeat_seconds: c.heartbeat.as_secs(),
+                task: c.task,
+                capabilities: CapabilitiesInfo {
+                    read: caps.read,
+                    write: caps.write,
+                    hosts: caps.hosts,
+                    plugins: caps.plugins,
+                    secrets: caps.secrets,
+                },
+                plan_approval: match c.plan_approval {
+                    PlanApproval::PerRun => "per_run".into(),
+                    PlanApproval::Once => "once".into(),
+                },
+            }))
+        }
+        Call::Heartbeat { run, step, lease } => {
+            let lease_until = engine.heartbeat(&run, &step, &lease)?;
+            Ok(to_value(&LeaseInfo { lease_until }))
+        }
+        Call::SubmitPlan {
+            run,
+            step,
+            lease,
+            plan,
+        } => {
+            let approved = engine.submit_plan(&run, &step, &lease, plan)?;
+            Ok(to_value(&PlanInfo { approved }))
+        }
+        Call::CompleteStep {
+            run,
+            step,
+            lease,
+            outputs,
+        } => done(engine.complete_step(&run, &step, &lease, outputs)),
+        Call::FailStep {
+            run,
+            step,
+            lease,
+            message,
+        } => done(engine.fail_step(&run, &step, &lease, message)),
         other => Err(Failure::new(
             FailureKind::Internal,
             format!("`{other:?}` is not handled by the engine"),

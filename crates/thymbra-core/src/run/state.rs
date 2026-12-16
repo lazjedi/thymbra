@@ -108,8 +108,14 @@ pub struct StepState {
     pub before_approved: bool,
     /// Its untrusted plugin was allowed for the next attempt (ADR-014).
     pub plugin_approved: bool,
-    /// The plan an agent submitted (ADR-004).
+    /// The plan the agent that holds the step submitted (ADR-004).
     pub plan: Option<serde_json::Value>,
+    /// `plan` was approved: the step runs with it as its permission.
+    pub plan_approved: bool,
+    /// The agent that holds the step (ADR-012), from `step_claimed` until
+    /// the step no longer waits on that agent's work: it ended, its result
+    /// waits for review, or the claim expired.
+    pub agent: Option<String>,
     /// When the status last changed.
     pub since: Option<Timestamp>,
 }
@@ -126,6 +132,8 @@ impl Default for StepState {
             before_approved: false,
             plugin_approved: false,
             plan: None,
+            plan_approved: false,
+            agent: None,
             since: None,
         }
     }
@@ -251,6 +259,9 @@ impl RunState {
         let at = rec.at;
 
         let set = |st: &mut StepState, status: StepStatus| {
+            if !holds_claim(&status) {
+                st.agent = None;
+            }
             st.status = status;
             st.since = Some(at);
         };
@@ -316,20 +327,28 @@ impl RunState {
                         lease_until: *lease_until,
                     },
                 );
+                // A new claim starts without a plan.
+                st.agent = Some(agent.clone());
+                st.plan = None;
+                st.plan_approved = false;
             }
             Event::ClaimExpired { step: id, .. } => {
-                // A `step_waiting` event follows with the rule's outcome (ADR-012).
+                // A `step_waiting` event follows with the rule's outcome
+                // (ADR-012). Until then a person decides, so a log that ends
+                // here never lets another agent take the step by mistake.
                 let st = step_mut(&mut self.steps, id, rec)?;
                 set(
                     st,
                     StepStatus::Waiting {
-                        reason: WaitReason::NeedsAgent,
+                        reason: WaitReason::Interrupted,
                         what: None,
                     },
                 );
             }
             Event::PlanSubmitted { step: id, plan } => {
-                step_mut(&mut self.steps, id, rec)?.plan = Some(plan.clone())
+                let st = step_mut(&mut self.steps, id, rec)?;
+                st.plan = Some(plan.clone());
+                st.plan_approved = false;
             }
             Event::Approved { step: None, .. } | Event::Rejected { step: None, .. } => {
                 self.awaiting_procedure_approval = false;
@@ -343,6 +362,7 @@ impl RunState {
                 match what {
                     ApprovalSubject::Before => st.before_approved = true,
                     ApprovalSubject::Plugin => st.plugin_approved = true,
+                    ApprovalSubject::Plan => st.plan_approved = true,
                     _ => {}
                 }
             }
@@ -418,6 +438,20 @@ impl RunState {
         self.end_reason = reason;
         self.ended_at = Some(at);
     }
+}
+
+/// Whether an agent still holds a step in `status`: it plans, runs, or waits
+/// for a person to decide about its plan.
+fn holds_claim(status: &StepStatus) -> bool {
+    matches!(
+        status,
+        StepStatus::Claimed { .. }
+            | StepStatus::Running
+            | StepStatus::Waiting {
+                reason: WaitReason::NeedsApproval,
+                what: Some(ApprovalSubject::Plan | ApprovalSubject::PlanExtension),
+            }
+    )
 }
 
 /// The step an event is about, which must be one of the procedure's.
