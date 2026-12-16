@@ -42,6 +42,7 @@ heartbeat = "1m"
 
 [git]
 auto_commit = "off"         # "off" | "on_run_end" (ADR-009)
+push = false                # after an auto-commit, push to the upstream
 
 [notify.webhook]            # optional; absent = disabled
 url = "https://example.com/hook"  # or url_secret = "<secret name>"
@@ -64,6 +65,15 @@ The daemon reads `thymbra.toml` when it starts; a change applies once it is star
   ```
 
 - The daemon posts run changes one after another and waits at most 30 seconds for each. A failure is written to its log, masked; it is not retried.
+
+`[git]` keeps the workspace's history in git (ADR-009). With `auto_commit = "on_run_end"`, when a run ends the daemon:
+
+- stages and commits everything in the workspace folder but `.thymbra/` (`.gitignore` applies), with the message `Thymbra: <procedure id> <status> (run <run id>)`. The workspace may be a folder inside a larger repository: only the workspace folder is committed, and what the user staged elsewhere stays staged. When nothing changed, there is no commit;
+- with `push = true`, then runs `git push`: the current branch to its upstream, also when nothing changed (an earlier push may have failed). Credentials are git's own; git never asks (*Git steps* in `docs/spec/procedure-format.md`);
+- commits one run at a time, with the `plugin_timeout` default for all its git commands;
+- writes a failure (no git, not a repository, a failed commit or push) as a `warning` at the end of the run's log; the run's result stays as it was (`docs/spec/run-log.md`).
+
+Only runs that end while the daemon runs are committed this way; other files under `runs/` (e.g. `run_skipped` ones) go into the next commit.
 
 ## User settings
 

@@ -706,18 +706,29 @@ fn check_step(
     }
     // Built-in plugins use secrets in `with` themselves; external plugins get
     // secrets only through their manifest's `secret_env` (ADR-015). A
-    // notification is shown and sent away, so it never holds one.
-    let with_secrets = if executor.is_external_plugin() {
-        Some(NO_SECRETS_IN_EXTERNAL_WITH)
-    } else if executor.is_plugin("notify") {
-        Some(NO_SECRETS_IN_NOTIFY)
-    } else {
-        None
+    // notification is shown and sent away, so it never holds one; in a git
+    // step only `token` may: anything else ends up in the repository.
+    let with_secrets = |name: &str| {
+        if executor.is_external_plugin() {
+            Some(NO_SECRETS_IN_EXTERNAL_WITH)
+        } else if executor.is_plugin("notify") {
+            Some(NO_SECRETS_IN_NOTIFY)
+        } else if executor.is_plugin("git") && name != "token" {
+            Some(NO_SECRETS_IN_GIT)
+        } else {
+            None
+        }
     };
     for (name, value) in &raw.with {
         let line = at(value.referenced.line());
         for s in interp::strings_in(&value.value) {
-            refs.template(d, line, &format!("{}.{name}", f("with")), s, with_secrets);
+            refs.template(
+                d,
+                line,
+                &format!("{}.{name}", f("with")),
+                s,
+                with_secrets(name),
+            );
         }
     }
     // The built-in plugins' arguments.
@@ -732,6 +743,10 @@ fn check_step(
             crate::plugins::http::check_with(&with, hosts)
         }
         Some("notify") => crate::plugins::notify::check_with(&with),
+        Some("git") => {
+            let write = capabilities.as_ref().map_or(&ceiling.write, |c| &c.write);
+            crate::plugins::git::check_with(&with, write)
+        }
         _ => Vec::new(),
     };
     for p in problems {
@@ -799,8 +814,8 @@ fn applies(executor: &Executor, field: &str) -> bool {
     match field {
         "choice" | "remind_after" => *executor == Executor::Human,
         "idempotent" | "retry" | "capabilities" => plugin || *executor == Executor::Agent,
-        // A notification never holds secrets; `http` and `notify` start no
-        // program, so they have no environment.
+        // A notification never holds secrets. `http` and `notify` start no
+        // program; `git` is started by the core, with its own environment.
         "secrets" => plugin && !executor.is_plugin("notify"),
         "env" => shell || external,
         "run" | "shell" => shell,
@@ -928,6 +943,7 @@ const NO_SECRETS_IN_EXTERNAL_WITH: &str =
 const NO_SECRETS_FOR_AGENTS: &str = "an agent's task text never contains secrets";
 const NO_SECRETS_IN_NOTIFY: &str =
     "a notification is shown on screen, sent to the webhook and logged, so it never holds a secret";
+const NO_SECRETS_IN_GIT: &str = "in a plugin:git step only `token` may hold a secret: the other arguments end up in the repository or its log";
 
 /// Checks `${{ … }}` references in one field of one step.
 struct RefScope<'a> {

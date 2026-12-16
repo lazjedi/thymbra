@@ -7,8 +7,9 @@
 //! - one [`ProcedureSchedule`] per scheduled procedure, whose [`Action`]s it
 //!   carries out: creating run files, appending events, starting runs;
 //! - one [`RunMachine`] per open run, whose [`Effect`]s it carries out:
-//!   running `plugin:shell` steps, killing them, announcing notices;
-//! - procedure approvals, from the user config folder (ADR-004).
+//!   running plugin steps, killing them, announcing notices;
+//! - procedure approvals, from the user config folder (ADR-004);
+//! - `git.auto_commit`: a commit after each run (ADR-009).
 //!
 //! It is one value used by one task at a time (an actor): the IPC layer sends
 //! it [`Job`]s, [`Engine::serve`] runs them between timer ticks and finished
@@ -30,7 +31,7 @@ use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::shell::{self, PrepareError};
 use crate::plugins::trust::{TrustError, Trusted};
-use crate::plugins::{http, manifest, mcp, notify, webhook};
+use crate::plugins::{git, http, manifest, mcp, notify, webhook};
 use crate::procedure::BUILTIN_PLUGINS;
 use crate::run::{
     self, Command, Effect, InputError, Notice, Outcome, RunMachine, RunSetup, TrustCheck,
@@ -43,7 +44,9 @@ use crate::runlog::{
 use crate::scheduler::{Action, ProcedureSchedule, RunInfo, RunPhase};
 use crate::secrets::SecretError;
 use crate::views::{self, FindError};
-use crate::workspace::{LockError, ProcedureSet, Workspace, WorkspaceError, WorkspaceLock};
+use crate::workspace::{
+    AutoCommit, LockError, ProcedureSet, Workspace, WorkspaceError, WorkspaceLock,
+};
 
 /// How often [`Engine::serve`] reads the procedure files again. The longest
 /// it sleeps is [`MAX_SLEEP`], so a clock that jumps (sleep, NTP) is noticed
@@ -91,6 +94,15 @@ pub struct Finished {
     pub outcome: Outcome,
     /// An external plugin's `readOnlyHint` for the step's tool.
     pub read_only: Option<bool>,
+}
+
+/// A `git.auto_commit` after a run ended (ADR-009).
+#[derive(Debug)]
+pub struct Committed {
+    pub run_id: Ulid,
+    /// The new commit's id, `None` when nothing changed; or why it failed,
+    /// which goes into the run's log as a `warning`.
+    pub result: std::result::Result<Option<String>, String>,
 }
 
 /// What subscribers hear: every event written, and notices for people.
@@ -202,6 +214,13 @@ pub struct Engine {
     runs: BTreeMap<Ulid, OpenRun>,
     done_tx: mpsc::UnboundedSender<Finished>,
     done_rx: mpsc::UnboundedReceiver<Finished>,
+    git_tx: mpsc::UnboundedSender<Committed>,
+    git_rx: mpsc::UnboundedReceiver<Committed>,
+    /// Ended runs whose auto-commit is running: their log takes a warning
+    /// when it fails.
+    committing: HashMap<Ulid, RunSink>,
+    /// One auto-commit at a time.
+    git_turn: Arc<tokio::sync::Mutex<()>>,
     events: broadcast::Sender<EngineEvent>,
     home: Option<PathBuf>,
     /// The run's `tz` when the procedure has none (manual runs).
@@ -229,6 +248,7 @@ impl Engine {
         let lock = ws.lock()?;
         let procedures = ws.load_procedures()?;
         let (done_tx, done_rx) = mpsc::unbounded_channel();
+        let (git_tx, git_rx) = mpsc::unbounded_channel();
         // Keeps what `open` itself announces until someone takes it.
         let (events, early) = broadcast::channel(1024);
         let fallback_tz = jiff::tz::TimeZone::system()
@@ -245,6 +265,10 @@ impl Engine {
             runs: BTreeMap::new(),
             done_tx,
             done_rx,
+            git_tx,
+            git_rx,
+            committing: HashMap::new(),
+            git_turn: Arc::new(tokio::sync::Mutex::new(())),
             events,
             home: std::env::home_dir(),
             fallback_tz,
@@ -640,6 +664,29 @@ impl Engine {
         self.check_end(f.run_id);
     }
 
+    /// Waits for the next `git.auto_commit` to end. Pass the result to
+    /// [`Engine::on_committed`].
+    pub async fn next_committed(&mut self) -> Committed {
+        self.git_rx.recv().await.expect("the engine holds a sender")
+    }
+
+    /// Records how an auto-commit ended: a failure becomes a `warning` at the
+    /// end of the run's log (it already ended; the log replays the same).
+    pub fn on_committed(&mut self, c: Committed) {
+        let Some(mut sink) = self.committing.remove(&c.run_id) else {
+            return;
+        };
+        if let Err(message) = c.result {
+            let event = Event::Warning {
+                step: None,
+                message: format!("git.auto_commit: {message}"),
+            };
+            if let Err(e) = sink.append(self.clock.now(), event) {
+                self.problem(format!("run {}: {e}", c.run_id));
+            }
+        }
+    }
+
     /// The daemon's loop: runs jobs, records finished steps, ticks on time
     /// and reloads procedures, until `jobs` is closed.
     pub async fn serve(mut self, mut jobs: mpsc::Receiver<Job>) {
@@ -661,6 +708,7 @@ impl Engine {
                     None => break,
                 },
                 Some(f) = self.done_rx.recv() => self.on_finished(f),
+                Some(c) = self.git_rx.recv() => self.on_committed(c),
                 _ = tokio::time::sleep(wait) => self.tick(),
                 _ = reload.tick() => {
                     if let Err(e) = self.reload() {
@@ -1012,6 +1060,23 @@ impl Engine {
                     finish(outcome, None);
                 });
             }
+            Some("git") => match git::prepare(
+                &step,
+                &caps.write,
+                &lookup,
+                self.home.as_deref(),
+                self.ws.root(),
+            ) {
+                Err(e) => finish(prepared(e), None),
+                Ok(call) => {
+                    let (kill, cancel) = oneshot::channel();
+                    r.kills.insert(step.id.clone(), kill);
+                    tokio::spawn(async move {
+                        let outcome = git::execute(&call, &file, timeout, &masker, cancel).await;
+                        finish(outcome, None);
+                    });
+                }
+            },
             Some(id) if BUILTIN_PLUGINS.contains(&id) => finish(
                 failed(
                     FailReason::ToolError,
@@ -1062,22 +1127,46 @@ impl Engine {
         }
     }
 
-    /// Removes a run that has ended and lets its schedule go on.
+    /// Removes a run that has ended, starts its auto-commit and lets its
+    /// schedule go on.
     fn check_end(&mut self, run_id: Ulid) {
-        let ended = self
+        let status = self
             .runs
             .get(&run_id)
             .and_then(|r| r.machine.as_ref())
-            .is_some_and(|m| m.state().is_terminal());
-        if !ended {
+            .map(|m| m.state().status());
+        if !status.is_some_and(|s| s.is_terminal()) {
             return;
         }
         let r = self.runs.remove(&run_id).expect("checked");
         let procedure_id = r.setup.header.procedure_id.clone();
+        if self.ws.config.git.auto_commit == AutoCommit::OnRunEnd {
+            let status = status.expect("checked").as_str();
+            let message = format!("Thymbra: {procedure_id} {status} (run {run_id})");
+            self.auto_commit(run_id, message, r.sink);
+        }
         if let Some(s) = self.schedules.get_mut(&procedure_id) {
             let actions = s.run_ended(run_id);
             self.apply_actions(&procedure_id, actions);
         }
+    }
+
+    /// Commits the workspace after `run_id` ended, in a task, one commit at a
+    /// time; the result arrives through [`Engine::next_committed`]. `sink`
+    /// stays open for a warning.
+    fn auto_commit(&mut self, run_id: Ulid, message: String, sink: RunSink) {
+        let root = self.ws.root().to_path_buf();
+        let push = self.ws.config.git.push;
+        let timeout = self.ws.config.defaults.plugin_timeout.as_std();
+        let masker = sink.writer.masker().clone();
+        let turn = self.git_turn.clone();
+        let tx = self.git_tx.clone();
+        self.committing.insert(run_id, sink);
+        tokio::spawn(async move {
+            let _turn = turn.lock().await;
+            let result = git::auto_commit(&root, &message, push, timeout, &masker).await;
+            let _ = tx.send(Committed { run_id, result });
+        });
     }
 
     fn find_open(&self, query: &str) -> Result<Ulid> {

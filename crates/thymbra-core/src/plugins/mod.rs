@@ -1,9 +1,11 @@
-//! Plugins (ADR-005). Built in: [`shell`], [`http`] and [`notify`] (with
-//! [`webhook`], the workspace's webhook channel); `git` follows with step 6c.
+//! Plugins (ADR-005). Built in: [`shell`], [`http`], [`notify`] (with
+//! [`webhook`], the workspace's webhook channel) and [`git`] (also
+//! `git.auto_commit`).
 //! External plugins are MCP servers in `plugins/<id>/` with a manifest
 //! ([`manifest`]); [`mcp`] runs their steps, once a person trusted the plugin
 //! ([`trust`]).
 
+pub mod git;
 pub mod http;
 pub mod manifest;
 pub mod mcp;

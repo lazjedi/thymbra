@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::fs::File;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{read_lines, spawn_in_group};
@@ -222,42 +222,144 @@ pub async fn execute(
             );
         }
     };
-    let _ = file
+    let mut cancel = cancel;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let ran = run_program(cmd, &mut file, deadline, masker, &mut cancel).await;
+    let _ = file.flush().await;
+
+    match ran.exit {
+        Exit::Code(0) => {
+            let mut outputs = Values::new();
+            outputs.insert("exit_code".into(), 0.into());
+            if let Some(stdout) = ran.stdout {
+                outputs.insert("stdout".into(), stdout.into());
+            }
+            Outcome::Succeeded {
+                outputs,
+                output_file: file_name,
+            }
+        }
+        exit => {
+            let (reason, message) = exit.failure(&cmd.program, timeout);
+            failed(reason, message)
+        }
+    }
+}
+
+/// How a program run by [`run_program`] ended.
+#[derive(Debug)]
+pub(crate) enum Exit {
+    /// It could not be started.
+    NotStarted(std::io::Error),
+    Code(i32),
+    /// Ended by a signal (Unix).
+    Signal,
+    WaitFailed(std::io::Error),
+    /// The deadline passed; the process tree was killed.
+    TimedOut,
+    /// Cancelled; the process tree was killed.
+    Cancelled,
+}
+
+impl Exit {
+    /// The reason and message of a step that ended this way (not for code 0).
+    /// `timeout` is the step's, for the message.
+    pub(crate) fn failure(&self, program: &str, timeout: Duration) -> (FailReason, String) {
+        match self {
+            Exit::NotStarted(e) => (
+                FailReason::ToolError,
+                format!("cannot start `{program}`: {e}"),
+            ),
+            Exit::Code(code) => (
+                FailReason::ToolError,
+                format!("`{program}` exited with code {code}"),
+            ),
+            Exit::Signal => (
+                FailReason::ToolError,
+                format!("`{program}` was ended by a signal"),
+            ),
+            Exit::WaitFailed(e) => (
+                FailReason::ToolError,
+                format!("waiting for `{program}` failed: {e}"),
+            ),
+            Exit::TimedOut => (
+                FailReason::Timeout,
+                format!(
+                    "no result within {}s; the process tree was killed",
+                    timeout.as_secs()
+                ),
+            ),
+            Exit::Cancelled => (
+                FailReason::Cancelled,
+                "the run was cancelled; the process tree was killed".into(),
+            ),
+        }
+    }
+}
+
+/// What [`run_program`] saw.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    pub exit: Exit,
+    /// stdout, masked, without its last line break; `None` when it is longer
+    /// than [`STDOUT_OUTPUT_LIMIT`].
+    pub stdout: Option<String>,
+    /// The last line of output that is not blank (stdout or stderr), masked:
+    /// it often says why a program failed.
+    pub last_line: Option<String>,
+}
+
+/// Runs `cmd` once: writes `$ <command line>` and then its output (stdout
+/// and stderr in arrival order) to `out`, all masked. Kills the process tree
+/// when `deadline` passes or `cancel` fires (or its sender is dropped).
+/// Several programs can share one `out`, `deadline` and `cancel`, one after
+/// another; once `cancel` fired, do not run another.
+pub(crate) async fn run_program(
+    cmd: &ShellCommand,
+    out: &mut (dyn AsyncWrite + Unpin + Send),
+    deadline: tokio::time::Instant,
+    masker: &Masker,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Ran {
+    let _ = out
         .write_all(
             masker
                 .mask_str(&format!("$ {}\n", cmd.display()))
                 .as_bytes(),
         )
         .await;
-
     let mut child = match spawn(cmd) {
         Ok(c) => c,
         Err(e) => {
-            let _ = file.flush().await;
-            return failed(
-                FailReason::ToolError,
-                format!("cannot start `{}`: {e}", cmd.program),
-            );
+            return Ran {
+                exit: Exit::NotStarted(e),
+                stdout: None,
+                last_line: None,
+            };
         }
     };
 
-    // Both streams feed one channel; lines go to the file in arrival order.
+    // Both streams feed one channel; lines go to `out` in arrival order.
     let (tx, mut rx) = mpsc::channel::<(bool, String)>(256);
     let mut readers = Vec::new();
-    if let Some(out) = child.stdout().take() {
-        readers.push(tokio::spawn(read_lines(out, true, tx.clone())));
+    if let Some(o) = child.stdout().take() {
+        readers.push(tokio::spawn(read_lines(o, true, tx.clone())));
     }
-    if let Some(err) = child.stderr().take() {
-        readers.push(tokio::spawn(read_lines(err, false, tx.clone())));
+    if let Some(e) = child.stderr().take() {
+        readers.push(tokio::spawn(read_lines(e, false, tx.clone())));
     }
     drop(tx);
 
     let mut stdout = String::new();
     let mut stdout_too_long = false;
-    let mut write_line = |is_stdout: bool, line: String, file_buf: &mut Vec<u8>| {
+    let mut last_line = None;
+    let mut write_line = |is_stdout: bool, line: String, buf: &mut Vec<u8>| {
         let line = masker.mask_str(&line);
-        file_buf.extend_from_slice(line.as_bytes());
-        file_buf.push(b'\n');
+        buf.extend_from_slice(line.as_bytes());
+        buf.push(b'\n');
+        if !line.trim().is_empty() {
+            last_line = Some(line.trim().to_string());
+        }
         if is_stdout && !stdout_too_long {
             stdout.push_str(&line);
             stdout.push('\n');
@@ -265,40 +367,34 @@ pub async fn execute(
         }
     };
 
-    enum End {
-        Exited(std::io::Result<std::process::ExitStatus>),
-        TimedOut,
-        Cancelled,
-    }
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    let mut cancel = cancel;
+    let sleep = tokio::time::sleep_until(deadline);
+    tokio::pin!(sleep);
     let mut buf = Vec::new();
-    let end = loop {
+    let exit = loop {
         tokio::select! {
             line = rx.recv() => match line {
                 Some((is_stdout, line)) => {
                     write_line(is_stdout, line, &mut buf);
-                    let _ = file.write_all(&buf).await;
+                    let _ = out.write_all(&buf).await;
                     buf.clear();
                 }
                 // Both streams closed: wait for the exit below.
                 None => break None,
             },
-            status = child.wait() => break Some(End::Exited(status)),
-            _ = &mut deadline => break Some(End::TimedOut),
-            _ = &mut cancel => break Some(End::Cancelled),
+            status = child.wait() => break Some(exited(status)),
+            _ = &mut sleep => break Some(Exit::TimedOut),
+            _ = &mut *cancel => break Some(Exit::Cancelled),
         }
     };
-    let end = match end {
-        Some(end) => end,
+    let exit = match exit {
+        Some(exit) => exit,
         None => tokio::select! {
-            status = child.wait() => End::Exited(status),
-            _ = &mut deadline => End::TimedOut,
-            _ = &mut cancel => End::Cancelled,
+            status = child.wait() => exited(status),
+            _ = &mut sleep => Exit::TimedOut,
+            _ = &mut *cancel => Exit::Cancelled,
         },
     };
-    if matches!(end, End::TimedOut | End::Cancelled) {
+    if matches!(exit, Exit::TimedOut | Exit::Cancelled) {
         // Kill the group / job, not just the program (ADR-005).
         let _ = child.start_kill();
         let _ = child.wait().await;
@@ -314,49 +410,21 @@ pub async fn execute(
     for r in readers {
         r.abort();
     }
-    let _ = file.write_all(&buf).await;
-    let _ = file.flush().await;
+    let _ = out.write_all(&buf).await;
+    if stdout.ends_with('\n') {
+        stdout.pop();
+    }
+    Ran {
+        exit,
+        stdout: (!stdout_too_long).then_some(stdout),
+        last_line,
+    }
+}
 
-    match end {
-        End::TimedOut => failed(
-            FailReason::Timeout,
-            format!(
-                "no result within {}s; the process tree was killed",
-                timeout.as_secs()
-            ),
-        ),
-        End::Cancelled => failed(
-            FailReason::Cancelled,
-            "the run was cancelled; the process tree was killed".into(),
-        ),
-        End::Exited(Err(e)) => failed(
-            FailReason::ToolError,
-            format!("waiting for `{}` failed: {e}", cmd.program),
-        ),
-        End::Exited(Ok(status)) => match status.code() {
-            Some(0) => {
-                let mut outputs = Values::new();
-                outputs.insert("exit_code".into(), 0.into());
-                if !stdout_too_long {
-                    if stdout.ends_with('\n') {
-                        stdout.pop();
-                    }
-                    outputs.insert("stdout".into(), stdout.into());
-                }
-                Outcome::Succeeded {
-                    outputs,
-                    output_file: file_name,
-                }
-            }
-            Some(code) => failed(
-                FailReason::ToolError,
-                format!("`{}` exited with code {code}", cmd.program),
-            ),
-            None => failed(
-                FailReason::ToolError,
-                format!("`{}` was ended by a signal", cmd.program),
-            ),
-        },
+fn exited(status: std::io::Result<std::process::ExitStatus>) -> Exit {
+    match status {
+        Ok(s) => s.code().map_or(Exit::Signal, Exit::Code),
+        Err(e) => Exit::WaitFailed(e),
     }
 }
 

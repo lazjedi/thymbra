@@ -134,6 +134,8 @@ impl Default for AgentsSection {
 #[serde(default, deny_unknown_fields)]
 pub struct GitSection {
     pub auto_commit: AutoCommit,
+    /// After an auto-commit, push the branch to its upstream.
+    pub push: bool,
 }
 
 /// ADR-009: git history is optional and off by default.
@@ -650,6 +652,7 @@ mod tests {
         assert_eq!(c.agents.claim_lease.to_string(), "5m");
         assert_eq!(c.agents.heartbeat.to_string(), "1m");
         assert_eq!(c.git.auto_commit, AutoCommit::Off);
+        assert!(!c.git.push);
         assert_eq!(c.notify.webhook, None);
     }
 
@@ -672,6 +675,7 @@ heartbeat = "1m"
 
 [git]
 auto_commit = "on_run_end"
+push = true
 
 [notify.webhook]
 url = "https://example.com/hook"
@@ -686,6 +690,7 @@ events = ["waiting", "failed"]
         // Keys not set keep their default.
         assert_eq!(c.defaults.retry_backoff.to_string(), "30s");
         assert_eq!(c.git.auto_commit, AutoCommit::OnRunEnd);
+        assert!(c.git.push);
         let hook = c.notify.webhook.unwrap();
         assert_eq!(hook.url.as_deref(), Some("https://example.com/hook"));
         assert_eq!(hook.secret.as_deref(), Some("webhook_token"));

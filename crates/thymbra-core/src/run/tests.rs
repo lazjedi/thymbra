@@ -1118,3 +1118,26 @@ fn a_plugin_trusted_while_the_core_was_down_runs_on_resume() {
     )));
     assert_eq!(m.state().step("w").unwrap().status, StepStatus::Running);
 }
+
+/// `git.auto_commit` reports a failure after the run ended (ADR-009); no
+/// other event may follow the end.
+#[test]
+fn only_a_warning_may_follow_the_end() {
+    let (mut run, _) = Run::start(&procedure_src("", &[&shell("a", "")]));
+    run.ok(at(10), "a", 1, Values::new());
+    assert_eq!(run.status(), RunStatus::Succeeded);
+    let warning = Event::Warning {
+        step: None,
+        message: "git.auto_commit: no repository".into(),
+    };
+    run.log.append(at(20), warning).unwrap();
+    let state = RunState::replay(&run.setup.procedure, &run.log.records).unwrap();
+    assert_eq!(state.status(), RunStatus::Succeeded);
+    assert_eq!(
+        state.warnings.last().unwrap().message,
+        "git.auto_commit: no repository"
+    );
+    run.log.append(at(30), Event::RunStarted).unwrap();
+    let e = RunState::replay(&run.setup.procedure, &run.log.records).unwrap_err();
+    assert!(e.message.contains("already ended"), "{e:?}");
+}

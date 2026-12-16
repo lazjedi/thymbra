@@ -235,6 +235,16 @@ impl RunState {
             return Err(err(format!("expected seq {}", self.last_seq + 1)));
         }
         if let Some(t) = self.terminal {
+            // Only a `warning` may follow the end: `git.auto_commit` reports
+            // a commit or push that failed after the run ended (ADR-009).
+            if let Event::Warning { step, message } = &rec.event {
+                self.last_seq = rec.seq;
+                self.warnings.push(Warning {
+                    step: step.clone(),
+                    message: message.clone(),
+                });
+                return Ok(());
+            }
             return Err(err(format!("the run already ended `{}`", t.as_str())));
         }
         self.last_seq = rec.seq;

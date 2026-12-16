@@ -75,7 +75,7 @@ attempt: 1
 | `step_failed` | `step`, `attempt`, `reason`: `tool_error` \| `timeout` \| `plugin_crashed` \| `rejected` \| `missing_value` \| `condition_error` \| `agent_failed` (the agent called `fail_step`) \| `cancelled`, `message` |
 | `step_retry_scheduled` | `step`, `next_attempt`, `retry_at` (when the next attempt is due; the event's own `at` is when it was recorded) |
 | `step_skipped` | `step`, `reason`: `condition` \| `upstream_failed` \| `rejected` |
-| `warning` | `step`?, `message` (e.g. a condition read a missing value) |
+| `warning` | `step`?, `message` (e.g. a condition read a missing value). The only event that may follow the run's end: a failed `git.auto_commit` (`docs/spec/workspace.md`) |
 | `run_succeeded` / `run_failed` / `run_cancelled` | `reason`? |
 
 `progress` events are sent live over SSE only and are not written to the log.
@@ -99,6 +99,8 @@ Plugin trust (ADR-014): before each attempt of an external plugin step the core 
 - `rejected` from `thymbra reject <run> <step>`: the step fails (above).
 
 Run result (ADR-002): `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
+
+After `run_succeeded`, `run_failed`, `run_cancelled` or `run_skipped` only a `warning` may follow; it adds to the run's warnings and does not change its result (ADR-009). Any other event after the end is an error: the run's state cannot be derived from the file.
 
 ## Versioning
 

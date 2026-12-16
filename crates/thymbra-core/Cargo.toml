@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# plugin:git: a token as an HTTP basic auth header.
+base64 = "0.23"
 cel = "0.16"
 indexmap = { version = "2.15.0", features = ["serde"] }
 jiff = { version = "1.1.1", features = ["serde"] }
