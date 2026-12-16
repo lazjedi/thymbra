@@ -17,3 +17,13 @@ Karar: çekirdek agent başlatmaz (ADR-004). Bir `executor: agent` adımına sı
 **Lease düşünce (2026-12-13, B-12).** Agent işi yarıda bırakmış olabilir, bu yüzden ADR-002'deki yarım adım kuralı uygulanır: adım `idempotent: true` ise yeniden `waiting` olur (`reason: needs_agent`) ve başka bir agent hemen üstlenebilir. `idempotent: false` ise adım `waiting` olur (`reason: interrupted`) ve insan karar verir: tekrar çalıştır (adım yeniden üstlenilebilir hâle gelir), tamamlandı say veya run'ı iptal et.
 
 Testlerde akış değişirse bu ADR revize edilir.
+
+**Uygulama notu (2026-12-16, adım 8a: agent akışı çekirdekte, MCP'siz).**
+
+- Lease, `claim_step`'in döndüğü rastgele bir token'dır (32 bayt). Log'a yazılmaz ve yalnızca daemon'un belleğinde durur. Heartbeat'ler de log'a yazılmaz; `step_claimed`'deki `lease_until` ilk bitiş zamanıdır.
+- Daemon yeniden başlayınca her claim düşer: agent lease'ini yeni daemon'a gösteremez. Adım için `claim_expired` yazılır ve yukarıdaki kural uygulanır.
+- Bir insan planı değerlendirirken lease düşmez ve `agent_timeout` saymaz. Karar verilince lease yeniden başlar; timeout bekleme süresi kadar ileri kayar. `agent_timeout` claim'den sayılır; aşılırsa adım `reason: timeout` ile başarısız olur (idempotent ise yeni bir claim'le tekrar denenir).
+- Agent'ın `idempotent` varsayılanı: onaylı planın bütün çağrıları salt okuyorsa `true` (ADR-018). Hiçbir yerleşik araç sayılmaz, çünkü `http.request` `POST` da gönderebilir. Çağrısız plan salt okur. Onaylı plan yoksa `false`'tur.
+- `fail_step` (`reason: agent_failed`) tekrar denenmez: agent bilerek vazgeçti.
+- Log `claim_expired`'dan hemen sonra biterse (arada çökme) adım `interrupted` sayılır; böylece idempotent olmayan bir adımı yanlışlıkla başka bir agent alamaz.
+

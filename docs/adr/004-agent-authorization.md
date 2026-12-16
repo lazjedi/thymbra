@@ -44,3 +44,11 @@ Status: Accepted
 - Token kullanıcı yapılandırma klasöründeki `http-token` dosyasındadır. Dosya yoksa daemon onu başlarken oluşturur (32 rastgele bayt, `0600`); her istekte dosyayı yeniden okur.
 - `Origin` başlığı olmayan bir istek tarayıcıdan değil bir programdan gelir; token'ı doğruysa kabul edilir. `Origin` varsa yalnızca Tauri'nin origin'leri kabul edilir: `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`. Bu origin'lerden gelen CORS ön isteği token'sız yanıtlanır.
 - UI'ın origin'inden gelen kararlar log'a `by: ui`, diğerleri `by: http` olarak yazılır.
+
+**Uygulama notu (2026-12-16, adım 8a: plan onayı).**
+
+- Plan, sunulduğu anda adımın capability'leriyle denetlenir (`docs/spec/interfaces.md`, *Plan format*). Tavana uymayan plan gerekçeleriyle reddedilir ve log'a hiçbir şey yazılmaz; agent yeni bir plan gönderebilir. Yollar yazıldığı gibi karşılaştırılır, `..` içeren yol reddedilir. Gerçek yolların denetimi `call_tool`'da yapılır.
+- Bir claim aynı anda tek plan sunabilir. Reddedilen plan adımı başarısız yapmaz: claim yeni bir lease ile sürer (log'da `rejected`'in ardından aynı agent için yeniden `step_claimed`), agent daha dar bir plan sunabilir. Hiç plan istemeyen kişi run'ı iptal eder.
+- `once` planları `approvals.toml`'da, procedure kaydının altında adım başına saklanır (`plans.<adım>`). `capabilities` değişince procedure onayı yenilenir ama planlar silinmez, çünkü yeni plan zaten güncel tavana uymak zorundadır. Saklanan planın kapsadığı plan `approved` (`by: stored`) ile geçer ve saklanan plan değişmez; bir insanın onayladığı plan ise eskisinin yerini alır.
+- Yerleşik plugin araçlarının adları: `shell.run`, `http.request`, `notify.send`, `git.commit`, `git.push`.
+- `thymbra show` planı gösterir. Bekleyen bir planda iki uyarıyı da yazar: agent'ın kendi araçları denetim dışıdır ve shell çağrısı varsa `read`/`write` ona uygulanmaz. `thymbra approve` bir planı onaylayınca planı aynı uyarılarla yazar.

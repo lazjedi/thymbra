@@ -14,8 +14,8 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `list` | List procedures with state (`ok`, `invalid` — schedule paused, `needs_approval`) and next run |
 | `run <procedure> [--input k=v]` | Start a manual run |
 | `runs [--procedure id] [--status s]` | List runs |
-| `show <run>` | Show a run's steps, outputs and log |
-| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted |
+| `show <run>` | Show a run's steps, outputs and log; an agent step's plan, and for a plan that waits, what approving it does not cover (*Plan format*) |
+| `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted. After approving a plan, `approve` prints it with the same notes as `show` |
 | `approve-procedure <id>` | Approve a procedure's `capabilities` (stored in the user config folder, ADR-004); runs waiting with `what: procedure` continue |
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
@@ -43,13 +43,13 @@ When the daemon is not running (ADR-017):
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `complete_step`, `fail_step` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
 - The CLI prints times in UTC.
 
-**Known limitation (Windows, v1).** A daemon that a command starts in the background inherits that command's inheritable handles, its stdout and stderr included. If that output goes to a pipe (`out=$(thymbra run x)`, `thymbra run x | findstr …`), the pipe stays open until the daemon stops and the reader waits. Start the daemon first (`thymbra daemon start` without a pipe, or at login), or send the output to a file. Stable Rust cannot start a process without passing handles yet (`CommandExt::inherit_handles` is unstable). To be solved before `thymbra mcp` (step 8), which agent clients start with pipes.
+A daemon that a command starts in the background gets none of that command's standard input, output or error, so a pipe the command writes to (`out=$(thymbra run x)`, an agent client that starts `thymbra mcp`) closes when the command exits. On Windows a new process gets every handle marked inheritable, and stable Rust cannot pass only some yet (`CommandExt::inherit_handles` is unstable): the command clears that mark on its three standard handles before it starts the daemon (ADR-017).
 
 ### Starting at login
 
@@ -121,6 +121,15 @@ Secret values are in the OS keychain (ADR-008); the user config folder keeps the
 
 `submit_plan`, `call_tool`, `report_progress`, `complete_step` and `fail_step` work only on an agent step that this client has claimed and whose lease is valid. There is no MCP tool for human steps or human decisions.
 
+The flow of an agent step (ADR-012, ADR-004):
+
+- `claim_step` takes a step that waits with `needs_agent` and gives the agent its own lease: a random token that is never written down, sent with each later call. It also gives the time the lease ends, how often to send `heartbeat`, the task (the step's description with `${{ … }}` filled in) and the step's capabilities. `agent` in the log is the client's name.
+- A lease that gets no `heartbeat` within `claim_lease` ends (`claim_expired`); then the interrupted-step rule applies (`docs/spec/run-log.md`). While a person decides about the plan, the lease does not run out; it starts again from the decision.
+- One plan at a time. It must fit the step's capabilities (*Plan format*); one that does not is refused with the reasons, nothing is written, and the agent may send another. `submit_plan` answers whether it was approved at once (a stored `once` plan covered it); otherwise it waits for `approve` / `reject`.
+- After a rejected plan the claim goes on, with a new lease: the step shows as claimed again, and the agent may submit another plan. A person who wants none can cancel the run.
+- `complete_step` needs an approved plan; `fail_step` works at any time.
+- When the daemon restarts, every claim ends: the agent cannot show its lease to the new daemon.
+
 Tools never return secret values. Tool annotations declare `readOnlyHint` accurately.
 
 ### Plan format (`submit_plan`)
@@ -139,7 +148,16 @@ paths:
   write: [/mnt/backup]
 ```
 
-Each entry must lie inside the procedure's and step's `capabilities` (ADR-004). For `plan_approval: once` a new plan passes without asking when every call, host and path is covered by the stored plan. `call_tool` checks each call against these entries (ADR-018).
+Each entry must lie inside the procedure's and step's `capabilities` (ADR-004): the step's own block, else the procedure's. `call_tool` checks each call against these entries (ADR-018). Checked when the plan is submitted:
+
+- `summary` is required; unknown fields are refused.
+- `plugin` is in the capabilities' `plugins`. A built-in plugin's `tool` is one of its tools: `shell`: `run`; `http`: `request`; `notify`: `send`; `git`: `commit`, `push`. An external plugin's tool is checked by `call_tool`.
+- A `shell` call needs `command`, one program name without arguments; other calls have none. An `http` call needs `hosts`, each in the capabilities' `hosts` (in any case); other calls have none. A `git` call needs `paths.write`.
+- `paths.read` lie inside the capabilities' `read`, `paths.write` inside `write`: the same folder or one below it, compared as written, with `~` as it is. A path with `..` is refused.
+
+For `plan_approval: once` a new plan passes without asking when the stored plan covers it: each call by one with the same `plugin`, `tool` and `command`, each host by a host of the stored plan, each path by a stored path of the same kind it lies in. The log then has `approved` with `by: stored`. A person's approval of a `once` plan replaces the stored plan, which is kept per step in the user config folder (`docs/spec/workspace.md`).
+
+`show` and `approve` print the plan and say what approving it does not cover (ADR-004, ADR-018): the agent's own tools (files, web, …) are outside Thymbra's control, and approving covers only the calls made through Thymbra; with a `shell` call also that shell calls run with the user's permissions and `read` / `write` are not enforced for them.
 
 ## Local HTTP
 

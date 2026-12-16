@@ -71,3 +71,9 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - macOS'ta `KeepAlive` yoktur: `daemon stop` sonrası daemon bir sonraki oturuma kadar kapalı kalır. Linux'ta `Restart=on-failure` vardır, ama başka bir çekirdek çalıştığı için 3 koduyla çıkan daemon yeniden başlatılmaz.
 - Daemon açılırken ortaya çıkan olaylar (yarım kalmış adımlar, geçersiz dosyalar, kaçırılan occurrence'lar için başlayan run'lar) motorda tutulur ve daemon bunları da bildirir (`Engine::take_early_events`).
 - Gerçek kayıt CI'da denenmez: Linux runner'ında oturum yöneticisi yoktur, Windows'ta görev oluşturmak sistemi değiştirir. CI'da `--dry-run` çıktısı denetlenir; gerçek kayıt elle denenir.
+
+**Uygulama notu (2026-12-16, adım 8a).**
+
+- 4c'deki Windows kısıtı çözüldü. Komut, daemon'u başlatmadan önce kendi üç standart handle'ının (stdin, stdout, stderr) miras işaretini `SetHandleInformation` ile kaldırır. Böylece daemon bu pipe'ları almaz; `out=$(thymbra run x)` ve agent istemcisinin başlattığı `thymbra mcp` komut bitince kapanır.
+- Bu, Thymbra'daki tek `unsafe` koddur (`crates/thymbra/src/connect.rs`). Workspace `unsafe`'i yasaklar (`forbid`); `thymbra` crate'i yalnızca bu fonksiyon için izin verebilsin diye `deny` kullanır. Kararlı Rust'ta `CommandExt::inherit_handles` henüz yoktur; çıkınca bu kod kaldırılabilir.
+- Test: `crates/thymbra/tests/cli.rs`, `a_daemon_started_from_a_pipe_does_not_hold_it`. Düzeltme olmadan pipe 35 saniye açık kaldı.
