@@ -44,7 +44,7 @@ When the daemon is not running (ADR-017):
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
 - Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
-- `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
+- `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
 - The CLI prints times in UTC.
@@ -143,9 +143,47 @@ Each entry must lie inside the procedure's and step's `capabilities` (ADR-004). 
 
 ## Local HTTP
 
-For the UI only; the CLI and MCP do not use it (ADR-017).
+For the UI only; the CLI and MCP do not use it (ADR-017). The daemon serves it next to IPC, over HTTP/1.1.
 
+- **Where.** `127.0.0.1` only, at a port the OS picks when the daemon starts: every workspace has its own daemon. The address is `http` in `.thymbra/daemon.json`, and `thymbra daemon status` prints it. If local HTTP cannot start, the daemon logs why and runs without it.
+- **Token.** Every request needs `Authorization: Bearer <token>`, the token in `http-token` in the user config folder (`docs/spec/workspace.md`). The daemon creates the file when it starts and there is none, and reads it for each request: a new token applies at once. A missing or empty file lets nothing in.
+- **Host and Origin** (ADR-004). A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` is refused (`403`): a web page cannot reach the daemon through a name of its own that points at 127.0.0.1. A request with an `Origin` other than the UI's is refused (`403`). The UI's origins are Tauri's: `tauri://localhost` (macOS, Linux), `http://tauri.localhost` and `https://tauri.localhost` (Windows). A request without `Origin` comes from a program, not a web page; it still needs the token.
+- **CORS.** A preflight (`OPTIONS`) from the UI's origin is answered `204` without the token, which browsers do not send with it; it allows `GET`, `POST` and the headers `authorization`, `content-type`. Every answer to the UI's origin carries `Access-Control-Allow-Origin` with it.
+- **Who decided.** Approvals, rejections, completions, resolutions and cancels that come with the UI's origin are logged `by: ui`, the others `by: http` (`docs/spec/run-log.md`).
 
-- Binds to `127.0.0.1` only. Requires `Authorization: Bearer <token>` from the user config folder. Rejects requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>` or whose `Origin` is not the Thymbra UI (ADR-004).
-- REST resources mirror the CLI: `/procedures`, `/runs`, `/runs/{id}`, `/runs/{id}/steps/{step}/{approve|reject|complete|resolve}`, `/runs/{id}/cancel`, `/procedures/{id}/approve`, `/secrets` (names only).
-- `GET /events` — Server-Sent Events stream of all run events, including live `progress` and step output lines. Clients rebuild state from `GET /runs/{id}` after reconnecting (ADR-010).
+### Resources
+
+They mirror the CLI and answer what the daemon answers over IPC, as JSON (`docs/spec/interfaces.md`, *Daemon protocol*). A request body is JSON; an empty body counts as `{}`; unknown fields are refused. `{run}` is a run id or a unique start of it, as in the CLI.
+
+| Method and path | Body | Answer |
+| --- | --- | --- |
+| `GET /status` | — | The daemon's status (`thymbra daemon status`) |
+| `GET /procedures` | — | Procedures with state and next run (`thymbra list`) |
+| `POST /procedures/{id}/approve` | — | `204`; approves the procedure's `capabilities` (`approve-procedure`) |
+| `GET /runs?procedure=&status=` | — | Runs, oldest first (`thymbra runs`) |
+| `POST /runs` | `{"procedure": "…", "inputs": {"k": "v"}}` | `run_id`, `awaiting_procedure_approval` (`thymbra run`) |
+| `GET /runs/{run}` | — | Steps, outputs and events (`thymbra show`) |
+| `POST /runs/{run}/cancel` | — | `204` |
+| `POST /runs/{run}/steps/{step}/approve` · `…/reject` | — | `204` |
+| `POST /runs/{run}/steps/{step}/complete` | `{"choice": "…"}` or none | `204` |
+| `POST /runs/{run}/steps/{step}/resolve` | `{"resolution": "retry" \| "mark_done" \| "cancel_run"}` | `204` |
+| `GET /runs/{run}/steps/{step}/output?attempt=` | — | The step's output file as `text/plain` (masked); the latest attempt without `attempt`, also while it runs. `404` for a step without one (human, `notify`) |
+| `GET /secrets` | — | `[{"name", "place": "keychain" \| "file", "set_at"}]`: names only, never a value |
+| `GET /events` | — | The live view, below |
+
+An error is `{"error": "<why>"}` with `400` (a bad body, query, input or ambiguous run id), `401` (no or wrong token), `403` (`Host` or `Origin`), `404` (no such resource, run, procedure or step output), `405` (another method), `409` (it does not fit the run's state: a step that does not wait, a run that has ended), `500` (the daemon failed, e.g. a file it cannot write) or `503` (the daemon is stopping).
+
+### Live view
+
+`GET /events` is a Server-Sent Events stream (ADR-010). Each event's `data` is one line of JSON:
+
+| `event` | `data` |
+| --- | --- |
+| `appended` | `run_id`, `procedure_id`, `seq`, `at`, `event`: an event just written to a run log, masked as in the log (the same as in `GET /runs/{run}`'s `events`) |
+| `progress` | `run_id`, `procedure_id`, `step`, `ratio` (0–1 or `null`), `message` (masked): an external plugin's progress, never written to the log |
+| `output` | `run_id`, `procedure_id`, `step`, `attempt`, `line`: one line of a step's output file, masked like it, as it is written; at most 4096 bytes, a longer line is cut and ends with `…` |
+| `lagged` | `stream` (`events` or `output`), `missed`: the client fell behind and missed that many; read the runs (and output files) again |
+
+- A comment line every 15 seconds keeps the connection open. The stream ends when the daemon stops.
+- There is no replay (`Last-Event-ID` is ignored): after connecting, and after reconnecting, the client reads `GET /runs` and `GET /runs/{run}` and applies the events from then on. The stream sends nothing for events written before it connected.
+- A browser's `EventSource` cannot send the token; the UI reads the stream with `fetch`.

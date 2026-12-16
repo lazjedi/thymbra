@@ -22,13 +22,14 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use indexmap::IndexMap;
 use jiff::Timestamp;
-use thymbra_core::approvals::ApprovalStore;
+use thymbra_core::approvals::{self, ApprovalStore};
 use thymbra_core::clock::SystemClock;
 use thymbra_core::engine;
 use thymbra_core::runlog::Resolution;
 use thymbra_core::settings::UserSettings;
 use thymbra_core::workspace::{LockError, Workspace};
 use thymbra_faces::daemon::{self, DaemonError};
+use thymbra_faces::http;
 use thymbra_faces::protocol::{
     Call, DaemonStatus, ProcedureInfo, RunInfo, RunSummary, Started, VERSION,
 };
@@ -470,6 +471,7 @@ async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
         approvals: approvals(&ws)?,
         settings: UserSettings::default_path(),
         notifier: Arc::new(os_notify::OsNotifier),
+        http_token: approvals::config_dir().map(|d| d.join(http::TOKEN_FILE)),
     };
     match daemon::run(ws, services, shutdown_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),

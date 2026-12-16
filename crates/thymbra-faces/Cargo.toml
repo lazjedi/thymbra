@@ -10,13 +10,19 @@ publish = false
 
 [dependencies]
 thymbra-core = { path = "../thymbra-core" }
+# Local HTTP for the UI (ADR-010): routes and Server-Sent Events on hyper,
+# which reqwest already brings in.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+futures-util = { version = "0.3.34", default-features = false }
+# The local HTTP token.
+getrandom = "0.4"
 indexmap = { version = "2.15.0", features = ["serde"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 jiff = { version = "1.1.1", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["rt", "macros", "io-util", "time", "sync"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "io-util", "time", "sync", "net", "fs"] }
 ulid = { version = "3.0.0", features = ["serde"] }
 
 [target."cfg(unix)".dependencies]

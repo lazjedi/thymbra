@@ -11,6 +11,7 @@ use git_support::{git, repo};
 use serde_json::json;
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::git::{Action, DEFAULT_USERNAME, GitCall, auto_commit, execute};
+use thymbra_core::plugins::output::Output;
 use thymbra_core::run::Outcome;
 use thymbra_core::runlog::{FailReason, Values};
 use tokio::sync::oneshot;
@@ -60,7 +61,14 @@ async fn run(repo: &Path, action: Action, masker: &Masker) -> Ran {
         repo: repo.to_path_buf(),
         action,
     };
-    let outcome = execute(&call, &out, Duration::from_secs(60), masker, cancel).await;
+    let outcome = execute(
+        &call,
+        &Output::file(&out),
+        Duration::from_secs(60),
+        masker,
+        cancel,
+    )
+    .await;
     Ran {
         outcome,
         file: std::fs::read_to_string(&out).unwrap_or_default(),

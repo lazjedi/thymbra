@@ -12,7 +12,6 @@
 //!   writes request and response to the step's output file (masked) and
 //!   turns the response into outputs. A status other than 2xx fails the step.
 
-use std::path::Path;
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -22,6 +21,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+use super::output::Output;
 use super::shell::{PrepareError, STDOUT_OUTPUT_LIMIT};
 use super::{WithProblem, fill, fill_value, is_literal};
 use crate::interp::Reference;
@@ -266,7 +266,7 @@ struct Response {
 /// - `timeout` passed: `failed`, `timeout`; cancelled: `failed`, `cancelled`.
 pub async fn execute(
     req: &HttpRequest,
-    output_file: &Path,
+    output: &Output,
     timeout: Duration,
     masker: &Masker,
     cancel: oneshot::Receiver<()>,
@@ -275,15 +275,13 @@ pub async fn execute(
         reason,
         message: masker.mask_str(&message),
     };
-    let file_name = output_file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    let mut file = match tokio::fs::File::create(output_file).await {
+    let file_name = output.file_name();
+    let mut file = match output.create().await {
         Ok(f) => f,
         Err(e) => {
             return failed(
                 FailReason::ToolError,
-                format!("cannot create {}: {e}", output_file.display()),
+                format!("cannot create {}: {e}", output.path().display()),
             );
         }
     };

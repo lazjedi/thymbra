@@ -32,6 +32,10 @@ pub struct DaemonFile {
     pub version: String,
     /// The socket path (Unix) or pipe name (Windows).
     pub endpoint: String,
+    /// Where local HTTP listens for the UI, e.g. `127.0.0.1:49152`; absent
+    /// when it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<String>,
     pub started: Timestamp,
 }
 
@@ -249,6 +253,7 @@ mod tests {
             pid: 1,
             version: "0".into(),
             endpoint: "elsewhere".into(),
+            http: Some("127.0.0.1:4000".into()),
             started: Timestamp::UNIX_EPOCH,
         };
         f.write(&ws).unwrap();

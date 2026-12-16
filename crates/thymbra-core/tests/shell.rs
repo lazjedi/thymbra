@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use thymbra_core::mask::Masker;
+use thymbra_core::plugins::output::Output;
 use thymbra_core::plugins::shell::{STDOUT_OUTPUT_LIMIT, ShellCommand, execute};
 use thymbra_core::run::Outcome;
 use thymbra_core::runlog::FailReason;
@@ -33,7 +34,7 @@ async fn run_with(cmd: &ShellCommand, dir: &Path, timeout: Duration, masker: &Ma
     let out = dir.join("step.1.log");
     let (_keep, cancel) = oneshot::channel();
     let t = Instant::now();
-    let outcome = execute(cmd, &out, timeout, masker, cancel).await;
+    let outcome = execute(cmd, &Output::file(&out), timeout, masker, cancel).await;
     let took = t.elapsed();
     Ran {
         outcome,
@@ -214,7 +215,7 @@ async fn cancel_kills_the_whole_tree() {
     let task = tokio::spawn(async move {
         execute(
             &cmd,
-            &out,
+            &Output::file(&out),
             Duration::from_secs(60),
             &Masker::default(),
             cancel,

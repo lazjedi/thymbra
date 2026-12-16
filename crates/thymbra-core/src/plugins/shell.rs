@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::fs::File;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
+use super::output::Output;
 use super::{read_lines, spawn_in_group};
 use crate::interp::Reference;
 use crate::mask::Masker;
@@ -189,8 +189,8 @@ pub fn prepare(
     })
 }
 
-/// Runs `cmd`, writing its output (stdout and stderr, masked) to
-/// `output_file`, whose file name becomes `output_file` in the outcome.
+/// Runs `cmd`, writing its output (stdout and stderr, masked) to `output`,
+/// whose file name becomes `output_file` in the outcome.
 /// Sending on `cancel`, or dropping its sender, kills the process tree.
 ///
 /// - exit code 0: `succeeded`, outputs `exit_code` and, if it is at most
@@ -200,7 +200,7 @@ pub fn prepare(
 /// - cancelled: the tree is killed, `failed`, `cancelled`.
 pub async fn execute(
     cmd: &ShellCommand,
-    output_file: &Path,
+    output: &Output,
     timeout: Duration,
     masker: &Masker,
     cancel: oneshot::Receiver<()>,
@@ -209,16 +209,13 @@ pub async fn execute(
         reason,
         message: masker.mask_str(&message),
     };
-    let file_name = output_file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-
-    let mut file = match File::create(output_file).await {
+    let file_name = output.file_name();
+    let mut file = match output.create().await {
         Ok(f) => f,
         Err(e) => {
             return failed(
                 FailReason::ToolError,
-                format!("cannot create {}: {e}", output_file.display()),
+                format!("cannot create {}: {e}", output.path().display()),
             );
         }
     };

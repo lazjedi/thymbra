@@ -3,13 +3,15 @@
 //! `git.auto_commit`).
 //! External plugins are MCP servers in `plugins/<id>/` with a manifest
 //! ([`manifest`]); [`mcp`] runs their steps, once a person trusted the plugin
-//! ([`trust`]).
+//! ([`trust`]). Every plugin step writes its output through [`output`]: to
+//! its file and, line by line, to the live view.
 
 pub mod git;
 pub mod http;
 pub mod manifest;
 pub mod mcp;
 pub mod notify;
+pub mod output;
 pub mod shell;
 pub mod trust;
 pub mod webhook;

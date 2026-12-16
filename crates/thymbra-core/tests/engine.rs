@@ -375,6 +375,76 @@ async fn a_failing_shell_step_fails_the_run() {
     );
 }
 
+#[tokio::test]
+async fn step_output_is_sent_live_masked() {
+    let src = format!(
+        r#"---
+thymbra: 1
+id: talk
+capabilities:
+  plugins: [shell]
+  secrets: [tok]
+---
+# Talk
+
+## Say
+
+```step
+id: say
+executor: plugin:shell
+secrets: [tok]
+env:
+  TOK: ${{{{ secrets.tok }}}}
+run: {h} env TOK
+```
+
+## Count
+
+```step
+id: count
+executor: plugin:shell
+run: {h} lines 3
+```
+"#,
+        h = helper()
+    );
+    let w = World::new(&[("talk.md", src)], "2026-12-16T09:00:00Z");
+    w.secrets()
+        .set("tok", "s3cret-value", ts("2026-12-16T08:00:00Z"))
+        .unwrap();
+    let mut engine = w.engine().unwrap();
+    let mut rx = engine.subscribe_output();
+    engine.approve_procedure("talk", Actor::Cli).unwrap();
+    let run = engine.start_run("talk", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    finish_step(&mut engine).await;
+
+    let mut lines = Vec::new();
+    while let Ok(l) = rx.try_recv() {
+        assert_eq!(l.run_id, run);
+        assert_eq!(l.procedure_id, "talk");
+        assert_eq!(l.attempt, 1);
+        lines.push((l.step, l.line));
+    }
+    let say: Vec<&str> = lines
+        .iter()
+        .filter(|(s, _)| s == "say")
+        .map(|(_, l)| l.as_str())
+        .collect();
+    // The command line first, as in the file; the secret as `***`.
+    assert_eq!(say.len(), 2, "{lines:?}");
+    assert!(say[0].starts_with("$ "), "{say:?}");
+    assert_eq!(say[1], "***");
+    let count: Vec<&str> = lines
+        .iter()
+        .filter(|(s, _)| s == "count")
+        .map(|(_, l)| l.as_str())
+        .skip(1)
+        .collect();
+    assert_eq!(count, ["line 1", "line 2", "line 3"]);
+    assert!(!lines.iter().any(|(_, l)| l.contains("s3cret")));
+}
+
 fn every_minute(tz_line: &str) -> String {
     format!(
         "---\nthymbra: 1\nid: check\nschedule: every 1m\n{tz_line}---\n# Check\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"

@@ -43,3 +43,14 @@ Status: Accepted
 **Laz'ın kararı gereken nokta.** Her adımın canlı log çıktısı (stdout/stderr) varsayılan olarak açık mı görünsün, yoksa tıklayınca mı açılsın?
 
 **Karar (2026-12-11).** Canlı log çıktısı varsayılan olarak açık: her adımın altında stdout ve stderr canlı akar, kullanıcı isterse daraltır. Uzun çıktıda ekranda son satırlar tutulur, tamamı run log'undadır. Secret maskesi (ADR-008) canlı akışa da uygulanır.
+
+**Uygulama notu (2026-12-16, adım 7).**
+
+- Local HTTP daemon'un içinde, IPC'nin yanında çalışır (`thymbra-faces/src/http.rs`, hyper üzerinde axum). `127.0.0.1`'de, daemon başlarken işletim sisteminin seçtiği bir portu dinler: her workspace'in kendi daemon'u olduğu için sabit bir port çakışırdı. Adres `.thymbra/daemon.json` dosyasında (`http`) ve `thymbra daemon status` çıktısındadır. Başlayamazsa daemon nedenini log'a yazar ve HTTP olmadan çalışır.
+- SSE akışı `GET /events` üç tür event taşır: log'a yazılan her event (`appended`), plugin ilerlemesi (`progress`) ve adım çıktısının her satırı (`output`).
+  - Çıktı satırları, çıktı dosyasına yazılan maskeli metinden gelir. Böylece secret maskesi canlı akışa da uygulanır.
+  - Satırlar ayrı bir kanaldan gider; çok yazan bir program run event'lerini ve bildirimleri geride bırakamaz.
+  - Geride kalan istemci `lagged` alır ve durumu `GET /runs/{id}` ile yeniden kurar.
+- Geç açılan pencere, adımın çıktı dosyasını `GET /runs/{run}/steps/{step}/output` ile okur.
+- Tarayıcının `EventSource`'u token gönderemez; UI akışı `fetch` ile okur (adım 9).
+- Plugin'lerin `progress` mesajları da artık maskelenir, çünkü server adımın secret'larını bilir.

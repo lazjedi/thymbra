@@ -24,11 +24,11 @@ use rmcp::model::{
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, ServiceError};
 use rmcp::{ClientHandler, RoleClient};
 use serde_json::Value;
-use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::manifest::Plugin;
+use super::output::Output;
 use super::shell::{PrepareError, STDOUT_OUTPUT_LIMIT};
 use super::{read_lines, spawn_in_group};
 use crate::interp::Reference;
@@ -169,7 +169,7 @@ pub fn prepare(
 /// - `timeout` passed: `failed`, `timeout`; cancelled: `failed`, `cancelled`.
 pub async fn execute(
     call: &McpCall,
-    output_file: &Path,
+    output: &Output,
     timeout: Duration,
     masker: &Masker,
     cancel: oneshot::Receiver<()>,
@@ -182,15 +182,13 @@ pub async fn execute(
         },
         read_only: None,
     };
-    let file_name = output_file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    let mut file = match File::create(output_file).await {
+    let file_name = output.file_name();
+    let mut file = match output.create().await {
         Ok(f) => f,
         Err(e) => {
             return failed(
                 FailReason::ToolError,
-                format!("cannot create {}: {e}", output_file.display()),
+                format!("cannot create {}: {e}", output.path().display()),
             );
         }
     };

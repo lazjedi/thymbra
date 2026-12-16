@@ -38,3 +38,9 @@ Status: Accepted
 -Böylesi güvenli olacaksa kabul.
 
 **Karar (2026-12-10).** Kabul: v1'de Thymbra agent başlatmaz. Plan-then-approve yukarıdaki koşullarla uygulanır.
+
+**Uygulama notu (2026-12-16, adım 7: local HTTP).**
+
+- Token kullanıcı yapılandırma klasöründeki `http-token` dosyasındadır. Dosya yoksa daemon onu başlarken oluşturur (32 rastgele bayt, `0600`); her istekte dosyayı yeniden okur.
+- `Origin` başlığı olmayan bir istek tarayıcıdan değil bir programdan gelir; token'ı doğruysa kabul edilir. `Origin` varsa yalnızca Tauri'nin origin'leri kabul edilir: `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`. Bu origin'lerden gelen CORS ön isteği token'sız yanıtlanır.
+- UI'ın origin'inden gelen kararlar log'a `by: ui`, diğerleri `by: http` olarak yazılır.

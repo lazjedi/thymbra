@@ -1,11 +1,13 @@
-//! The daemon (ADR-017): owns the [`Engine`] and answers IPC requests.
+//! The daemon (ADR-017): owns the [`Engine`] and answers IPC requests, and
+//! the UI's over local HTTP ([`crate::http`]).
 //!
 //! One task runs the engine ([`Engine::serve`]); each connection has its own
 //! task, which reads one request per line and sends the engine a job for it.
 //! Read-only requests are answered from the files, without the engine, the
-//! same way a CLI does without a daemon. Engine events become OS
-//! notifications ([`crate::notify`]), and the run changes the workspace's
-//! webhook asks for are posted to it, one after another.
+//! same way a CLI does without a daemon. Both faces go through [`call`], so
+//! they apply the same rules. Engine events become OS notifications
+//! ([`crate::notify`]), and the run changes the workspace's webhook asks for
+//! are posted to it, one after another.
 
 use std::future::Future;
 use std::io;
@@ -19,10 +21,10 @@ use serde::Serialize;
 use serde_json::Value;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::clock::Clock;
-use thymbra_core::engine::{self, Engine, EngineEvent, Job};
+use thymbra_core::engine::{self, Engine, EngineEvent, Job, Subscriptions};
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::webhook;
-use thymbra_core::run::Command;
+use thymbra_core::run::{self, Command};
 use thymbra_core::runlog::Actor;
 use thymbra_core::secrets::SecretStore;
 use thymbra_core::views::FindError;
@@ -31,6 +33,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::endpoint::{DaemonFile, Endpoint};
+use crate::http;
 use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, TrustedPlugin, VERSION, code,
@@ -63,6 +66,9 @@ pub struct Services {
     /// The user's `settings.toml`; `None`: the defaults.
     pub settings: Option<PathBuf>,
     pub notifier: Arc<dyn Notifier>,
+    /// The local HTTP token's file (`http-token` in the user config folder);
+    /// `None`: no local HTTP.
+    pub http_token: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Services {
@@ -70,18 +76,77 @@ impl std::fmt::Debug for Services {
         f.debug_struct("Services")
             .field("approvals", &self.approvals)
             .field("settings", &self.settings)
+            .field("http_token", &self.http_token)
             .finish_non_exhaustive()
     }
 }
 
-/// What every connection task needs.
-struct Shared {
-    ws: Workspace,
-    approvals: ApprovalStore,
+/// What every connection task needs, IPC or HTTP.
+pub(crate) struct Shared {
+    pub(crate) ws: Workspace,
+    pub(crate) approvals: ApprovalStore,
     clock: Arc<dyn Clock>,
     jobs: mpsc::Sender<Job>,
     shutdown: Notify,
     started: Timestamp,
+    /// Where local HTTP listens, e.g. `127.0.0.1:49152`.
+    http: Option<String>,
+    /// For the live view's subscribers.
+    pub(crate) subscriptions: Subscriptions,
+}
+
+/// Why a request failed; local HTTP answers with a status for each kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureKind {
+    /// No such run or procedure.
+    NotFound,
+    /// The request itself is wrong: an unknown input, an ambiguous run id, …
+    BadRequest,
+    /// It does not fit the run's state now: a step that does not wait, a
+    /// run that has ended, …
+    Conflict,
+    /// Something went wrong in the daemon: a file that cannot be written, …
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) kind: FailureKind,
+    pub(crate) message: String,
+}
+
+impl Failure {
+    pub(crate) fn new(kind: FailureKind, message: impl Into<String>) -> Failure {
+        Failure {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<engine::Error> for Failure {
+    fn from(e: engine::Error) -> Failure {
+        use engine::Error as E;
+        let kind = match &e {
+            E::Find(FindError::NotFound(_)) | E::UnknownProcedure(_) => FailureKind::NotFound,
+            E::Find(FindError::Ambiguous(_)) | E::Input(_) => FailureKind::BadRequest,
+            E::Run(run::EngineError::NotAllowed(_) | run::EngineError::Stale { .. })
+            | E::Ended(_)
+            | E::NotStarted(_) => FailureKind::Conflict,
+            _ => FailureKind::Internal,
+        };
+        Failure::new(kind, e.to_string())
+    }
+}
+
+impl From<FindError> for Failure {
+    fn from(e: FindError) -> Failure {
+        let kind = match e {
+            FindError::NotFound(_) => FailureKind::NotFound,
+            FindError::Ambiguous(_) => FailureKind::BadRequest,
+        };
+        Failure::new(kind, e.to_string())
+    }
 }
 
 /// Runs the daemon of `ws` until `stop` completes or a client sends
@@ -97,6 +162,7 @@ pub async fn run(
         approvals,
         settings,
         notifier,
+        http_token,
     } = services;
     let mut engine = Engine::open(ws.clone(), clock.clone(), approvals.clone())?;
     for p in engine.problems() {
@@ -131,11 +197,25 @@ pub async fn run(
         endpoint: endpoint.as_str().into(),
         source,
     })?;
+    // Local HTTP for the UI. Without it the daemon still runs the schedules
+    // and answers IPC, so a problem here is logged, not fatal.
+    let http_listener = match &http_token {
+        None => None,
+        Some(token) => match http::listen(token).await {
+            Ok(l) => Some(l),
+            Err(e) => {
+                log(&format!("problem: no local HTTP: {e}"));
+                None
+            }
+        },
+    };
+    let http_addr = http_listener.as_ref().map(|l| l.addr().to_string());
     let started = clock.now();
     let file = DaemonFile {
         pid: std::process::id(),
         version: VERSION.into(),
         endpoint: endpoint.as_str().into(),
+        http: http_addr.clone(),
         started,
     };
     file.write(&ws).map_err(|source| DaemonError::DaemonFile {
@@ -148,6 +228,9 @@ pub async fn run(
         endpoint.as_str(),
         file.pid
     ));
+    if let Some(addr) = &http_addr {
+        log(&format!("local HTTP for the UI at http://{addr}"));
+    }
 
     let events = engine.subscribe();
     let (jobs, jobs_rx) = mpsc::channel(64);
@@ -158,8 +241,14 @@ pub async fn run(
         jobs,
         shutdown: Notify::new(),
         started,
+        http: http_addr,
+        subscriptions: engine.subscriptions(),
     });
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
+    let http_server = match (http_listener, http_token) {
+        (Some(l), Some(token)) => Some(tokio::spawn(http::serve(l, token, shared.clone()))),
+        _ => None,
+    };
     let logger = tokio::spawn(watch_events(events, notifications, notifier, webhook));
 
     let mut serve = Box::pin(engine.serve(jobs_rx));
@@ -173,6 +262,10 @@ pub async fn run(
     // cannot have its files removed by this one.
     accept.abort();
     let _ = accept.await;
+    if let Some(h) = http_server {
+        h.abort();
+        let _ = h.await;
+    }
     logger.abort();
     if let Some(p) = poster {
         p.abort();
@@ -319,7 +412,7 @@ fn tell(notifications: &mut Notifications, notifier: &Arc<dyn Notifier>, event: 
     }
 }
 
-fn log(message: &str) {
+pub(crate) fn log(message: &str) {
     eprintln!("{} {message}", Timestamp::now());
 }
 
@@ -416,83 +509,99 @@ async fn answer(line: &str, greeting: &mut Greeting, shared: &Shared) -> (Respon
             ),
             false,
         ),
-        (call, Greeting::Ok) => {
-            let result = if call.is_read_only() {
-                read_only(call, shared).await
-            } else {
-                on_engine(call, shared).await
-            };
-            let resp = match result {
+        (c, Greeting::Ok) => {
+            let resp = match call(shared, c, Actor::Cli).await {
                 Ok(v) => Response::ok(id, v),
-                Err(message) => Response::err(Some(id), code::FAILED, message),
+                Err(f) => Response::err(Some(id), code::FAILED, f.message),
             };
             (resp, false)
         }
     }
 }
 
+/// Carries out `call` for a client of either face: read-only calls from the
+/// files, the others by the engine, one at a time. `by` goes into the log
+/// with a decision (`approved`, `human_input`, …).
+pub(crate) async fn call(shared: &Shared, call: Call, by: Actor) -> Result<Value, Failure> {
+    if call.is_read_only() {
+        read_only(call, shared).await
+    } else {
+        on_engine(call, by, shared).await
+    }
+}
+
 /// `list`, `runs` and `show`: read from the files on a blocking thread.
-async fn read_only(call: Call, shared: &Shared) -> Result<Value, String> {
+async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
+    use FailureKind::{BadRequest, Internal};
     let ws = shared.ws.clone();
     let approvals = shared.approvals.clone();
     let now = shared.clock.now();
     let task = tokio::task::spawn_blocking(move || match call {
         Call::ListProcedures => read::procedures(&ws, &approvals, now)
             .map(|v| to_value(&v))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| Failure::new(Internal, e.to_string())),
         Call::ListRuns { procedure, status } => {
             let status = match status.as_deref().map(|s| (s, read::parse_status(s))) {
                 None => None,
                 Some((_, Some(st))) => Some(st),
-                Some((s, None)) => return Err(format!("unknown run status `{s}`")),
+                Some((s, None)) => {
+                    return Err(Failure::new(
+                        BadRequest,
+                        format!("unknown run status `{s}`"),
+                    ));
+                }
             };
             Ok(to_value(&read::runs(&ws, procedure.as_deref(), status)))
         }
         Call::GetRun { run } => read::run(&ws, &run)
             .map(|v| to_value(&v))
-            .map_err(|e: FindError| e.to_string()),
-        other => Err(format!("`{other:?}` is not a read-only request")),
+            .map_err(Failure::from),
+        other => Err(Failure::new(
+            Internal,
+            format!("`{other:?}` is not a read-only request"),
+        )),
     });
-    task.await.map_err(|e| e.to_string())?
+    task.await
+        .map_err(|e| Failure::new(Internal, e.to_string()))?
 }
 
 /// Requests that change something: carried out by the engine, one at a time.
-async fn on_engine(call: Call, shared: &Shared) -> Result<Value, String> {
+async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Failure> {
+    let stopping = || Failure::new(FailureKind::Internal, "the daemon is stopping");
     let (tx, rx) = oneshot::channel();
-    let started = shared.started;
-    let workspace = shared.ws.root().to_path_buf();
+    let status = StatusFacts {
+        started: shared.started,
+        workspace: shared.ws.root().to_path_buf(),
+        http: shared.http.clone(),
+    };
     let job: Job = Box::new(move |engine: &mut Engine| {
-        let _ = tx.send(apply(engine, call, started, workspace));
+        let _ = tx.send(apply(engine, call, by, status));
     });
-    shared
-        .jobs
-        .send(job)
-        .await
-        .map_err(|_| "the daemon is stopping".to_string())?;
-    rx.await.map_err(|_| "the daemon is stopping".to_string())?
+    shared.jobs.send(job).await.map_err(|_| stopping())?;
+    rx.await.map_err(|_| stopping())?
 }
 
-fn apply(
-    engine: &mut Engine,
-    call: Call,
+/// What `status` tells besides the engine's own state.
+struct StatusFacts {
     started: Timestamp,
-    workspace: std::path::PathBuf,
-) -> Result<Value, String> {
-    let by = Actor::Cli;
-    let done = |r: engine::Result<()>| r.map(|()| Value::Null).map_err(|e| e.to_string());
+    workspace: PathBuf,
+    http: Option<String>,
+}
+
+fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Result<Value, Failure> {
+    let done = |r: engine::Result<()>| r.map(|()| Value::Null).map_err(Failure::from);
     match call {
         Call::Status => Ok(to_value(&DaemonStatus {
             pid: std::process::id(),
             version: VERSION.into(),
-            workspace,
-            started,
+            workspace: facts.workspace,
+            started: facts.started,
+            http: facts.http,
             open_runs: engine.open_runs().count(),
             problems: engine.problems().to_vec(),
         })),
         Call::StartRun { procedure, inputs } => {
-            let run_id = engine
-                .start_run(&procedure, &inputs)
-                .map_err(|e| e.to_string())?;
+            let run_id = engine.start_run(&procedure, &inputs)?;
             let awaiting_procedure_approval = engine
                 .open_runs()
                 .find(|(id, _)| *id == run_id)
@@ -530,9 +639,12 @@ fn apply(
                     hash: t.hash,
                 })
             })
-            .map_err(|e| e.to_string()),
+            .map_err(Failure::from),
         Call::Reload => done(engine.reload()),
-        other => Err(format!("`{other:?}` is not handled by the engine")),
+        other => Err(Failure::new(
+            FailureKind::Internal,
+            format!("`{other:?}` is not handled by the engine"),
+        )),
     }
 }
 

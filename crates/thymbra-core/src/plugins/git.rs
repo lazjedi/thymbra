@@ -21,10 +21,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use indexmap::IndexMap;
 use serde_json::Value;
-use tokio::fs::File;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 
+use super::output::Output;
 use super::shell::{Exit, PrepareError, Ran, ShellCommand, run_program};
 use super::{WithProblem, fill, is_literal};
 use crate::interp::Reference;
@@ -424,7 +424,7 @@ fn strs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-/// Runs `call`: its git commands go to `output_file`, masked. Sending on
+/// Runs `call`: its git commands go to `output`, masked. Sending on
 /// `cancel`, or dropping its sender, kills the running command.
 ///
 /// - commit: outputs `committed` (false when nothing changed) and `commit`
@@ -434,7 +434,7 @@ fn strs(v: &[String]) -> Vec<&str> {
 ///   last line; `timeout` passed: `failed`, `timeout`.
 pub async fn execute(
     call: &GitCall,
-    output_file: &Path,
+    output: &Output,
     timeout: Duration,
     masker: &Masker,
     cancel: oneshot::Receiver<()>,
@@ -443,15 +443,13 @@ pub async fn execute(
         reason,
         message: masker.mask_str(&message),
     };
-    let file_name = output_file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    let mut file = match File::create(output_file).await {
+    let file_name = output.file_name();
+    let mut file = match output.create().await {
         Ok(f) => f,
         Err(e) => {
             return failed((
                 FailReason::ToolError,
-                format!("cannot create {}: {e}", output_file.display()),
+                format!("cannot create {}: {e}", output.path().display()),
             ));
         }
     };
