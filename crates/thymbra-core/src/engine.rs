@@ -11,6 +11,10 @@
 //! - procedure approvals, from the user config folder (ADR-004);
 //! - `git.auto_commit`: a commit after each run (ADR-009).
 //!
+//! Subscribers hear every event written ([`Engine::subscribe`]) and, on a
+//! channel of their own, every line of step output ([`Engine::subscribe_output`]):
+//! a program that prints a lot cannot push events out of the first.
+//!
 //! It is one value used by one task at a time (an actor): the IPC layer sends
 //! it [`Job`]s, [`Engine::serve`] runs them between timer ticks and finished
 //! steps. Time comes from a [`Clock`], so tests drive it with a fake clock and
@@ -29,6 +33,7 @@ use crate::approvals::{ApprovalError, ApprovalStore};
 use crate::clock::Clock;
 use crate::interp::Reference;
 use crate::mask::Masker;
+use crate::plugins::output::{LiveLines, Output};
 use crate::plugins::shell::{self, PrepareError};
 use crate::plugins::trust::{TrustError, Trusted};
 use crate::plugins::{git, http, manifest, mcp, notify, webhook};
@@ -103,6 +108,43 @@ pub struct Committed {
     /// The new commit's id, `None` when nothing changed; or why it failed,
     /// which goes into the run's log as a `warning`.
     pub result: std::result::Result<Option<String>, String>,
+}
+
+/// One line a plugin step wrote to its output file, masked like the file
+/// (ADR-008, ADR-010). Sent live only; the file has all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputLine {
+    pub run_id: Ulid,
+    pub procedure_id: String,
+    pub step: String,
+    pub attempt: u32,
+    /// Without its line break; at most
+    /// [`LIVE_LINE_LIMIT`](crate::plugins::output::LIVE_LINE_LIMIT) bytes and `…`.
+    pub line: String,
+}
+
+/// How many output lines a subscriber may fall behind before it misses some.
+const OUTPUT_BACKLOG: usize = 4096;
+
+/// Subscribes to the engine's channels from another task, later, e.g. for
+/// each client of the live view. It does not keep them open: once the engine
+/// is dropped, subscribers hear `Closed` and these give `None`.
+#[derive(Debug, Clone)]
+pub struct Subscriptions {
+    events: broadcast::WeakSender<EngineEvent>,
+    output: broadcast::WeakSender<OutputLine>,
+}
+
+impl Subscriptions {
+    /// Like [`Engine::subscribe`].
+    pub fn events(&self) -> Option<broadcast::Receiver<EngineEvent>> {
+        self.events.upgrade().map(|s| s.subscribe())
+    }
+
+    /// Like [`Engine::subscribe_output`].
+    pub fn output(&self) -> Option<broadcast::Receiver<OutputLine>> {
+        self.output.upgrade().map(|s| s.subscribe())
+    }
 }
 
 /// What subscribers hear: every event written, and notices for people.
@@ -222,6 +264,8 @@ pub struct Engine {
     /// One auto-commit at a time.
     git_turn: Arc<tokio::sync::Mutex<()>>,
     events: broadcast::Sender<EngineEvent>,
+    /// Step output, line by line.
+    output: broadcast::Sender<OutputLine>,
     home: Option<PathBuf>,
     /// The run's `tz` when the procedure has none (manual runs).
     fallback_tz: String,
@@ -270,6 +314,7 @@ impl Engine {
             committing: HashMap::new(),
             git_turn: Arc::new(tokio::sync::Mutex::new(())),
             events,
+            output: broadcast::channel(OUTPUT_BACKLOG).0,
             home: std::env::home_dir(),
             fallback_tz,
             problems: Vec::new(),
@@ -408,6 +453,19 @@ impl Engine {
     /// Every event written from now on, and every notice.
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.events.subscribe()
+    }
+
+    /// Every line of step output from now on.
+    pub fn subscribe_output(&self) -> broadcast::Receiver<OutputLine> {
+        self.output.subscribe()
+    }
+
+    /// For subscribing later, from another task.
+    pub fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            events: self.events.downgrade(),
+            output: self.output.downgrade(),
+        }
     }
 
     /// What [`Engine::open`] announced before anyone could subscribe: steps
@@ -958,11 +1016,26 @@ impl Engine {
             ),
             e => failed(FailReason::ToolError, e.to_string()),
         };
-        let file = r
+        let path = r
             .sink
             .writer
             .sidecar_dir()
             .join(format!("{}.{attempt}.log", step.id));
+        let live: LiveLines = {
+            let output = self.output.clone();
+            let procedure_id = r.sink.procedure_id.clone();
+            let step = step.id.clone();
+            Arc::new(move |line| {
+                let _ = output.send(OutputLine {
+                    run_id,
+                    procedure_id: procedure_id.clone(),
+                    step: step.clone(),
+                    attempt,
+                    line,
+                });
+            })
+        };
+        let file = Output::live(path, live);
         let timeout = machine
             .attempt_timeout(&step.id)
             .unwrap_or(self.ws.config.defaults.plugin_timeout)
@@ -1105,13 +1178,16 @@ impl Engine {
                         let events = self.events.clone();
                         let procedure_id = r.sink.procedure_id.clone();
                         let step_id = step.id.clone();
+                        // The server has the step's secrets: its messages
+                        // are masked like its output (ADR-008).
+                        let mask = masker.clone();
                         let progress = Arc::new(move |p: mcp::Progress| {
                             let _ = events.send(EngineEvent::Progress {
                                 run_id,
                                 procedure_id: procedure_id.clone(),
                                 step: step_id.clone(),
                                 ratio: p.ratio,
-                                message: p.message,
+                                message: p.message.map(|m| mask.mask_str(&m)),
                             });
                         });
                         tokio::spawn(async move {

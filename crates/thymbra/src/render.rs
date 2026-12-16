@@ -214,6 +214,11 @@ pub fn status(s: &DaemonStatus) -> String {
     let _ = writeln!(out, "  version    {}", s.version);
     let _ = writeln!(out, "  workspace  {}", s.workspace.display());
     let _ = writeln!(out, "  since      {}", time(s.started));
+    let http = match &s.http {
+        Some(addr) => format!("http://{addr} (for the UI)"),
+        None => "off".into(),
+    };
+    let _ = writeln!(out, "  local HTTP {http}");
     let _ = writeln!(out, "  open runs  {}", s.open_runs);
     for p in &s.problems {
         let _ = writeln!(out, "  problem    {p}");

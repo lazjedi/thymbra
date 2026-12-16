@@ -1,11 +1,16 @@
-//! Answers to the read-only requests (`list`, `runs`, `show`), from the files
-//! alone: no lock, no writes (ADR-017). The daemon and a CLI without a daemon
-//! call the same functions, so both print the same.
+//! Answers to the read-only requests (`list`, `runs`, `show`, and a step's
+//! output for the UI), from the files alone: no lock, no writes (ADR-017).
+//! The daemon and a CLI without a daemon call the same functions, so both
+//! print the same.
+
+use std::io;
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::Serialize;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::run::{RunStatus, StepStatus};
+use thymbra_core::runlog::sidecar_dir;
 use thymbra_core::runlog::store::{self, RunScan};
 use thymbra_core::views::{self, FindError, ProcedureView, RunView};
 use thymbra_core::workspace::{Workspace, WorkspaceError};
@@ -88,6 +93,56 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
         Err(e) => info.state_error = Some(e),
     }
     Ok(info)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum OutputError {
+    #[error(transparent)]
+    Find(#[from] FindError),
+    #[error("the run has no step `{0}`")]
+    NoStep(String),
+    #[error("step `{step}` has no output file for attempt {attempt}")]
+    NoOutput { step: String, attempt: u32 },
+    #[error("step `{0}` has not started")]
+    NotStarted(String),
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// The output file of a step's attempt, as text: `<step>.<attempt>.log` in
+/// the run's sidecar folder. `attempt: None`: the latest attempt, also while
+/// it runs. Human and `notify` steps have no output file.
+pub fn output(
+    ws: &Workspace,
+    query: &str,
+    step: &str,
+    attempt: Option<u32>,
+) -> Result<String, OutputError> {
+    let info = run(ws, query)?;
+    // Only a step of the run: its id never leaves the sidecar folder.
+    let s = info
+        .steps
+        .iter()
+        .find(|s| s.id == step)
+        .ok_or_else(|| OutputError::NoStep(step.into()))?;
+    let attempt = match attempt {
+        Some(a) => a,
+        None if s.attempt == 0 => return Err(OutputError::NotStarted(step.into())),
+        None => s.attempt,
+    };
+    let path = sidecar_dir(&info.summary.path).join(format!("{}.{attempt}.log", s.id));
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(OutputError::NoOutput {
+            step: step.into(),
+            attempt,
+        }),
+        Err(source) => Err(OutputError::Read { path, source }),
+    }
 }
 
 /// A run status by its name, e.g. `waiting`.

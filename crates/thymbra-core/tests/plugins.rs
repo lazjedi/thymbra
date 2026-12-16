@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::mcp::{Ended, McpCall, Progress, execute};
+use thymbra_core::plugins::output::Output;
 use thymbra_core::run::Outcome;
 use thymbra_core::runlog::{FailReason, Values};
 use tokio::sync::oneshot;
@@ -40,7 +41,7 @@ async fn run_with(c: &McpCall, dir: &Path, timeout: Duration, masker: &Masker) -
     let t = Instant::now();
     let ended = execute(
         c,
-        &out,
+        &Output::file(&out),
         timeout,
         masker,
         cancel,
@@ -246,7 +247,7 @@ async fn cancel_kills_the_server() {
     let task = tokio::spawn(async move {
         execute(
             &c,
-            &out,
+            &Output::file(&out),
             Duration::from_secs(60),
             &Masker::default(),
             cancel,

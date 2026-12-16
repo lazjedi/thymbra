@@ -12,6 +12,7 @@ use support::http_server::Server;
 use thymbra_core::interp::Reference;
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::http::{HttpRequest, execute, prepare};
+use thymbra_core::plugins::output::Output;
 use thymbra_core::plugins::webhook::{self, Target};
 use thymbra_core::procedure::{Step, ValidationContext, parse};
 use thymbra_core::run::Outcome;
@@ -57,7 +58,14 @@ async fn send(req: &HttpRequest, timeout: Duration) -> Ran {
     let out = dir.path().join("call.1.log");
     let (_keep, cancel) = oneshot::channel();
     let t = Instant::now();
-    let outcome = execute(req, &out, timeout, &Masker::new([SECRET]), cancel).await;
+    let outcome = execute(
+        req,
+        &Output::file(&out),
+        timeout,
+        &Masker::new([SECRET]),
+        cancel,
+    )
+    .await;
     Ran {
         outcome,
         took: t.elapsed(),
@@ -199,7 +207,8 @@ async fn timeout_and_cancel_end_the_request() {
     let (kill, cancel) = oneshot::channel();
     let out = dir.path().join("call.1.log");
     let masker = Masker::default();
-    let call = execute(&req, &out, Duration::from_secs(60), &masker, cancel);
+    let output = Output::file(&out);
+    let call = execute(&req, &output, Duration::from_secs(60), &masker, cancel);
     let t = Instant::now();
     let (outcome, ()) = tokio::join!(call, async {
         tokio::time::sleep(Duration::from_millis(200)).await;

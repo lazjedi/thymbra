@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -188,10 +188,23 @@ pub struct DaemonStatus {
     pub version: String,
     pub workspace: PathBuf,
     pub started: Timestamp,
+    /// Where local HTTP listens, e.g. `127.0.0.1:49152`; `None`: it does not.
+    #[serde(default)]
+    pub http: Option<String>,
     /// Runs that have not ended.
     pub open_runs: usize,
     /// Problems no request was waiting for, e.g. a log that could not be written.
     pub problems: Vec<String>,
+}
+
+/// A secret as local HTTP lists it (`GET /secrets`): never its value
+/// (ADR-008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretName {
+    pub name: String,
+    /// `keychain` or `file`.
+    pub place: String,
+    pub set_at: Timestamp,
 }
 
 /// The answer to `trust_plugin`: what was trusted.

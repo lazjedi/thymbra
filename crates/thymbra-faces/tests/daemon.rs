@@ -55,6 +55,7 @@ struct World {
     ws: Workspace,
     approvals: ApprovalStore,
     settings: PathBuf,
+    http_token: PathBuf,
     shown: Arc<Recorder>,
 }
 
@@ -73,6 +74,7 @@ impl World {
             ws: Workspace::open(root).unwrap(),
             approvals: ApprovalStore::at(dir.path().join("approvals.toml"), root),
             settings: dir.path().join("settings.toml"),
+            http_token: dir.path().join("http-token"),
             shown: Arc::default(),
             _dir: dir,
         }
@@ -101,6 +103,7 @@ impl World {
             approvals: self.approvals.clone(),
             settings: Some(self.settings.clone()),
             notifier: self.shown.clone(),
+            http_token: Some(self.http_token.clone()),
         };
         let task = tokio::spawn(daemon::run(self.ws.clone(), services, stop));
         (tx, task)
