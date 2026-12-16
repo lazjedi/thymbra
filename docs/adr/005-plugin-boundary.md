@@ -46,7 +46,7 @@ Karar: plugin = MCP server + ince bir Thymbra manifest'i. Ayrı bir plugin proto
 
 **Uygulama notu (2026-12-15, adım 6b).**
 
-- Yerleşik `plugin:http` ve `plugin:notify` çekirdekte çalışır; `plugin:git` adım 6c'dedir. HTTP istemcisi `reqwest` 0.13'tür: TLS rustls ile yapılır, sertifikalar işletim sisteminin deposuna göre doğrulanır, işletim sisteminin proxy ayarları geçerlidir.
+- Yerleşik `plugin:http` ve `plugin:notify` çekirdekte çalışır; `plugin:git` adım 6c'de eklendi (ADR-009, uygulama notu). HTTP istemcisi `reqwest` 0.13'tür: TLS rustls ile yapılır, sertifikalar işletim sisteminin deposuna göre doğrulanır, işletim sisteminin proxy ayarları geçerlidir.
 - `plugin:http` capability'leri gerçekten uygular (ADR-004): URL'nin ana makinesi `hosts` içinde olmalıdır. Yönlendirmeler de en çok 10 kez, yalnızca `hosts` içindeki makinelere ve https'ten http'ye inmeden izlenir. `${{ … }}` içermeyen bir URL'yi doğrulayıcı da denetler.
 - 2xx dışındaki bir durum kodu adımı `reason: tool_error` ile başarısız yapar; yanıtın tamamı adımın çıktı dosyasındadır (`curl --fail` gibi). Çıktılar: `status`, `headers`, kısa bir UTF-8 gövdede `body`, JSON yanıtta `json`. `set-cookie` değerleri ne çıktıya ne çıktı dosyasına yazılır.
 - Yerleşik plugin'lerde `tool` alanı yoktur. Süreç başlatmayan `http` ve `notify` adımlarında `env` de yoktur.

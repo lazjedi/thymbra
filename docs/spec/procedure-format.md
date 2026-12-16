@@ -70,7 +70,7 @@ Optional description in free Markdown.
 | `run` | string | `plugin:shell` | — | Command line. See *Shell steps*. |
 | `shell` | bool | `plugin:shell` | `false` | Run `run` through the system shell (`sh -c` / `cmd /C`). |
 | `tool` | string | external plugins | — | MCP tool name. |
-| `with` | map | plugins except `plugin:shell` | `{}` | Arguments: the MCP tool's for external plugins; see *HTTP steps* and *Notify steps* for the built-ins. |
+| `with` | map | plugins except `plugin:shell` | `{}` | Arguments: the MCP tool's for external plugins; see *HTTP steps*, *Notify steps* and *Git steps* for the built-ins. |
 
 ### Idempotent defaults
 
@@ -130,6 +130,30 @@ For `executor: agent`, the step's description (the Markdown under the block) is 
 - The OS notification is shown also when `notify_on` lists no run change; `os_notifications = false` turns it off (`docs/spec/interfaces.md`). Showing it never fails the step.
 - The webhook gets the message with `event: message` and the step's id. An answer other than 2xx, or none within the step's timeout, fails the step with `reason: tool_error`, and so does `to: webhook` without `[notify.webhook]`. The webhook's own secrets are read when the step starts and masked from then on.
 - No outputs and no output file. `idempotent` default: `false`.
+
+### Git steps
+
+`plugin:git` commits or pushes with the system's `git` program (ADR-009), so the user's git settings, hooks, SSH keys and credential helpers apply; git must be installed (2.31 or later). `with`:
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `action` | — (required) | `commit` or `push`. |
+| `repo` | the workspace folder | The folder git runs in: absolute, relative to the workspace, or with a leading `~`. It must be one of the capabilities' `write` folders or inside one, after links and `..` are resolved (ADR-004); a git step without `write` is a validation error. |
+| `message` | — (required for `commit`) | The commit message. |
+| `paths` | `.` | `commit`: one path or a list, relative to `repo`, without `..`. They are read literally: no patterns. |
+| `remote` | the branch's remote, else `origin` | `push` only. |
+| `branch` | the current branch | `push` only. A detached HEAD needs `branch`. |
+| `token` | none | `push` only: for an `https://` remote, sent as HTTP basic auth. |
+| `username` | `x-access-token` | `push` only, with `token`. |
+
+- `commit` stages `paths` (`git add --all`, so deleted files count too) and commits only them: changes the user staged elsewhere stay staged. `.thymbra/` is never committed. When nothing changed, the step succeeds without a commit.
+- `push` runs `git push <remote> <branch>`.
+- Credentials: git's own (credential helper, SSH agent), or `token`, which reaches git through the environment, never the command line. git never asks: there is no terminal, and Git Credential Manager and SSH may not open a window. A push without credentials fails.
+- `${{ … }}` is filled in every value. Secrets are allowed only in `token`: the other values end up in the repository, its history or the output file (ADR-015). A git step has no `env`.
+- Output file `<step>.<attempt>.log`: each git command (`$ git …`) and its output, masked (ADR-008).
+- Outputs: `commit`: `committed` (`true` or `false`) and, when it committed, `commit` (the commit's id). `push`: `remote` and `branch`.
+- A git command that fails, or no git, fails the step with `reason: tool_error` and git's last line, e.g. `` `git push` exited with code 1: error: failed to push some refs ``; a timeout (for all of the step's git commands together) with `reason: timeout`. A git killed on timeout or cancel can leave `.git/index.lock` behind; git then refuses to commit until it is removed.
+- `idempotent` default: `false`.
 
 ### External plugin steps
 
@@ -223,13 +247,13 @@ Reported with file, line and field. Each is an error unless marked as a warning.
 - Duplicate step `id`; `when` referencing an unknown or later step.
 - `executor: plugin:<id>` not installed or not in `capabilities.plugins`.
 - A field that does not apply to the step's executor (*Applies to* above), e.g. `tool` or `env` on `plugin:http`.
-- A built-in plugin's `with`: an unknown key, a missing `url` or `message`, a value of the wrong type, an unknown `method` or `to`; a `plugin:http` step without `hosts`, or with a URL without `${{ … }}` whose host is not in them.
+- A built-in plugin's `with`: an unknown key, a missing `url`, `message` or `action`, a value of the wrong type, an unknown `method`, `to` or `action`; a `plugin:http` step without `hosts`, or with a URL without `${{ … }}` whose host is not in them; a `plugin:git` step without `write`, with a key of the other action, or with a path that leaves `repo`.
 - Step `capabilities` or `secrets` wider than the procedure ceiling.
 - Invalid cron, duration, time zone, or condition syntax (CEL reports line and column).
 - An input without `default` in a procedure with `schedule`.
 - An external plugin's manifest `secrets` not all granted by the step's `secrets`.
 - `schedule` set without `tz`.
-- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run` or in `plugin:notify`'s `with`, anything in `run` with `shell: true`).
+- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run`, in `plugin:notify`'s `with` or in `plugin:git`'s `with` other than `token`, anything in `run` with `shell: true`).
 - `${{ secrets.<name> }}` where `<name>` is not in the step's `secrets`.
 - Warning: a cron expression that can never fire (e.g. `0 0 30 2 *`).
 
