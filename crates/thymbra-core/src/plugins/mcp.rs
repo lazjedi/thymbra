@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::manifest::Plugin;
 use super::shell::{PrepareError, STDOUT_OUTPUT_LIMIT};
 use super::{read_lines, spawn_in_group};
-use crate::interp::{Reference, Template};
+use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::procedure::{Capabilities, Step};
 use crate::run::Outcome;
@@ -93,12 +93,7 @@ pub fn prepare(
     lookup: &dyn Fn(&Reference) -> Option<String>,
     home: Option<&Path>,
 ) -> Result<McpCall, PrepareError> {
-    let fill = |text: &str| -> Result<String, PrepareError> {
-        Template::parse(text)
-            .map_err(|e| PrepareError::Template(e.to_string()))?
-            .render(lookup)
-            .map_err(PrepareError::Missing)
-    };
+    let fill = |text: &str| super::fill(text, lookup);
     let m = &plugin.manifest;
 
     // A relative program with a folder in it (`bin/server`, `./run.sh`) is
@@ -148,7 +143,7 @@ pub fn prepare(
 
     let mut arguments = JsonObject::new();
     for (k, v) in &step.with {
-        arguments.insert(k.clone(), fill_value(v, &fill)?);
+        arguments.insert(k.clone(), super::fill_value(v, lookup)?);
     }
     Ok(McpCall {
         program,
@@ -157,27 +152,6 @@ pub fn prepare(
         cwd: plugin.dir.clone(),
         tool: step.tool.clone().unwrap_or_default(),
         arguments,
-    })
-}
-
-/// `v` with `${{ … }}` filled in every string, at any depth.
-fn fill_value(
-    v: &Value,
-    fill: &dyn Fn(&str) -> Result<String, PrepareError>,
-) -> Result<Value, PrepareError> {
-    Ok(match v {
-        Value::String(s) => Value::String(fill(s)?),
-        Value::Array(a) => Value::Array(
-            a.iter()
-                .map(|x| fill_value(x, fill))
-                .collect::<Result<_, _>>()?,
-        ),
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, x)| Ok((k.clone(), fill_value(x, fill)?)))
-                .collect::<Result<_, PrepareError>>()?,
-        ),
-        other => other.clone(),
     })
 }
 

@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{read_lines, spawn_in_group};
-use crate::interp::{Reference, Template};
+use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::procedure::Step;
 use crate::run::Outcome;
@@ -68,6 +68,9 @@ pub enum PrepareError {
     Missing(Reference),
     #[error("{0}")]
     Template(String),
+    /// A built-in plugin's `with`, once filled in, is not what it needs.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Splits a command line into arguments with POSIX shell-word rules (quotes
@@ -139,12 +142,7 @@ pub fn prepare(
     home: Option<&Path>,
     cwd: &Path,
 ) -> Result<ShellCommand, PrepareError> {
-    let fill = |text: &str| -> Result<String, PrepareError> {
-        Template::parse(text)
-            .map_err(|e| PrepareError::Template(e.to_string()))?
-            .render(lookup)
-            .map_err(PrepareError::Missing)
-    };
+    let fill = |text: &str| super::fill(text, lookup);
     let run = step.run.as_deref().unwrap_or_default();
     let env = step
         .env

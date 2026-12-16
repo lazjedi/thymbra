@@ -1,6 +1,9 @@
 //! The daemon and its client in one process, over a real socket or pipe
 //! (ADR-017): handshake, requests, version mismatch, shutdown, a second
-//! daemon, a stale socket, notifications.
+//! daemon, a stale socket, notifications, the webhook.
+
+#[path = "../../thymbra-core/tests/support/http_server.rs"]
+mod http_server;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -389,6 +392,47 @@ async fn notifications() {
     let () = c.call(Call::Reload).await.unwrap();
     w.shown("wait is invalid").await;
 
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+/// The run changes in `[notify.webhook] events` are posted to the webhook.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_webhook_hears_run_changes() {
+    let server = http_server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ws");
+    std::fs::create_dir_all(root.join("procedures")).unwrap();
+    std::fs::write(
+        root.join("thymbra.toml"),
+        format!(
+            "[notify.webhook]\nurl = \"{}\"\nevents = [\"waiting\"]\n",
+            server.url("/hook")
+        ),
+    )
+    .unwrap();
+    std::fs::write(root.join("procedures/wait.md"), WAIT).unwrap();
+    let w = World::at(dir, &root);
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    let started: Started = c
+        .call(Call::StartRun {
+            procedure: "wait".into(),
+            inputs: Default::default(),
+        })
+        .await
+        .unwrap();
+    let got = server.wait_for(1).await;
+    assert_eq!(
+        (got[0].method.as_str(), got[0].path.as_str()),
+        ("POST", "/hook")
+    );
+    let body: Value = serde_json::from_str(&got[0].body).unwrap();
+    assert_eq!(body["event"], "waiting");
+    assert_eq!(body["procedure"], "wait");
+    assert_eq!(body["run"], started.run_id.to_string());
+    assert_eq!(body["step"], "look");
+    assert_eq!(body["title"], "wait needs you");
     let _ = stop.send(());
     task.await.unwrap().unwrap();
 }

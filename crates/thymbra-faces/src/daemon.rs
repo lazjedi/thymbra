@@ -4,7 +4,8 @@
 //! task, which reads one request per line and sends the engine a job for it.
 //! Read-only requests are answered from the files, without the engine, the
 //! same way a CLI does without a daemon. Engine events become OS
-//! notifications ([`crate::notify`]).
+//! notifications ([`crate::notify`]), and the run changes the workspace's
+//! webhook asks for are posted to it, one after another.
 
 use std::future::Future;
 use std::io;
@@ -19,15 +20,18 @@ use serde_json::Value;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::clock::Clock;
 use thymbra_core::engine::{self, Engine, EngineEvent, Job};
+use thymbra_core::mask::Masker;
+use thymbra_core::plugins::webhook;
 use thymbra_core::run::Command;
 use thymbra_core::runlog::Actor;
+use thymbra_core::secrets::SecretStore;
 use thymbra_core::views::FindError;
-use thymbra_core::workspace::Workspace;
+use thymbra_core::workspace::{NotifyEvent, Webhook, Workspace};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::endpoint::{DaemonFile, Endpoint};
-use crate::notify::{Decision, Notifications, Notifier};
+use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     Call, DaemonStatus, Hello, PROTOCOL, Request, Response, Started, TrustedPlugin, VERSION, code,
 };
@@ -98,11 +102,26 @@ pub async fn run(
     for p in engine.problems() {
         log(&format!("problem: {p}"));
     }
+    // The webhook's sender, if `thymbra.toml` has one.
+    let (webhook, poster) = match ws.config.notify.webhook.clone() {
+        Some(hook) => {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let events = hook.events.clone();
+            let poster = tokio::spawn(post_to_webhook(rx, hook, approvals.secrets()));
+            (Some(WebhookQueue { events, tx }), Some(poster))
+        }
+        None => (None, None),
+    };
     // What happened while the engine opened: interrupted steps, invalid
     // files, runs for missed occurrences.
     let mut notifications = Notifications::new(settings);
+    let mut tellers = Tellers {
+        notifications: &mut notifications,
+        notifier: &notifier,
+        webhook: webhook.as_ref(),
+    };
     for event in engine.take_early_events() {
-        handle(&event, &mut notifications, &notifier);
+        handle(&event, &mut tellers);
     }
     let endpoint = Endpoint::for_daemon(&ws).map_err(|source| DaemonError::Listen {
         endpoint: ws.state_dir().display().to_string(),
@@ -141,7 +160,7 @@ pub async fn run(
         started,
     });
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
-    let logger = tokio::spawn(watch_events(events, notifications, notifier));
+    let logger = tokio::spawn(watch_events(events, notifications, notifier, webhook));
 
     let mut serve = Box::pin(engine.serve(jobs_rx));
     tokio::select! {
@@ -155,6 +174,9 @@ pub async fn run(
     accept.abort();
     let _ = accept.await;
     logger.abort();
+    if let Some(p) = poster {
+        p.abort();
+    }
     DaemonFile::remove(&ws);
     // Dropping the engine releases the lock and kills running steps; on the
     // next start they follow the interrupted-step rule (ADR-002).
@@ -182,8 +204,14 @@ async fn watch_events(
     mut events: tokio::sync::broadcast::Receiver<EngineEvent>,
     mut notifications: Notifications,
     notifier: Arc<dyn Notifier>,
+    webhook: Option<WebhookQueue>,
 ) {
     use tokio::sync::broadcast::error::RecvError;
+    let mut tellers = Tellers {
+        notifications: &mut notifications,
+        notifier: &notifier,
+        webhook: webhook.as_ref(),
+    };
     loop {
         let event = match events.recv().await {
             Ok(e) => e,
@@ -193,11 +221,24 @@ async fn watch_events(
             }
             Err(RecvError::Closed) => return,
         };
-        handle(&event, &mut notifications, &notifier);
+        handle(&event, &mut tellers);
     }
 }
 
-fn handle(event: &EngineEvent, notifications: &mut Notifications, notifier: &Arc<dyn Notifier>) {
+/// Run changes waiting to be posted to the webhook, and which kinds it wants.
+struct WebhookQueue {
+    events: Vec<NotifyEvent>,
+    tx: mpsc::UnboundedSender<WebhookNote>,
+}
+
+/// Everything that hears about engine events.
+struct Tellers<'a> {
+    notifications: &'a mut Notifications,
+    notifier: &'a Arc<dyn Notifier>,
+    webhook: Option<&'a WebhookQueue>,
+}
+
+fn handle(event: &EngineEvent, tellers: &mut Tellers<'_>) {
     match event {
         EngineEvent::Problem(p) => log(&format!("problem: {p}")),
         EngineEvent::Notice {
@@ -209,7 +250,51 @@ fn handle(event: &EngineEvent, notifications: &mut Notifications, notifier: &Arc
         // Progress is for the live view (step 7), not for the log.
         EngineEvent::Appended { .. } | EngineEvent::Progress { .. } => {}
     }
-    tell(notifications, notifier, event);
+    tell(tellers.notifications, tellers.notifier, event);
+    if let Some(q) = tellers.webhook
+        && let Some(note) = for_webhook(event, &q.events)
+    {
+        let _ = q.tx.send(note);
+    }
+}
+
+/// Posts each note to the webhook, in order. Its secrets are read for each
+/// one, so a changed secret applies at once; a failure is logged, masked.
+async fn post_to_webhook(
+    mut notes: mpsc::UnboundedReceiver<WebhookNote>,
+    hook: Webhook,
+    secrets: SecretStore,
+) {
+    while let Some(note) = notes.recv().await {
+        let (h, s) = (hook.clone(), secrets.clone());
+        // The keychain may be slow: not on the runtime's threads.
+        let resolved = tokio::task::spawn_blocking(move || webhook::Target::resolve(&h, &s))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let target = match resolved {
+            Ok(t) => t,
+            Err(e) => {
+                log(&format!("cannot send to the webhook: {e}"));
+                continue;
+            }
+        };
+        let n = &note.notification;
+        let message = webhook::Message {
+            event: note.kind.as_str(),
+            title: &n.title,
+            message: &n.body,
+            procedure: &note.procedure,
+            run: note.run,
+            step: note.step.as_deref(),
+        };
+        match webhook::post(&target, &message, webhook::TIMEOUT).await {
+            Ok(()) => log(&format!("webhook: {}: {}", n.title, n.body)),
+            Err(e) => {
+                let masked = Masker::new(target.secrets()).mask_str(&e);
+                log(&format!("cannot send to the webhook: {masked}"));
+            }
+        }
+    }
 }
 
 /// Shows the notification for `event`, if it gives one, on a thread of its

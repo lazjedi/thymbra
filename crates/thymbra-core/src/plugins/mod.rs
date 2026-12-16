@@ -1,14 +1,78 @@
-//! Plugins (ADR-005). Built in: `plugin:shell` (step 4); `http`, `notify` and
-//! `git` follow with step 6. External plugins are MCP servers in
-//! `plugins/<id>/` with a manifest ([`manifest`]); [`mcp`] runs their steps,
-//! once a person trusted the plugin ([`trust`]).
+//! Plugins (ADR-005). Built in: [`shell`], [`http`] and [`notify`] (with
+//! [`webhook`], the workspace's webhook channel); `git` follows with step 6c.
+//! External plugins are MCP servers in `plugins/<id>/` with a manifest
+//! ([`manifest`]); [`mcp`] runs their steps, once a person trusted the plugin
+//! ([`trust`]).
 
+pub mod http;
 pub mod manifest;
 pub mod mcp;
+pub mod notify;
 pub mod shell;
 pub mod trust;
+pub mod webhook;
 
 use std::process::Stdio;
+
+use serde_json::Value;
+
+use crate::interp::{Reference, Template};
+use shell::PrepareError;
+
+/// Something wrong with a built-in plugin's `with`: the key it is about
+/// (`None`: `with` as a whole) and the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithProblem {
+    pub key: Option<String>,
+    pub message: String,
+}
+
+impl WithProblem {
+    fn new(key: Option<&str>, message: impl Into<String>) -> WithProblem {
+        WithProblem {
+            key: key.map(str::to_string),
+            message: message.into(),
+        }
+    }
+}
+
+/// `text` with its `${{ … }}` references filled in by `lookup`.
+pub(crate) fn fill(
+    text: &str,
+    lookup: &dyn Fn(&Reference) -> Option<String>,
+) -> Result<String, PrepareError> {
+    Template::parse(text)
+        .map_err(|e| PrepareError::Template(e.to_string()))?
+        .render(lookup)
+        .map_err(PrepareError::Missing)
+}
+
+/// `v` with `${{ … }}` filled in every string, at any depth.
+pub(crate) fn fill_value(
+    v: &Value,
+    lookup: &dyn Fn(&Reference) -> Option<String>,
+) -> Result<Value, PrepareError> {
+    Ok(match v {
+        Value::String(s) => Value::String(fill(s, lookup)?),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|x| fill_value(x, lookup))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| Ok((k.clone(), fill_value(x, lookup)?)))
+                .collect::<Result<_, PrepareError>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// A string that holds no `${{ … }}` reference: its value is known before
+/// the run, so the validator can check it.
+pub(crate) fn is_literal(s: &str) -> bool {
+    Template::parse(s).is_ok_and(|t| !t.has_refs())
+}
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc;

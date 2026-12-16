@@ -48,3 +48,5 @@ Kurallar:
 - Shell'siz çalışma varsayılan kalır ve injection riski yapı gereği kapanır.
 - `shell: true` gereken (boru, yönlendirme) komutlar biraz daha uzun yazılır: değerler `env` ile verilir.
 - Sözdizimi GitHub Actions'a benzer; birçok kullanıcı tanır. Fark: içinde ifade yoktur, yalnızca yol vardır.
+
+**Uygulama notu (2026-12-15, adım 6b).** `plugin:notify` için `with` içinde secret yasaktır; bu, yukarıdaki tablonun yerleşik plugin'ler satırını daraltır. Bir bildirim ekranda gösterilir, webhook'a gider ve daemon log'una yazılır; secret'ın orada işe yaradığı bir durum yoktur. `plugin:http` için secret'lar `with` içinde kullanılabilir (örneğin `Authorization` başlığında); çekirdek onları kendisi kullanır ve log'da maskeler.

@@ -29,7 +29,7 @@ widestring = "1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net"] }
 
 [lints]
 workspace = true
