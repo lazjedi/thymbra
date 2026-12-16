@@ -140,13 +140,14 @@ fn detached(cmd: &mut Command) -> std::io::Result<Child> {
 
 /// Windows: no console window, its own process group (no Ctrl-C), and out
 /// of the terminal's job if the job allows it, so closing the terminal does
-/// not end it.
+/// not end it. It does not get this command's standard handles.
 #[cfg(windows)]
 fn detached(cmd: &mut Command) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    keep_standard_handles();
     let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
     match cmd
         .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
@@ -155,6 +156,37 @@ fn detached(cmd: &mut Command) -> std::io::Result<Child> {
         Ok(child) => Ok(child),
         // The job does not allow breaking away.
         Err(_) => cmd.creation_flags(flags).spawn(),
+    }
+}
+
+/// Windows gives a new process every handle marked inheritable, not only the
+/// ones set as its stdin, stdout and stderr; stable Rust cannot start a
+/// process without that yet (`CommandExt::inherit_handles` is unstable).
+/// This command's own standard handles may be pipes to whoever started it:
+/// an agent client talking to `thymbra mcp`, or `out=$(thymbra run x)`. A
+/// daemon holding them would keep those pipes open until it stops, and the
+/// reader would wait that long. So they stop being inheritable first. This
+/// process starts no other program that needs them.
+///
+/// The only `unsafe` in Thymbra: the crate denies it, and allows it here.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_standard_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        // SAFETY: `handle` is one of this process's standard handles, which
+        // stay open while it runs (or null when there is none: the call then
+        // fails and changes nothing). Clearing its inherit flag neither
+        // closes nor moves it, and only `CreateProcess` reads that flag.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
     }
 }
 

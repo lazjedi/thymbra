@@ -29,22 +29,33 @@
 //! (ADR-002). Otherwise `on_failure: stop` skips the remaining steps
 //! (`upstream_failed`); with `continue` the run goes on. Either way a run with
 //! a failed step ends `failed`.
+//!
+//! An agent step (ADR-012, ADR-004) waits until an agent claims it
+//! ([`RunMachine::claim`]). The claim is a lease that runs out without a
+//! heartbeat; the agent submits a plan, which a person approves (or, with
+//! `plan_approval: once`, the plan approved last time covers it); then the
+//! step starts, and the agent finishes it with outputs or a failure. After a
+//! rejected plan the claim goes on and the agent may submit another. While a
+//! person decides about the plan, the lease and the agent timeout do not run.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use jiff::Timestamp;
 
+use super::plan::Plan;
 use super::state::{ReplayError, RunState, RunStatus, StepStatus};
 use crate::condition::{self, EvalError};
 use crate::duration::Duration;
 use crate::interp::{self, Reference, Template};
-use crate::procedure::{Approval, BUILTIN_PLUGINS, Executor, OnFailure, Procedure, Step};
+use crate::procedure::{
+    Approval, BUILTIN_PLUGINS, Capabilities, Executor, OnFailure, PlanApproval, Procedure, Step,
+};
 use crate::runlog::{
     Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, Resolution, RunHeader,
     SkipReason, Values, WaitReason, WriteError,
 };
-use crate::workspace::Defaults;
+use crate::workspace::{AgentsSection, Defaults};
 
 /// A person's decision, from the UI, the CLI or HTTP. None of these are
 /// offered over MCP (`docs/spec/interfaces.md`).
@@ -112,6 +123,12 @@ pub enum Effect {
     Remind {
         step: String,
     },
+    /// A person approved the plan of a `plan_approval: once` step: keep it
+    /// in the user config folder, in place of the one before (ADR-004).
+    RememberPlan {
+        step: String,
+        plan: Plan,
+    },
 }
 
 /// Something a person may want to hear about (ADR-014: notifications).
@@ -137,6 +154,10 @@ pub enum EngineError {
     /// The command does not fit the run's state; nothing was written.
     #[error("{0}")]
     NotAllowed(String),
+    /// An agent's plan cannot be read or does not fit the step's
+    /// capabilities; nothing was written.
+    #[error("{0}")]
+    BadPlan(String),
     /// A result for an attempt that is no longer running (e.g. after the run
     /// was cancelled). Nothing was written; the caller can drop it.
     #[error("no attempt {attempt} of step `{step}` is running")]
@@ -186,6 +207,24 @@ pub struct RunSetup {
     /// Asked before an external plugin step starts; built-in plugins are
     /// always trusted.
     pub trust: TrustCheck,
+    /// The workspace `[agents]`: how long a claim lasts without a heartbeat.
+    pub agents: AgentsSection,
+}
+
+/// An agent's hold on a step (ADR-012). Kept in memory only: after a restart
+/// no agent can show that it holds the step, so its claim expires.
+#[derive(Debug, Clone)]
+struct Lease {
+    /// What the agent sends with each call, to show that it claimed the step.
+    token: String,
+    /// The attempt the claim works on; `step_started` gets it once the plan
+    /// is approved.
+    attempt: u32,
+    /// Without a heartbeat the claim ends here.
+    until: Timestamp,
+    /// `agent_timeout`, counted from the claim; moved later by the time the
+    /// step waited for a person.
+    deadline: Timestamp,
 }
 
 /// One run's state machine.
@@ -204,6 +243,9 @@ pub struct RunMachine {
     /// step ran ([`RunMachine::learn_read_only`]).
     read_only: HashMap<String, bool>,
     trust: TrustCheck,
+    agents: AgentsSection,
+    /// The claimed agent steps' leases.
+    leases: HashMap<String, Lease>,
 }
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -227,7 +269,8 @@ impl RunMachine {
     /// Continues a run from its log, e.g. after the core restarted. Steps left
     /// running without a result follow the interrupted-step rule (ADR-002):
     /// an idempotent plugin step gets a new attempt, any other waits for a
-    /// person.
+    /// person. A claimed agent step's claim expires, and the same rule
+    /// follows (ADR-012).
     pub fn resume(
         setup: RunSetup,
         events: &[EventRecord],
@@ -275,6 +318,8 @@ impl RunMachine {
             reminders: HashMap::new(),
             read_only: HashMap::new(),
             trust: setup.trust,
+            agents: setup.agents,
+            leases: HashMap::new(),
         }
     }
 
@@ -471,11 +516,273 @@ impl RunMachine {
         Ok(self.drain())
     }
 
+    // -----------------------------------------------------------------------
+    // Agents (ADR-012, ADR-004). Over MCP; none of these is a person's
+    // decision.
+
+    /// An agent claims step `id`, which waits for one. `agent` is its client
+    /// name, for the log. `token` is the lease the agent sends with each
+    /// later call: the caller makes it up (random) and gives it to that
+    /// agent only. Returns when the lease ends without a heartbeat.
+    pub fn claim(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        agent: &str,
+        token: String,
+    ) -> Result<(Timestamp, Vec<Effect>)> {
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return Err(not_allowed("an agent claims a step with its client name"));
+        }
+        let st = self.agent_step(id)?;
+        match (&st.status, &st.agent) {
+            (
+                StepStatus::Waiting {
+                    reason: WaitReason::NeedsAgent,
+                    ..
+                },
+                _,
+            ) => {}
+            (_, Some(holder)) => {
+                return Err(not_allowed(&format!(
+                    "step `{id}` is already claimed by {holder}"
+                )));
+            }
+            _ => {
+                return Err(not_allowed(&format!(
+                    "step `{id}` is not waiting for an agent"
+                )));
+            }
+        }
+        let attempt = st.attempt + 1;
+        let until = add(now, self.agents.claim_lease);
+        let timeout = self
+            .attempt_timeout(id)
+            .unwrap_or(self.defaults.agent_timeout);
+        self.emit(
+            sink,
+            now,
+            Event::StepClaimed {
+                step: id.into(),
+                agent: agent.into(),
+                lease_until: until,
+            },
+        )?;
+        self.leases.insert(
+            id.into(),
+            Lease {
+                token,
+                attempt,
+                until,
+                deadline: add(now, timeout),
+            },
+        );
+        Ok((until, self.drain()))
+    }
+
+    /// The agent that holds `id` is still at work: its lease starts again.
+    /// Returns when it ends now.
+    pub fn heartbeat(&mut self, now: Timestamp, id: &str, token: &str) -> Result<Timestamp> {
+        self.lease(id, token, now)?;
+        let until = add(now, self.agents.claim_lease);
+        if let Some(l) = self.leases.get_mut(id) {
+            l.until = until;
+        }
+        Ok(until)
+    }
+
+    /// The agent that holds `id` submits its plan (ADR-004), one at a time:
+    /// another only after this one was rejected. It must fit the step's
+    /// capabilities. Then a person approves it; or, with
+    /// `plan_approval: once`, `stored` (the plan approved last time) covers
+    /// it, and the step starts at once (`approved` with `by: stored`).
+    pub fn submit_plan(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        token: &str,
+        plan: &Plan,
+        stored: Option<&Plan>,
+    ) -> Result<Vec<Effect>> {
+        let lease = self.lease(id, token, now)?;
+        if !matches!(self.state.steps[id].status, StepStatus::Claimed { .. }) {
+            return Err(not_allowed(&format!("step `{id}` already has a plan")));
+        }
+        let caps = self.step_capabilities(id).cloned().unwrap_or_default();
+        let problems = plan.problems(&caps);
+        if !problems.is_empty() {
+            return Err(EngineError::BadPlan(format!(
+                "the plan does not fit the step's capabilities: {}",
+                problems.join("; ")
+            )));
+        }
+        self.emit(
+            sink,
+            now,
+            Event::PlanSubmitted {
+                step: id.into(),
+                plan: plan.to_value(),
+            },
+        )?;
+        let once = self.procedure.plan_approval == PlanApproval::Once;
+        if once && stored.is_some_and(|s| plan.covered_by(s)) {
+            self.emit(
+                sink,
+                now,
+                Event::Approved {
+                    step: Some(id.into()),
+                    what: ApprovalSubject::Plan,
+                    by: Actor::Stored,
+                },
+            )?;
+            self.emit(
+                sink,
+                now,
+                Event::StepStarted {
+                    step: id.into(),
+                    attempt: lease.attempt,
+                },
+            )?;
+        } else {
+            self.wait(
+                sink,
+                now,
+                id,
+                WaitReason::NeedsApproval,
+                Some(ApprovalSubject::Plan),
+                None,
+            )?;
+        }
+        self.advance(sink, now)?;
+        Ok(self.drain())
+    }
+
+    /// The agent that holds `id` finished with `outputs`. With
+    /// `approval: after` they wait for review first.
+    pub fn agent_complete(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        token: &str,
+        outputs: Values,
+    ) -> Result<Vec<Effect>> {
+        let lease = self.lease(id, token, now)?;
+        match self.state.steps[id].status {
+            StepStatus::Running => {}
+            StepStatus::Claimed { .. } => {
+                return Err(not_allowed(&format!("submit a plan for step `{id}` first")));
+            }
+            _ => {
+                return Err(not_allowed(&format!(
+                    "the plan of step `{id}` waits for a person's approval"
+                )));
+            }
+        }
+        self.leases.remove(id);
+        if self.step_def(id).approval == Approval::After {
+            self.wait(
+                sink,
+                now,
+                id,
+                WaitReason::NeedsApproval,
+                Some(ApprovalSubject::After),
+                Some((outputs, None)),
+            )?;
+        } else {
+            self.emit(
+                sink,
+                now,
+                Event::StepSucceeded {
+                    step: id.into(),
+                    attempt: lease.attempt,
+                    outputs,
+                    output_file: None,
+                },
+            )?;
+        }
+        self.advance(sink, now)?;
+        Ok(self.drain())
+    }
+
+    /// The agent that holds `id` gives up: the step fails with
+    /// `reason: agent_failed`, which is not retried.
+    pub fn agent_fail(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        token: &str,
+        message: String,
+    ) -> Result<Vec<Effect>> {
+        let lease = self.lease(id, token, now)?;
+        self.leases.remove(id);
+        let def = self.step_def(id).clone();
+        self.record_failure(
+            sink,
+            now,
+            &def,
+            lease.attempt,
+            FailReason::AgentFailed,
+            message,
+        )?;
+        self.advance(sink, now)?;
+        Ok(self.drain())
+    }
+
+    /// The task text of agent step `id`: its description with `${{ … }}`
+    /// filled in. If a value is missing it is left as written; the step
+    /// failed with `missing_value` before it could wait for an agent then.
+    pub fn agent_task(&self, id: &str) -> Option<String> {
+        let def = self.procedure.steps.iter().find(|s| s.id == id)?;
+        let text = Template::parse(&def.description)
+            .ok()
+            .and_then(|t| t.render(|r| self.lookup(r)).ok());
+        Some(text.unwrap_or_else(|| def.description.clone()))
+    }
+
+    /// The capabilities step `id` works within: its own, else the
+    /// procedure's. A plan must stay inside them.
+    pub fn step_capabilities(&self, id: &str) -> Option<&Capabilities> {
+        let def = self.procedure.steps.iter().find(|s| s.id == id)?;
+        Some(
+            def.capabilities
+                .as_ref()
+                .unwrap_or(&self.procedure.capabilities),
+        )
+    }
+
     /// Acts on time: retries that are due, human steps past their `timeout`,
-    /// reminders. Call it at [`RunMachine::next_wake`].
+    /// reminders, agents' leases that ran out and agent steps past their
+    /// timeout. Call it at [`RunMachine::next_wake`].
     pub fn tick(&mut self, sink: &mut dyn EventSink, now: Timestamp) -> Result<Vec<Effect>> {
         if self.state.is_terminal() {
             return Ok(self.drain());
+        }
+        let leases: Vec<(String, Lease)> = self
+            .leases
+            .iter()
+            .map(|(id, l)| (id.clone(), l.clone()))
+            .collect();
+        for (id, lease) in leases {
+            if self.waiting_on_person(&id).is_some() {
+                continue;
+            }
+            if lease.deadline <= now {
+                self.leases.remove(&id);
+                let timeout = self
+                    .attempt_timeout(&id)
+                    .map(|t| t.to_string())
+                    .unwrap_or_default();
+                let def = self.step_def(&id).clone();
+                let message = format!("the agent did not finish within {timeout}");
+                self.record_failure(sink, now, &def, lease.attempt, FailReason::Timeout, message)?;
+            } else if lease.until <= now {
+                self.expire(sink, now, &id)?;
+            }
         }
         let ids: Vec<String> = self.state.steps.keys().cloned().collect();
         for id in ids {
@@ -543,6 +850,11 @@ impl RunMachine {
                     times.extend(self.reminder_due(id, def, since));
                 }
                 _ => {}
+            }
+        }
+        for (id, lease) in &self.leases {
+            if self.waiting_on_person(id).is_none() {
+                times.push(lease.until.min(lease.deadline));
             }
         }
         times.into_iter().min()
@@ -817,8 +1129,19 @@ impl RunMachine {
         Ok(())
     }
 
-    /// Steps left running by a crash (ADR-002).
+    /// Steps left running by a crash (ADR-002), and claims: their leases
+    /// were in memory only (ADR-012).
     fn recover(&mut self, sink: &mut dyn EventSink, now: Timestamp) -> Result<()> {
+        let claimed: Vec<String> = self
+            .state
+            .steps
+            .iter()
+            .filter(|(_, s)| s.agent.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in claimed {
+            self.expire(sink, now, &id)?;
+        }
         let running: Vec<(String, u32)> = self
             .state
             .steps
@@ -857,8 +1180,10 @@ impl RunMachine {
                 }
                 // Crashed between `step_started` and `step_waiting`.
                 Executor::Human => self.wait(sink, now, &id, WaitReason::NeedsInput, None, None)?,
-                // An agent works under a lease; its expiry decides (ADR-012).
-                Executor::Agent => {}
+                // Running without a claim: only a log edited by hand.
+                Executor::Agent => {
+                    self.wait(sink, now, &id, WaitReason::Interrupted, None, None)?
+                }
             }
         }
         Ok(())
@@ -927,11 +1252,38 @@ impl RunMachine {
                     },
                 )
             }
-            (
-                WaitReason::NeedsApproval,
-                Some(ApprovalSubject::Plan | ApprovalSubject::PlanExtension),
-            ) => Err(not_allowed(
-                "plan approvals arrive with the agent tools (MCP face)",
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::Plan)) => {
+                let attempt = self.held_attempt(id)?;
+                self.restart_lease(id, now);
+                self.emit(
+                    sink,
+                    now,
+                    Event::Approved {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::Plan,
+                        by,
+                    },
+                )?;
+                if self.procedure.plan_approval == PlanApproval::Once {
+                    let plan = self.state.steps[id].plan.clone();
+                    if let Some(plan) = plan.and_then(|v| Plan::from_value(v).ok()) {
+                        self.effects.push(Effect::RememberPlan {
+                            step: id.into(),
+                            plan,
+                        });
+                    }
+                }
+                self.emit(
+                    sink,
+                    now,
+                    Event::StepStarted {
+                        step: id.into(),
+                        attempt,
+                    },
+                )
+            }
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => Err(not_allowed(
+                "plan extensions arrive with `call_tool` (implementation step 8c)",
             )),
             _ => Err(not_allowed(&format!(
                 "step `{id}` is not waiting for an approval"
@@ -996,11 +1348,34 @@ impl RunMachine {
                 let message = "its plugin is not trusted, and running it was rejected".to_string();
                 self.record_failure(sink, now, &def, attempt, FailReason::Rejected, message)
             }
-            (
-                WaitReason::NeedsApproval,
-                Some(ApprovalSubject::Plan | ApprovalSubject::PlanExtension),
-            ) => Err(not_allowed(
-                "plan approvals arrive with the agent tools (MCP face)",
+            // The claim goes on: the step is the agent's again, with a new
+            // lease, and it may submit another plan. `step_claimed` says so
+            // in the log.
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::Plan)) => {
+                self.held_attempt(id)?;
+                let agent = self.state.steps[id].agent.clone().unwrap_or_default();
+                self.restart_lease(id, now);
+                self.emit(
+                    sink,
+                    now,
+                    Event::Rejected {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::Plan,
+                        by,
+                    },
+                )?;
+                self.emit(
+                    sink,
+                    now,
+                    Event::StepClaimed {
+                        step: id.into(),
+                        agent,
+                        lease_until: add(now, self.agents.claim_lease),
+                    },
+                )
+            }
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => Err(not_allowed(
+                "plan extensions arrive with `call_tool` (implementation step 8c)",
             )),
             _ => Err(not_allowed(&format!(
                 "step `{id}` is not waiting for an approval"
@@ -1122,17 +1497,22 @@ impl RunMachine {
     }
 
     fn cancel(&mut self, sink: &mut dyn EventSink, now: Timestamp, by: Actor) -> Result<()> {
+        // Plugin steps and agent steps whose plan was approved. An agent's
+        // next call is refused: the run has ended.
         let running: Vec<(String, u32)> = self
             .state
             .steps
             .iter()
             .filter(|(id, s)| {
-                s.status == StepStatus::Running && self.step_def(id).executor.plugin_id().is_some()
+                s.status == StepStatus::Running && self.step_def(id).executor != Executor::Human
             })
             .map(|(id, s)| (id.clone(), s.attempt))
             .collect();
+        self.leases.clear();
         for (id, attempt) in running {
-            self.effects.push(Effect::Kill { step: id.clone() });
+            if self.step_def(&id).executor.plugin_id().is_some() {
+                self.effects.push(Effect::Kill { step: id.clone() });
+            }
             let message = "the run was cancelled".to_string();
             self.emit(
                 sink,
@@ -1243,7 +1623,124 @@ impl RunMachine {
     fn idempotent(&self, step: &Step) -> bool {
         step.idempotent_known()
             .or_else(|| self.read_only.get(&step.id).copied())
+            .or_else(|| self.approved_plan_read_only(step))
             .unwrap_or(false)
+    }
+
+    /// An agent step's `idempotent` default: whether its approved plan only
+    /// reads (ADR-018). Unknown without an approved plan.
+    fn approved_plan_read_only(&self, step: &Step) -> Option<bool> {
+        if step.executor != Executor::Agent {
+            return None;
+        }
+        let st = self.state.step(&step.id)?;
+        if !st.plan_approved {
+            return None;
+        }
+        let plan = Plan::from_value(st.plan.clone()?).ok()?;
+        Some(plan.read_only())
+    }
+
+    /// Step `id` of a run that has not ended, done by an agent.
+    fn agent_step(&self, id: &str) -> Result<&super::state::StepState> {
+        if self.state.is_terminal() {
+            return Err(not_allowed("the run has already ended"));
+        }
+        let st = self
+            .state
+            .step(id)
+            .ok_or_else(|| not_allowed(&format!("unknown step `{id}`")))?;
+        if self.step_def(id).executor != Executor::Agent {
+            return Err(not_allowed(&format!("step `{id}` is not an agent step")));
+        }
+        Ok(st)
+    }
+
+    /// The lease of the agent that sends `token` for step `id`, if it holds
+    /// the step now.
+    fn lease(&self, id: &str, token: &str, now: Timestamp) -> Result<Lease> {
+        self.agent_step(id)?;
+        let lease = self
+            .leases
+            .get(id)
+            .filter(|l| l.token == token)
+            .ok_or_else(|| {
+                not_allowed(&format!(
+                    "no valid lease on step `{id}`: it expired, or another agent holds it"
+                ))
+            })?;
+        if self.waiting_on_person(id).is_none() {
+            if lease.deadline <= now {
+                return Err(not_allowed(&format!("step `{id}` is past its timeout")));
+            }
+            if lease.until <= now {
+                return Err(not_allowed(&format!(
+                    "the lease on step `{id}` has expired"
+                )));
+            }
+        }
+        Ok(lease.clone())
+    }
+
+    /// The attempt of the claim on `id`, which waits for a person now.
+    fn held_attempt(&self, id: &str) -> Result<u32> {
+        self.leases
+            .get(id)
+            .map(|l| l.attempt)
+            .ok_or_else(|| not_allowed(&format!("internal: step `{id}` has no claim")))
+    }
+
+    /// When step `id` began to wait for a person to decide about its plan,
+    /// if it does: its lease and timeout do not run meanwhile.
+    fn waiting_on_person(&self, id: &str) -> Option<Timestamp> {
+        let st = self.state.step(id)?;
+        match st.status {
+            StepStatus::Waiting {
+                reason: WaitReason::NeedsApproval,
+                what: Some(ApprovalSubject::Plan | ApprovalSubject::PlanExtension),
+            } => st.since,
+            _ => None,
+        }
+    }
+
+    /// A person decided about the plan of `id`: its lease starts again, and
+    /// the agent timeout moves by the time the step waited. Call it before
+    /// the decision is written.
+    fn restart_lease(&mut self, id: &str, now: Timestamp) {
+        let since = self.waiting_on_person(id);
+        let lease_time = self.agents.claim_lease;
+        if let Some(l) = self.leases.get_mut(id) {
+            l.until = add(now, lease_time);
+            if let Some(since) = since {
+                let waited = now.duration_since(since);
+                if waited.is_positive() {
+                    l.deadline = l.deadline.saturating_add(waited).unwrap_or(Timestamp::MAX);
+                }
+            }
+        }
+    }
+
+    /// The claim on `id` ends without its agent (ADR-012, B-12): the lease
+    /// ran out, or the core restarted. Then the interrupted-step rule: an
+    /// idempotent step waits for an agent again, any other for a person.
+    fn expire(&mut self, sink: &mut dyn EventSink, now: Timestamp, id: &str) -> Result<()> {
+        self.leases.remove(id);
+        let agent = self.state.steps[id].agent.clone().unwrap_or_default();
+        self.emit(
+            sink,
+            now,
+            Event::ClaimExpired {
+                step: id.into(),
+                agent,
+            },
+        )?;
+        let def = self.step_def(id).clone();
+        let reason = if self.idempotent(&def) {
+            WaitReason::NeedsAgent
+        } else {
+            WaitReason::Interrupted
+        };
+        self.wait(sink, now, id, reason, None, None)
     }
 
     fn max_attempts(&self, step: &Step) -> u32 {

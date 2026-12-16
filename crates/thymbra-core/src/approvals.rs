@@ -6,6 +6,10 @@
 //! approve. The key is a hash of the workspace path plus the procedure `id`;
 //! the value the hash of its `capabilities` and the time. A changed block,
 //! or a moved workspace, needs a new approval.
+//!
+//! The same entry keeps the plans approved last for the steps of a
+//! `plan_approval: once` procedure (ADR-004): a new plan they cover passes
+//! without asking.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::plugins::trust::{TRUST_FILE, TrustStore};
 use crate::procedure::{Capabilities, Procedure};
+use crate::run::Plan;
 use crate::secrets::{Mode, SECRETS_FILE, SecretStore};
 
 /// Overrides the user config folder: for tests, and for a portable setup.
@@ -72,11 +77,25 @@ pub fn capabilities_hash(c: &Capabilities) -> String {
     format!("sha256:{hex}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    capabilities: String,
+    /// Absent when only plans were approved (a procedure without
+    /// capabilities needs no approval).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capabilities: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_at: Option<Timestamp>,
+    /// By step id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    plans: BTreeMap<String, StoredPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPlan {
     approved_at: Timestamp,
+    plan: Plan,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -152,24 +171,51 @@ impl ApprovalStore {
         self.read()
             .ok()
             .and_then(|all| all.get(&self.key(&procedure.id)).cloned())
-            .is_some_and(|e| e.capabilities == hash)
+            .is_some_and(|e| e.capabilities == Some(hash))
     }
 
     /// Records the approval of `procedure`'s current `capabilities`.
     pub fn approve(&self, procedure: &Procedure, now: Timestamp) -> Result<(), ApprovalError> {
+        let mut all = self.read()?;
+        let entry = all.entry(self.key(&procedure.id)).or_default();
+        entry.capabilities = Some(capabilities_hash(&procedure.capabilities));
+        entry.approved_at = Some(now);
+        self.write(&all)
+    }
+
+    /// The plan approved last for `step` of procedure `procedure_id`
+    /// (`plan_approval: once`). An unreadable file has none.
+    pub fn stored_plan(&self, procedure_id: &str, step: &str) -> Option<Plan> {
+        let all = self.read().ok()?;
+        let entry = all.get(&self.key(procedure_id))?;
+        entry.plans.get(step).map(|p| p.plan.clone())
+    }
+
+    /// Keeps `plan` as the approved plan of `step`, in place of the one
+    /// before (ADR-004).
+    pub fn remember_plan(
+        &self,
+        procedure_id: &str,
+        step: &str,
+        plan: &Plan,
+        now: Timestamp,
+    ) -> Result<(), ApprovalError> {
+        let mut all = self.read()?;
+        let entry = all.entry(self.key(procedure_id)).or_default();
+        let stored = StoredPlan {
+            approved_at: now,
+            plan: plan.clone(),
+        };
+        entry.plans.insert(step.to_string(), stored);
+        self.write(&all)
+    }
+
+    fn write(&self, all: &BTreeMap<String, Entry>) -> Result<(), ApprovalError> {
         let err = |message: String| ApprovalError::File {
             path: self.path.clone(),
             message,
         };
-        let mut all = self.read()?;
-        all.insert(
-            self.key(&procedure.id),
-            Entry {
-                capabilities: capabilities_hash(&procedure.capabilities),
-                approved_at: now,
-            },
-        );
-        let text = toml::to_string(&all).map_err(|e| err(e.to_string()))?;
+        let text = toml::to_string(all).map_err(|e| err(e.to_string()))?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
         }
@@ -229,6 +275,50 @@ mod tests {
 
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("capabilities = \"sha256:"), "{text}");
+    }
+
+    #[test]
+    fn a_stored_plan_is_kept_by_step_next_to_the_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("approvals.toml");
+        let store = ApprovalStore::at(file.clone(), dir.path());
+        let p = procedure("capabilities:\n  plugins: [http]\n  hosts: [a.example.com]\n");
+        let plan = Plan::from_value(serde_json::json!({
+            "summary": "Fetch the weather",
+            "calls": [{"plugin": "http", "tool": "request", "hosts": ["a.example.com"]}],
+            "paths": {"read": ["~/notes"]}
+        }))
+        .unwrap();
+        assert_eq!(store.stored_plan("p", "fetch"), None);
+
+        // Before the procedure approval: the plan alone approves nothing else.
+        store
+            .remember_plan("p", "fetch", &plan, "2026-12-16T10:00:00Z".parse().unwrap())
+            .unwrap();
+        assert!(!store.is_approved(&p));
+        assert_eq!(store.stored_plan("p", "fetch"), Some(plan.clone()));
+        assert_eq!(store.stored_plan("p", "other"), None);
+
+        // Approving the procedure keeps the plan, and a new plan replaces it.
+        store
+            .approve(&p, "2026-12-16T11:00:00Z".parse().unwrap())
+            .unwrap();
+        assert!(store.is_approved(&p));
+        assert_eq!(store.stored_plan("p", "fetch"), Some(plan.clone()));
+        let narrower = Plan::from_value(serde_json::json!({"summary": "Nothing"})).unwrap();
+        store
+            .remember_plan(
+                "p",
+                "fetch",
+                &narrower,
+                "2026-12-16T12:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(store.stored_plan("p", "fetch"), Some(narrower));
+        assert!(store.is_approved(&p));
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(".plans.fetch"), "{text}");
     }
 
     #[test]

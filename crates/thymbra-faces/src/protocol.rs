@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,6 +88,45 @@ pub enum Call {
     },
     /// Reads `procedures/` now instead of within 10 seconds.
     Reload,
+
+    // Agents (ADR-012), for `thymbra mcp`. None of these is a person's
+    // decision; `lease` is what `claim_step` returned.
+    /// Steps of open runs that wait for an agent. Answer:
+    /// `Vec<AgentStepInfo>`, oldest run first.
+    ListAgentSteps,
+    /// `agent` is the agent's client name, for the log. Answer: [`ClaimInfo`].
+    ClaimStep {
+        run: String,
+        step: String,
+        agent: String,
+    },
+    /// Answer: [`LeaseInfo`].
+    Heartbeat {
+        run: String,
+        step: String,
+        lease: String,
+    },
+    /// `plan` in the plan format (`docs/spec/interfaces.md`). Answer:
+    /// [`PlanInfo`].
+    SubmitPlan {
+        run: String,
+        step: String,
+        lease: String,
+        plan: Value,
+    },
+    CompleteStep {
+        run: String,
+        step: String,
+        lease: String,
+        #[serde(default)]
+        outputs: Values,
+    },
+    FailStep {
+        run: String,
+        step: String,
+        lease: String,
+        message: String,
+    },
 }
 
 impl Call {
@@ -215,6 +254,56 @@ pub struct TrustedPlugin {
     pub hash: String,
 }
 
+/// A step that waits for an agent (`list_agent_steps`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStepInfo {
+    pub run_id: Ulid,
+    pub procedure_id: String,
+    pub step: String,
+    pub title: String,
+}
+
+/// The answer to `claim_step` (ADR-012).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimInfo {
+    /// Send it with each later call for the step. It is never written down.
+    pub lease: String,
+    /// The claim ends here without a heartbeat.
+    pub lease_until: Timestamp,
+    /// How often to send one.
+    pub heartbeat_seconds: u64,
+    /// The step's task: its description, `${{ … }}` filled in.
+    pub task: String,
+    /// The plan must stay inside them.
+    pub capabilities: CapabilitiesInfo,
+    /// `per_run` or `once` (ADR-004).
+    pub plan_approval: String,
+}
+
+/// A step's capabilities, as an agent sees them. `secrets` are names only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilitiesInfo {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub hosts: Vec<String>,
+    pub plugins: Vec<String>,
+    pub secrets: Vec<String>,
+}
+
+/// The answer to `heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseInfo {
+    pub lease_until: Timestamp,
+}
+
+/// The answer to `submit_plan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanInfo {
+    /// `true`: the step runs now (a stored `plan_approval: once` plan
+    /// covered it). `false`: it waits for a person.
+    pub approved: bool,
+}
+
 /// The answer to `start_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
@@ -284,6 +373,14 @@ pub struct StepInfo {
     pub message: Option<String>,
     /// The output file, relative to the run's sidecar folder.
     pub output_file: Option<String>,
+    /// The agent that holds the step (ADR-012).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The plan its agent submitted, and whether it was approved (ADR-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Value>,
+    #[serde(default)]
+    pub plan_approved: bool,
 }
 
 /// An event of the log, as written there.

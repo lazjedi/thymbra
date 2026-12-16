@@ -16,7 +16,7 @@ use crate::runlog::{
     self, Actor, ApprovalSubject, Event, EventSink, FailReason, MemoryLog, Resolution,
     RunLogWriter, SkipReason, Trigger, Values, WaitReason,
 };
-use crate::workspace::Defaults;
+use crate::workspace::{AgentsSection, Defaults};
 
 const T0: &str = "2026-03-01T09:00:00Z";
 
@@ -69,6 +69,7 @@ fn setup_for(src: &str, inputs: Values) -> RunSetup {
         defaults: Defaults::default(),
         header,
         trust: TrustCheck::none(),
+        agents: AgentsSection::default(),
     }
 }
 
@@ -232,6 +233,7 @@ fn hello(name: Option<&str>) -> RunSetup {
         defaults: Defaults::default(),
         header,
         trust: TrustCheck::none(),
+        agents: AgentsSection::default(),
     }
 }
 
@@ -1140,4 +1142,502 @@ fn only_a_warning_may_follow_the_end() {
     run.log.append(at(30), Event::RunStarted).unwrap();
     let e = RunState::replay(&run.setup.procedure, &run.log.records).unwrap_err();
     assert!(e.message.contains("already ended"), "{e:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Agent steps (ADR-012, ADR-004, ADR-018)
+
+const LEASE: &str = "lease-1";
+
+/// An agent step `g` with `extra` lines, then a shell step `b`.
+fn agent_src(front: &str, extra: &str) -> String {
+    let g = format!("id: g\nexecutor: agent\n{extra}");
+    procedure_src(front, &[&g, &shell("b", "")])
+}
+
+fn plan(v: serde_json::Value) -> Plan {
+    Plan::from_value(v).unwrap()
+}
+
+/// A plan inside `procedure_src`'s capabilities (`plugins: [shell]`).
+fn restic() -> Plan {
+    plan(json!({
+        "summary": "Back up",
+        "calls": [{"plugin": "shell", "tool": "run", "command": "restic"}]
+    }))
+}
+
+impl Run {
+    /// Agent `claude` claims `g` with `token`.
+    fn claim(&mut self, now: Timestamp, token: &str) -> Result<Timestamp, EngineError> {
+        let (until, effects) = self
+            .m
+            .claim(&mut self.log, now, "g", "claude", token.into())?;
+        assert_eq!(effects, []);
+        Ok(until)
+    }
+
+    fn submit(
+        &mut self,
+        now: Timestamp,
+        p: &Plan,
+        stored: Option<&Plan>,
+    ) -> Result<Vec<Effect>, EngineError> {
+        self.m
+            .submit_plan(&mut self.log, now, "g", LEASE, p, stored)
+    }
+
+    /// Claims `g`, submits `p` and approves it, all at `now`.
+    fn started_with(&mut self, now: Timestamp, p: &Plan) {
+        self.claim(now, LEASE).unwrap();
+        self.submit(now, p, None).unwrap();
+        self.handle(now, approve("g")).unwrap();
+        assert_eq!(*self.step("g"), StepStatus::Running);
+    }
+
+    fn complete(&mut self, now: Timestamp, outputs: Values) -> Result<Vec<Effect>, EngineError> {
+        self.m
+            .agent_complete(&mut self.log, now, "g", LEASE, outputs)
+    }
+}
+
+#[test]
+fn an_agent_claims_plans_and_finishes_a_step() {
+    let (mut run, effects) = Run::start(&agent_src("", ""));
+    assert_eq!(effects, [waiting("g", WaitReason::NeedsAgent, None)]);
+
+    assert_eq!(run.claim(at(10), LEASE).unwrap(), at(10 + 300));
+    assert_eq!(
+        *run.step("g"),
+        StepStatus::Claimed {
+            agent: "claude".into(),
+            lease_until: at(310)
+        }
+    );
+    assert_eq!(run.status(), RunStatus::Running);
+
+    assert_eq!(
+        run.submit(at(20), &restic(), None).unwrap(),
+        [waiting(
+            "g",
+            WaitReason::NeedsApproval,
+            Some(ApprovalSubject::Plan)
+        )]
+    );
+    // `per_run`: the plan is not kept.
+    assert_eq!(run.handle(at(30), approve("g")).unwrap(), []);
+    assert_eq!(*run.step("g"), StepStatus::Running);
+
+    let outputs = values(json!({"size": "2 GB"}));
+    assert_eq!(
+        run.complete(at(40), outputs.clone()).unwrap(),
+        [execute("b", 1)]
+    );
+    assert_eq!(run.m.state().step("g").unwrap().outputs, outputs);
+    assert_eq!(
+        run.types(),
+        [
+            "run_started",
+            "step_waiting",
+            "step_claimed",
+            "plan_submitted",
+            "step_waiting",
+            "approved",
+            "step_started",
+            "step_succeeded",
+            "step_started"
+        ]
+    );
+    run.assert_replays();
+}
+
+#[test]
+fn a_claim_without_heartbeats_expires_and_a_person_decides() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.claim(at(0), LEASE).unwrap();
+    assert_eq!(run.m.next_wake(), Some(at(300)));
+    assert_eq!(run.m.heartbeat(at(240), "g", LEASE).unwrap(), at(540));
+    assert_eq!(run.m.next_wake(), Some(at(540)));
+    assert_eq!(run.tick(at(539)), []);
+
+    // No approved plan, so not idempotent: a person decides (ADR-012).
+    assert_eq!(
+        run.tick(at(540)),
+        [waiting("g", WaitReason::Interrupted, None)]
+    );
+    assert_eq!(&run.types()[3..], ["claim_expired", "step_waiting"]);
+    assert!(run.m.heartbeat(at(541), "g", LEASE).is_err());
+
+    // Retry makes the step claimable again.
+    let retry = Command::Resolve {
+        step: "g".into(),
+        resolution: Resolution::Retry,
+        by: Actor::Cli,
+    };
+    assert_eq!(
+        run.handle(at(600), retry).unwrap(),
+        [waiting("g", WaitReason::NeedsAgent, None)]
+    );
+    run.claim(at(610), "lease-2").unwrap();
+    run.assert_replays();
+}
+
+#[test]
+fn an_idempotent_agent_step_waits_for_an_agent_again() {
+    let (mut run, _) = Run::start(&agent_src("", "idempotent: true\n"));
+    run.claim(at(0), LEASE).unwrap();
+    assert_eq!(
+        run.tick(at(300)),
+        [waiting("g", WaitReason::NeedsAgent, None)]
+    );
+    // A log that ends at `claim_expired` (a crash before the outcome) lets
+    // a person decide.
+    let records = &run.log.records;
+    let cut = RunState::replay(&run.setup.procedure, &records[..records.len() - 1]).unwrap();
+    assert_eq!(
+        cut.step("g").unwrap().status,
+        StepStatus::Waiting {
+            reason: WaitReason::Interrupted,
+            what: None
+        }
+    );
+    run.claim(at(310), "lease-2").unwrap();
+    run.assert_replays();
+}
+
+#[test]
+fn a_plan_without_calls_makes_the_step_idempotent() {
+    let think = plan(json!({"summary": "Think"}));
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &think);
+    assert_eq!(run.m.state().step("g").unwrap().attempt, 1);
+    // ADR-018: every planned call reads only (there are none).
+    assert_eq!(
+        run.tick(at(300)),
+        [waiting("g", WaitReason::NeedsAgent, None)]
+    );
+    // The next claim works on attempt 2.
+    run.m
+        .claim(&mut run.log, at(400), "g", "claude", LEASE.into())
+        .unwrap();
+    run.submit(at(400), &think, None).unwrap();
+    run.handle(at(400), approve("g")).unwrap();
+    assert_eq!(run.m.state().step("g").unwrap().attempt, 2);
+    run.assert_replays();
+}
+
+#[test]
+fn the_lease_and_the_timeout_wait_while_a_person_decides() {
+    let (mut run, _) = Run::start(&agent_src("", "timeout: 1h\n"));
+    run.claim(at(0), LEASE).unwrap();
+    run.submit(at(60), &restic(), None).unwrap();
+    // Nothing runs out while the plan waits, not even past the timeout.
+    assert_eq!(run.m.next_wake(), None);
+    assert_eq!(run.tick(at(3 * 3600)), []);
+    assert!(run.m.heartbeat(at(3 * 3600), "g", LEASE).is_ok());
+
+    run.handle(at(3 * 3600), approve("g")).unwrap();
+    // The lease starts again.
+    assert_eq!(run.m.next_wake(), Some(at(3 * 3600 + 300)));
+    // The timeout: 1h after the claim, plus the 3h - 1m the plan waited.
+    let deadline = 3600 + (3 * 3600 - 60);
+    let mut t = 3 * 3600;
+    while t + 240 < deadline {
+        t += 240;
+        run.m.heartbeat(at(t), "g", LEASE).unwrap();
+        assert_eq!(run.tick(at(t)), []);
+    }
+    assert_eq!(run.m.next_wake(), Some(at(deadline)));
+    assert_eq!(run.tick(at(deadline)), [finished(RunStatus::Failed)]);
+    assert_eq!(*run.step("g"), StepStatus::Failed(FailReason::Timeout));
+    let st = run.m.state().step("g").unwrap();
+    assert_eq!(
+        st.message.as_deref(),
+        Some("the agent did not finish within 1h")
+    );
+    run.assert_replays();
+}
+
+#[test]
+fn an_idempotent_agent_step_is_tried_again_after_its_timeout() {
+    let (mut run, _) = Run::start(&agent_src("", "idempotent: true\nretry: 2\ntimeout: 10m\n"));
+    run.started_with(at(0), &restic());
+    run.m.heartbeat(at(240), "g", LEASE).unwrap();
+    run.m.heartbeat(at(480), "g", LEASE).unwrap();
+    assert_eq!(run.m.next_wake(), Some(at(600)));
+    assert_eq!(run.tick(at(600)), []);
+    assert_eq!(*run.step("g"), StepStatus::RetryScheduled { at: at(630) });
+    assert_eq!(
+        run.tick(at(630)),
+        [waiting("g", WaitReason::NeedsAgent, None)]
+    );
+    run.m
+        .claim(&mut run.log, at(640), "g", "claude", LEASE.into())
+        .unwrap();
+    run.submit(at(640), &restic(), None).unwrap();
+    run.handle(at(640), approve("g")).unwrap();
+    assert_eq!(run.m.state().step("g").unwrap().attempt, 2);
+    run.assert_replays();
+}
+
+#[test]
+fn after_a_rejected_plan_the_agent_may_submit_another() {
+    let (mut run, _) = Run::start(&agent_src("", "timeout: 1h\n"));
+    run.claim(at(0), LEASE).unwrap();
+    run.submit(at(60), &restic(), None).unwrap();
+    let reject = Command::Reject {
+        step: "g".into(),
+        by: Actor::Cli,
+    };
+    assert_eq!(run.handle(at(600), reject).unwrap(), []);
+    // The step is the agent's again, with a new lease; the plan is gone.
+    assert_eq!(
+        *run.step("g"),
+        StepStatus::Claimed {
+            agent: "claude".into(),
+            lease_until: at(900)
+        }
+    );
+    assert_eq!(run.m.state().step("g").unwrap().plan, None);
+    assert_eq!(&run.types()[5..], ["rejected", "step_claimed"]);
+    // The timeout moved by the 9 minutes the plan waited.
+    assert_eq!(run.m.next_wake(), Some(at(900)));
+    assert_eq!(run.m.heartbeat(at(800), "g", LEASE).unwrap(), at(1100));
+
+    let narrower = plan(json!({"summary": "Only look"}));
+    run.submit(at(900), &narrower, None).unwrap();
+    run.handle(at(960), approve("g")).unwrap();
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    assert_eq!(run.m.state().step("g").unwrap().attempt, 1);
+    // 1h from the claim, plus 9m and 1m of waiting.
+    let mut t = 960;
+    while t + 240 < 3600 + 600 {
+        t += 240;
+        run.m.heartbeat(at(t), "g", LEASE).unwrap();
+    }
+    assert_eq!(run.m.next_wake(), Some(at(3600 + 600)));
+    run.assert_replays();
+}
+
+#[test]
+fn a_plan_outside_the_capabilities_writes_nothing() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.claim(at(0), LEASE).unwrap();
+    let wide = plan(json!({
+        "summary": "s",
+        "calls": [{"plugin": "http", "tool": "request", "hosts": ["x.example.com"]}]
+    }));
+    let before = run.log.records.len();
+    match run.submit(at(10), &wide, None) {
+        Err(EngineError::BadPlan(m)) => {
+            assert!(m.contains("plugin `http` is not in"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(run.log.records.len(), before);
+    // The agent may send a narrower one, but only one per claim.
+    run.submit(at(20), &restic(), None).unwrap();
+    let e = run.submit(at(30), &restic(), None).unwrap_err();
+    assert!(e.to_string().contains("already has a plan"), "{e}");
+    run.assert_replays();
+}
+
+#[test]
+fn a_step_narrows_what_its_plan_may_ask() {
+    let (mut run, _) = Run::start(&agent_src("", "capabilities:\n  plugins: []\n"));
+    run.claim(at(0), LEASE).unwrap();
+    assert!(matches!(
+        run.submit(at(10), &restic(), None),
+        Err(EngineError::BadPlan(_))
+    ));
+    assert_eq!(
+        run.m.step_capabilities("g").unwrap().plugins,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_once_plan_passes_when_the_stored_plan_covers_it() {
+    let src = agent_src("plan_approval: once\n", "");
+    let narrower = plan(json!({"summary": "Check only"}));
+
+    // Nothing stored yet: a person approves, and the plan is to be kept.
+    let (mut run, _) = Run::start(&src);
+    run.claim(at(0), LEASE).unwrap();
+    run.submit(at(10), &restic(), None).unwrap();
+    assert_eq!(
+        run.handle(at(20), approve("g")).unwrap(),
+        [Effect::RememberPlan {
+            step: "g".into(),
+            plan: restic()
+        }]
+    );
+
+    // Covered: approved at once, `by: stored`, and the stored plan stays.
+    let (mut run, _) = Run::start(&src);
+    run.claim(at(0), LEASE).unwrap();
+    assert_eq!(run.submit(at(10), &narrower, Some(&restic())).unwrap(), []);
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    let by = run.log.records.iter().find_map(|r| match &r.event {
+        Event::Approved {
+            what: ApprovalSubject::Plan,
+            by,
+            ..
+        } => Some(*by),
+        _ => None,
+    });
+    assert_eq!(by, Some(Actor::Stored));
+    run.assert_replays();
+
+    // Wider than the stored plan: a person decides.
+    let (mut run, _) = Run::start(&src);
+    run.claim(at(0), LEASE).unwrap();
+    let wait_plan = waiting("g", WaitReason::NeedsApproval, Some(ApprovalSubject::Plan));
+    assert_eq!(
+        run.submit(at(10), &restic(), Some(&narrower)).unwrap(),
+        std::slice::from_ref(&wait_plan)
+    );
+
+    // `per_run` never uses a stored plan.
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.claim(at(0), LEASE).unwrap();
+    assert_eq!(
+        run.submit(at(10), &restic(), Some(&restic())).unwrap(),
+        [wait_plan]
+    );
+}
+
+#[test]
+fn only_the_agent_with_the_lease_may_act() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    assert!(run.m.heartbeat(at(0), "g", LEASE).is_err(), "not claimed");
+    run.claim(at(0), LEASE).unwrap();
+    let e = run
+        .m
+        .claim(&mut run.log, at(1), "g", "other", "lease-2".into())
+        .unwrap_err();
+    assert!(e.to_string().contains("already claimed by claude"), "{e}");
+    assert!(run.m.heartbeat(at(2), "g", "lease-2").is_err());
+    assert!(
+        run.m
+            .submit_plan(&mut run.log, at(2), "g", "lease-2", &restic(), None)
+            .is_err()
+    );
+    assert!(
+        run.m
+            .agent_fail(&mut run.log, at(2), "g", "lease-2", "x".into())
+            .is_err()
+    );
+    let e = run
+        .m
+        .claim(&mut run.log, at(3), "b", "claude", "l".into())
+        .unwrap_err();
+    assert!(e.to_string().contains("not an agent step"), "{e}");
+    let e = run
+        .m
+        .claim(&mut run.log, at(3), "nope", "claude", "l".into())
+        .unwrap_err();
+    assert!(e.to_string().contains("unknown step"), "{e}");
+
+    // Finishing needs an approved plan.
+    let e = run.complete(at(4), Values::new()).unwrap_err();
+    assert!(e.to_string().contains("submit a plan"), "{e}");
+    run.submit(at(5), &restic(), None).unwrap();
+    let e = run.complete(at(6), Values::new()).unwrap_err();
+    assert!(e.to_string().contains("waits for a person"), "{e}");
+    run.assert_replays();
+}
+
+#[test]
+fn an_agent_that_gives_up_fails_the_step_without_a_retry() {
+    let extra = "idempotent: true\nretry: 3\non_failure: continue\n";
+    let (mut run, _) = Run::start(&agent_src("", extra));
+    run.claim(at(0), LEASE).unwrap();
+    let effects = run
+        .m
+        .agent_fail(&mut run.log, at(10), "g", LEASE, "the disk is full".into())
+        .unwrap();
+    assert_eq!(effects, [execute("b", 1)]);
+    assert_eq!(*run.step("g"), StepStatus::Failed(FailReason::AgentFailed));
+    let st = run.m.state().step("g").unwrap();
+    assert_eq!(st.message.as_deref(), Some("the disk is full"));
+    assert_eq!(st.attempt, 1);
+    run.assert_replays();
+}
+
+#[test]
+fn a_restart_ends_every_claim() {
+    let src = agent_src("", "");
+    let setup = setup_for(&src, Values::new());
+    let resume = |run: Run| {
+        let mut log = run.log;
+        let events = log.records.clone();
+        let (m, effects) =
+            RunMachine::resume(setup.clone(), &events, &mut log, at(60), true).unwrap();
+        let replayed = RunState::replay(m.procedure(), &log.records).unwrap();
+        assert_eq!(&replayed, m.state());
+        assert_eq!(m.state().step("g").unwrap().agent, None);
+        effects
+    };
+
+    // The plan waits for a person, but the lease was in memory only. No
+    // approved plan: a person decides.
+    let (mut run, _) = Run::start_with(setup.clone(), true);
+    run.claim(at(0), LEASE).unwrap();
+    run.submit(at(10), &restic(), None).unwrap();
+    assert_eq!(resume(run), [waiting("g", WaitReason::Interrupted, None)]);
+
+    // Running with a plan that only reads: an agent may claim it again.
+    let (mut run, _) = Run::start_with(setup.clone(), true);
+    run.started_with(at(0), &plan(json!({"summary": "Think"})));
+    assert_eq!(resume(run), [waiting("g", WaitReason::NeedsAgent, None)]);
+}
+
+#[test]
+fn an_agent_result_can_wait_for_review() {
+    let (mut run, _) = Run::start(&agent_src("", "approval: after\n"));
+    run.started_with(at(0), &restic());
+    let outputs = values(json!({"ok": true}));
+    assert_eq!(
+        run.complete(at(30), outputs.clone()).unwrap(),
+        [waiting(
+            "g",
+            WaitReason::NeedsApproval,
+            Some(ApprovalSubject::After)
+        )]
+    );
+    assert_eq!(run.m.state().step("g").unwrap().agent, None, "claim ended");
+    assert_eq!(run.m.next_wake(), None);
+    assert_eq!(run.handle(at(40), approve("g")).unwrap(), [execute("b", 1)]);
+    assert_eq!(run.m.state().step("g").unwrap().outputs, outputs);
+    run.assert_replays();
+}
+
+#[test]
+fn cancelling_ends_an_agent_step() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    let cancel = Command::Cancel { by: Actor::Cli };
+    assert_eq!(
+        run.handle(at(30), cancel).unwrap(),
+        [finished(RunStatus::Cancelled)]
+    );
+    assert_eq!(*run.step("g"), StepStatus::Failed(FailReason::Cancelled));
+    let e = run.complete(at(31), Values::new()).unwrap_err();
+    assert!(e.to_string().contains("ended"), "{e}");
+    assert_eq!(run.m.next_wake(), None);
+    run.assert_replays();
+}
+
+#[test]
+fn the_task_text_gets_the_run_values() {
+    let src = "---\nthymbra: 1\nid: t\ninputs:\n  folder: {type: string, default: photos}\n---\n# T\n\n## Back up\n\nBack up ${{ inputs.folder }} and report the size.\n\n```step\nid: g\nexecutor: agent\n```\n";
+    let setup = setup_for(src, values(json!({"folder": "photos"})));
+    let (run, effects) = Run::start_with(setup, true);
+    assert_eq!(effects, [waiting("g", WaitReason::NeedsAgent, None)]);
+    let task = run.m.agent_task("g").unwrap();
+    assert!(
+        task.contains("Back up photos and report the size."),
+        "{task:?}"
+    );
 }

@@ -863,14 +863,6 @@ fn check_narrower(
     }
 }
 
-/// `path` is `ceiling` or inside it. Compared as text with `/` separators;
-/// `~` is not expanded here (it is the same on both sides).
-fn path_within(path: &str, ceiling: &str) -> bool {
-    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_string();
-    let (path, ceiling) = (norm(path), norm(ceiling));
-    path == ceiling || path.starts_with(&format!("{ceiling}/"))
-}
-
 fn check_when(
     d: &mut Diagnostics,
     scope: &StepScope<'_>,

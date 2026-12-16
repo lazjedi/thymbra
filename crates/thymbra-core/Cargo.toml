@@ -12,6 +12,8 @@ publish = false
 # plugin:git: a token as an HTTP basic auth header.
 base64 = "0.23"
 cel = "0.16"
+# Agents' lease tokens (ADR-012).
+getrandom = "0.4"
 indexmap = { version = "2.15.0", features = ["serde"] }
 jiff = { version = "1.1.1", features = ["serde"] }
 # Secret values (ADR-008): macOS Keychain, Windows Credential Manager, the

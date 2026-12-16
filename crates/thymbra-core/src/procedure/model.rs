@@ -125,6 +125,16 @@ impl Capabilities {
     }
 }
 
+/// `path` is `ceiling` or inside it. Compared as text with `/` separators;
+/// `~` is not expanded here (it is the same on both sides). Used where both
+/// come from what a person wrote: a step's capabilities and the procedure's,
+/// an agent's plan and the step's (which refuses `..` first).
+pub fn path_within(path: &str, ceiling: &str) -> bool {
+    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_string();
+    let (path, ceiling) = (norm(path), norm(ceiling));
+    path == ceiling || path.starts_with(&format!("{ceiling}/"))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub id: String,

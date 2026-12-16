@@ -64,9 +64,9 @@ attempt: 1
 | `occurrence_skipped` | `reason`: `overlap` with `scheduled_for`, appended to the run that blocked the occurrence; or `reason`: `missed` with `count`, `first`, `last`, appended to a `missed: once` late run for the occurrences it did not catch up (ADR-001) |
 | `step_started` | `step`, `attempt` |
 | `step_waiting` | `step`?, `reason`: `needs_input` \| `needs_approval` \| `needs_agent` \| `interrupted`; with `needs_approval` also `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after` \| `plugin`. `step` is absent for `what: procedure` (the run waits before its first step). `what: plugin`: the step's external plugin is not trusted, or changed since it was; the step waits before `step_started` (ADR-014). With `what: after` also `outputs`? and `output_file`?: the result under review; it becomes the step's outputs only with `approved` (then `step_succeeded` repeats it) |
-| `step_claimed` | `step`, `agent` (client name), `lease_until` |
-| `claim_expired` | `step`, `agent` |
-| `plan_submitted` | `step`, `plan` (actions, paths, hosts, tools) |
+| `step_claimed` | `step`, `agent` (client name), `lease_until` (as claimed; heartbeats move it and are not logged). Also after a rejected plan: the same agent's claim goes on with a new lease |
+| `claim_expired` | `step`, `agent`. A `step_waiting` with the rule's outcome follows (*Agent steps*) |
+| `plan_submitted` | `step`, `plan`: `summary`, `calls`, `paths`, as checked (`docs/spec/interfaces.md`, *Plan format*) |
 | `approved` / `rejected` | `step`?, `what`: `procedure` \| `plan` \| `plan_extension` \| `before` \| `after` \| `plugin`, `by`: `ui` \| `cli` \| `http` \| `stored` (`stored`: a `plan_approval: once` plan, a procedure approval or a plugin trust already on record) |
 | `tool_called` | `step`, `plugin`, `tool`, `args` (secrets masked), `status`: `ok` \| `error` \| `denied`, `duration_ms` (ADR-018) |
 | `human_input` | `step`, `outputs` (e.g. `choice`), `by` |
@@ -88,9 +88,18 @@ On startup the core replays every unfinished run. A step left `started` without 
 
 - `idempotent: true` → `step_retry_scheduled`, then a new attempt (counts against `retry`). With no attempts left: `step_failed`, `reason: plugin_crashed`.
 - `idempotent: false` → `step_waiting` with `reason: interrupted`. The run stays open until a human sends `interruption_resolved`: `retry` starts a new attempt, `mark_done` records `step_succeeded` with empty `outputs`, `cancel_run` ends the run with `run_cancelled`.
-- A `human` step goes back to `step_waiting` with `reason: needs_input`; an `agent` step follows its lease (ADR-012).
+- A `human` step goes back to `step_waiting` with `reason: needs_input`.
+- A claimed `agent` step's claim expires: its lease was in the old core's memory (*Agent steps*).
 
 Rejections (ADR-003): a rejected `before` gate gives `step_skipped` with `reason: rejected`; a rejected `after` gate gives `step_failed` with `reason: rejected`. A rejected `what: plugin` also gives `step_failed` with `reason: rejected`, and is not retried.
+
+Agent steps (ADR-012, ADR-004):
+
+- The step waits with `needs_agent`; `step_claimed` when an agent claims it, then `plan_submitted`. The plan waits with `what: plan` for `approved` or `rejected`, unless a stored `plan_approval: once` plan covers it (`approved`, `by: stored`). `step_started` follows the approval; the attempt is the claim's.
+- The agent ends the step: `step_succeeded` with its outputs (with `approval: after` they wait for review first), or `step_failed` with `reason: agent_failed`, which is not retried.
+- A rejected plan gives `step_claimed` again, for the same agent and attempt: the claim goes on and the agent may submit another plan.
+- `agent_timeout` (or the step's `timeout`) is counted from the claim; the time the plan waited for a person does not count. Past it: `step_failed` with `reason: timeout`, retried as a new claim when the step is idempotent and attempts are left.
+- A lease without a heartbeat, or a claim the core did not know after a restart, gives `claim_expired`, then the interrupted-step rule: an idempotent step waits with `needs_agent` again, any other with `interrupted` (`retry` lets an agent claim it again). The `idempotent` default of an agent step is `true` only when its approved plan's calls all only read (ADR-018); without an approved plan it is `false`. A log that ends right after `claim_expired` counts as `interrupted`.
 
 Plugin trust (ADR-014): before each attempt of an external plugin step the core checks the plugin's trust (`docs/spec/workspace.md`). If it is not trusted, the step waits with `what: plugin`, and one of these ends the wait:
 

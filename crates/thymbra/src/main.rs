@@ -299,13 +299,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Approve { run, step } => {
             let mut c = connect::ensure(&ws).await?;
+            // What the step waits for, to show what was approved.
+            let before: RunInfo = c.call(Call::GetRun { run: run.clone() }).await?;
             let () = c
                 .call(Call::Approve {
                     run,
                     step: step.clone(),
                 })
                 .await?;
-            println!("Approved `{step}`");
+            let st = before.steps.iter().find(|s| s.id == step);
+            print!("{}", render::approved_step(st, &step));
         }
         Cmd::Reject { run, step } => {
             let mut c = connect::ensure(&ws).await?;

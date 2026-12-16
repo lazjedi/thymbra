@@ -7,7 +7,8 @@ use std::path::Path;
 use jiff::Timestamp;
 use serde_json::Value;
 use thymbra_core::procedure::{Executor, Procedure};
-use thymbra_faces::protocol::{DaemonStatus, ProcedureInfo, RunInfo, RunSummary};
+use thymbra_core::run::Plan;
+use thymbra_faces::protocol::{DaemonStatus, ProcedureInfo, RunInfo, RunSummary, StepInfo};
 
 /// Times are shown in UTC, to the second, as in the run logs.
 pub fn time(t: Timestamp) -> String {
@@ -177,6 +178,24 @@ pub fn run(info: &RunInfo, root: &Path) -> String {
             if let Some(f) = &st.output_file {
                 let _ = writeln!(out, "{indent}output: {f}");
             }
+            if let Some(plan) = &st.plan {
+                let state = if st.plan_approved {
+                    "approved"
+                } else {
+                    "submitted"
+                };
+                let _ = writeln!(out, "{indent}plan ({state}):");
+                out.push_str(&plan_lines(plan, &format!("{indent}  ")));
+            }
+        }
+        let waiting: Vec<&StepInfo> = info.steps.iter().filter(|st| waits_for_plan(st)).collect();
+        for st in waiting {
+            let _ = writeln!(
+                out,
+                "\n`{}` waits for its plan to be approved: thymbra approve {} {}",
+                st.id, s.run_id, st.id
+            );
+            out.push_str(&plan_notes(st.plan.as_ref()));
         }
     }
     if !info.warnings.is_empty() {
@@ -226,6 +245,73 @@ pub fn status(s: &DaemonStatus) -> String {
     out
 }
 
+/// Whether the step waits for a person to approve its agent's plan.
+fn waits_for_plan(st: &StepInfo) -> bool {
+    st.status == "waiting (needs_approval: plan)"
+}
+
+/// An agent's plan, one line per part, each with `indent`.
+fn plan_lines(plan: &Value, indent: &str) -> String {
+    let Ok(p) = serde_json::from_value::<Plan>(plan.clone()) else {
+        return format!("{indent}{}\n", one_line(plan));
+    };
+    let mut out = format!("{indent}{}\n", p.summary);
+    if !p.calls.is_empty() {
+        let calls: Vec<String> = p
+            .calls
+            .iter()
+            .map(|c| {
+                let mut limits: Vec<String> = c.command.iter().cloned().collect();
+                limits.extend(c.hosts.iter().cloned());
+                if limits.is_empty() {
+                    format!("{}.{}", c.plugin, c.tool)
+                } else {
+                    format!("{}.{} ({})", c.plugin, c.tool, limits.join(", "))
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "{indent}calls: {}", calls.join(", "));
+    }
+    if !p.paths.read.is_empty() {
+        let _ = writeln!(out, "{indent}read: {}", p.paths.read.join(", "));
+    }
+    if !p.paths.write.is_empty() {
+        let _ = writeln!(out, "{indent}write: {}", p.paths.write.join(", "));
+    }
+    out
+}
+
+/// What a plan approval does not cover (ADR-004, ADR-018).
+fn plan_notes(plan: Option<&Value>) -> String {
+    let mut out = String::from(
+        "Note: the agent's own tools (files, web, …) are outside Thymbra's control; approving the plan covers only the calls it makes through Thymbra.\n",
+    );
+    let shell = plan
+        .and_then(|v| serde_json::from_value::<Plan>(v.clone()).ok())
+        .is_some_and(|p| p.uses_shell());
+    if shell {
+        out.push_str(
+            "Note: plugin:shell calls run with your permissions; `read` and `write` are not enforced for them.\n",
+        );
+    }
+    out
+}
+
+/// What `approve <run> <step>` approved: the step as it was before.
+pub fn approved_step(before: Option<&StepInfo>, step: &str) -> String {
+    match before.filter(|st| waits_for_plan(st)) {
+        Some(st) => {
+            let mut out = format!("Approved the plan of `{step}`:\n");
+            if let Some(plan) = &st.plan {
+                out.push_str(&plan_lines(plan, "  "));
+            }
+            out.push_str(&plan_notes(st.plan.as_ref()));
+            out
+        }
+        None => format!("Approved `{step}`\n"),
+    }
+}
+
 /// What `approve-procedure` approved (ADR-004).
 pub fn approved(p: &Procedure) -> String {
     let c = &p.capabilities;
@@ -271,6 +357,53 @@ mod tests {
             ],
         );
         assert_eq!(t, "A    BB  C\nxxx  y   z\nx        zz\n");
+    }
+
+    fn agent_step(status: &str, plan: Value) -> StepInfo {
+        StepInfo {
+            id: "g".into(),
+            title: "Back up".into(),
+            executor: "agent".into(),
+            status: status.into(),
+            attempt: 0,
+            outputs: Default::default(),
+            message: None,
+            output_file: None,
+            agent: Some("claude".into()),
+            plan: Some(plan),
+            plan_approved: false,
+        }
+    }
+
+    #[test]
+    fn a_plan_is_shown_with_what_it_does_not_cover() {
+        let plan = serde_json::json!({
+            "summary": "Back up photos",
+            "calls": [
+                {"plugin": "shell", "tool": "run", "command": "restic"},
+                {"plugin": "http", "tool": "request", "hosts": ["a.example.com", "b.example.com"]},
+                {"plugin": "weather", "tool": "forecast"}
+            ],
+            "paths": {"read": ["~/Photos"], "write": ["/mnt/backup"]}
+        });
+        let st = agent_step("waiting (needs_approval: plan)", plan);
+        let text = approved_step(Some(&st), "g");
+        assert_eq!(
+            text,
+            "Approved the plan of `g`:\n  Back up photos\n  calls: shell.run (restic), http.request (a.example.com, b.example.com), weather.forecast\n  read: ~/Photos\n  write: /mnt/backup\nNote: the agent's own tools (files, web, …) are outside Thymbra's control; approving the plan covers only the calls it makes through Thymbra.\nNote: plugin:shell calls run with your permissions; `read` and `write` are not enforced for them.\n"
+        );
+        // Another gate: just its name.
+        let gate = agent_step("waiting (needs_approval: after)", Value::Null);
+        assert_eq!(approved_step(Some(&gate), "g"), "Approved `g`\n");
+        assert_eq!(approved_step(None, "g"), "Approved `g`\n");
+        // Without a shell call, only the first note.
+        let calm = agent_step(
+            "waiting (needs_approval: plan)",
+            serde_json::json!({"summary": "Think"}),
+        );
+        let text = approved_step(Some(&calm), "g");
+        assert!(text.contains("own tools"), "{text}");
+        assert!(!text.contains("plugin:shell"), "{text}");
     }
 
     #[test]

@@ -2681,6 +2681,7 @@ dependencies = [
  "thymbra-core",
  "thymbra-faces",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2689,6 +2690,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.23.1",
  "cel",
+ "getrandom 0.4.4",
  "indexmap",
  "jiff",
  "keyring",

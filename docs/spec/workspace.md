@@ -31,7 +31,7 @@ retention_days = 365        # 0 = keep forever
 
 [defaults]
 plugin_timeout = "30m"      # plugin and shell steps
-agent_timeout = "2h"        # counted from claim
+agent_timeout = "2h"        # counted from claim; waiting for a plan approval does not count
 human_remind_after = "24h"  # human steps have no timeout unless set
 retry_attempts = 3          # total attempts incl. the first; idempotent steps only
 retry_backoff = "30s"       # doubled after each attempt
@@ -98,9 +98,13 @@ The same folder holds files that must not live in the workspace, so that whoever
   ["3f9a1c0d2b4e6a81/hello"]          # first 16 hex digits of SHA-256(canonical workspace path) / id
   capabilities = "sha256:…"           # of the block's lists, each sorted: order does not matter
   approved_at = "2026-12-14T09:00:00Z"
+
+  ["3f9a1c0d2b4e6a81/hello".plans.summarize]   # a `plan_approval: once` step's last approved plan
+  approved_at = "2026-12-16T09:00:00Z"
+  plan = { summary = "…", calls = [{ plugin = "http", tool = "request", hosts = ["api.example.com"] }], paths = { read = ["~/notes"] } }
   ```
 
-  A file that cannot be read approves nothing and is never overwritten.
+  A procedure with no capabilities has only `plans`. A changed `capabilities` block needs a new procedure approval, but keeps the plans: a new plan must fit the block as it is anyway. A file that cannot be read approves nothing and is never overwritten.
 - `plugin-trust.toml` — plugin trust, "don't ask again" (ADR-014). One record per trusted `id` + `version` + folder hash; trusting a changed plugin adds a record and keeps the older ones. Format:
 
   ```toml
