@@ -91,7 +91,7 @@ Which events give a notification: `docs/spec/interfaces.md`, *OS notifications*.
 
 The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
 
-- `http-token` (mode `0600`) — local HTTP token.
+- `http-token` (mode `0600`) — the local HTTP token (`docs/spec/interfaces.md`, *Local HTTP*): 64 hex digits (32 random bytes) and a line break. The daemon creates it when it starts and there is none; one token serves every workspace's daemon and the UI. Delete the file for a new token at the next daemon start.
 - `approvals.toml` — procedure approvals: key = workspace path hash + procedure `id`, value = `capabilities` hash + time. Stored `plan_approval: once` plans live here too (ADR-004). Format:
 
   ```toml

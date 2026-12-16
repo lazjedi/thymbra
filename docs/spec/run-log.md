@@ -78,7 +78,7 @@ attempt: 1
 | `warning` | `step`?, `message` (e.g. a condition read a missing value). The only event that may follow the run's end: a failed `git.auto_commit` (`docs/spec/workspace.md`) |
 | `run_succeeded` / `run_failed` / `run_cancelled` | `reason`? |
 
-`progress` events are sent live over SSE only and are not written to the log.
+`progress` events are sent live over SSE only and are not written to the log. Neither are the lines of step output as they are written: the live view gets them one by one (`docs/spec/interfaces.md`, *Live view*), the output file has all of them.
 
 ## State derivation
 
