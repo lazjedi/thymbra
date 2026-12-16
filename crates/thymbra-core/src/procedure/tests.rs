@@ -1095,6 +1095,44 @@ fn built_in_plugin_arguments() {
 }
 
 #[test]
+fn git_step_arguments() {
+    // The block YAML starts on line 12.
+    let front = "capabilities:\n  plugins: [git]\n  write: [notes]\n  secrets: [tok]\n";
+    valid(&one_step(
+        front,
+        "id: g\nexecutor: plugin:git\nwith:\n  action: commit\n  repo: notes\n  message: 'Notes of ${{ run.id }}'\n",
+    ));
+    // Only `token` may hold a secret.
+    valid(&one_step(
+        front,
+        "id: g\nexecutor: plugin:git\nsecrets: [tok]\nwith:\n  action: push\n  token: '${{ secrets.tok }}'\n",
+    ));
+    let src = one_step(
+        front,
+        "id: g\nexecutor: plugin:git\nsecrets: [tok]\nwith:\n  action: commit\n  message: 'x ${{ secrets.tok }}'\n",
+    );
+    assert_error(
+        &src,
+        17,
+        "steps.g.with.message",
+        "only `token` may hold a secret",
+    );
+    // The core starts git itself: no `env`.
+    let src = one_step(
+        front,
+        "id: g\nexecutor: plugin:git\nenv: {A: b}\nwith: {action: commit, message: m}\n",
+    );
+    assert_error(&src, 14, "steps.g.env", "does not apply");
+    // Keys of the other action; no `write`, no git.
+    let src = one_step(
+        front,
+        "id: g\nexecutor: plugin:git\ncapabilities: {plugins: [git]}\nwith: {action: push, message: m}\n",
+    );
+    assert_error(&src, 15, "steps.g.with.message", "is for `action: commit`");
+    assert_error(&src, 15, "steps.g.with", "and there is none");
+}
+
+#[test]
 fn errors_keep_going_after_the_first() {
     let src =
         "---\nthymbra: 2\nid: Bad\nschedule: every 1h\n---\n## A\n\n```step\nid: a\nrun: ls\n```\n";

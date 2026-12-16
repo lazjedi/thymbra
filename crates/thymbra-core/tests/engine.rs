@@ -3,12 +3,15 @@
 //! (`docs/testing/walking-skeleton.md`) without the CLI and IPC, which come
 //! with step 4c.
 
+#[path = "support/git.rs"]
+mod git_support;
 mod support;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use git_support::{git, repo};
 use indexmap::IndexMap;
 use jiff::Timestamp;
 use serde_json::json;
@@ -948,5 +951,133 @@ with:
             .iter()
             .any(|n| matches!(n, EngineNotice::Message { .. })),
         "no OS notification"
+    );
+}
+
+/// Waits for the next auto-commit to end and records it.
+async fn finish_commit(engine: &mut Engine) -> Result<Option<String>, String> {
+    let c = tokio::time::timeout(Duration::from_secs(30), engine.next_committed())
+        .await
+        .expect("an auto-commit ended");
+    let result = c.result.clone();
+    engine.on_committed(c);
+    result
+}
+
+const AUTO_COMMIT: &str = "[git]\nauto_commit = \"on_run_end\"\n";
+
+#[tokio::test]
+async fn a_git_step_and_the_auto_commit() {
+    let src = r#"---
+thymbra: 1
+id: notes
+inputs:
+  day: {type: string, default: monday}
+capabilities:
+  plugins: [git]
+  write: [notes]
+---
+# Notes
+
+## Commit the notes
+
+```step
+id: save
+executor: plugin:git
+with:
+  action: commit
+  repo: notes
+  message: "Notes of ${{ inputs.day }}"
+```
+"#;
+    let w = World::new(&[("notes.md", src.to_string())], "2026-12-15T09:00:00Z");
+    std::fs::write(w.root.join("thymbra.toml"), AUTO_COMMIT).unwrap();
+    repo(&w.root);
+    std::fs::create_dir_all(w.root.join("notes")).unwrap();
+    std::fs::write(w.root.join("notes/today.md"), "hello\n").unwrap();
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("notes", Actor::Cli).unwrap();
+    let run = engine.start_run("notes", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    let head = finish_commit(&mut engine).await.unwrap().expect("a commit");
+
+    // The step committed only its folder; the auto-commit the rest, but
+    // `.thymbra/`.
+    assert_eq!(head, git(&w.root, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        git(&w.root, &["log", "--format=%s"]),
+        format!("Thymbra: notes succeeded (run {run})\nNotes of monday")
+    );
+    assert_eq!(
+        git(&w.root, &["show", "--format=", "--name-only", "HEAD~1"]),
+        "notes/today.md"
+    );
+    assert_eq!(git(&w.root, &["status", "--porcelain"]), "?? .thymbra/");
+    let scan = w.scan();
+    let (_, state) = views::run_state(&scan.runs[0]).unwrap();
+    let save = state.step("save").unwrap();
+    assert_eq!(save.outputs["committed"], json!(true));
+    assert_eq!(
+        save.outputs["commit"],
+        json!(git(&w.root, &["rev-parse", "HEAD~1"]))
+    );
+    assert!(state.warnings.is_empty(), "{:?}", state.warnings);
+}
+
+#[tokio::test]
+async fn a_failed_auto_commit_is_a_warning_after_the_end() {
+    // The step's repository folder is outside `write`; the workspace is not
+    // a repository at all.
+    let src = r#"---
+thymbra: 1
+id: outside
+capabilities:
+  plugins: [git]
+  write: [notes]
+---
+# Outside
+
+## Commit everything
+
+```step
+id: save
+executor: plugin:git
+with: {action: commit, message: m}
+```
+"#;
+    let w = World::new(&[("outside.md", src.to_string())], "2026-12-15T09:00:00Z");
+    std::fs::write(w.root.join("thymbra.toml"), AUTO_COMMIT).unwrap();
+    std::fs::create_dir_all(w.root.join("notes")).unwrap();
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("outside", Actor::Cli).unwrap();
+    engine.start_run("outside", &IndexMap::new()).unwrap();
+    finish_step(&mut engine).await;
+    let err = finish_commit(&mut engine).await.unwrap_err();
+    assert!(err.contains("not in a git repository"), "{err}");
+
+    let scan = w.scan();
+    let stored = &scan.runs[0];
+    let (_, state) = views::run_state(stored).unwrap();
+    assert_eq!(state.status(), RunStatus::Failed);
+    let save = state.step("save").unwrap();
+    assert_eq!(save.status, StepStatus::Failed(FailReason::ToolError));
+    let message = save.message.as_deref().unwrap_or_default();
+    assert!(
+        message.ends_with("is not inside the capabilities' `write`"),
+        "{message}"
+    );
+    // The warning comes after the run's end, and the log still replays.
+    let events: Vec<&str> = stored
+        .log
+        .events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|r| r.event.type_name())
+        .collect();
+    assert_eq!(events, ["warning", "run_failed"]);
+    assert_eq!(
+        state.warnings.last().unwrap().message,
+        format!("git.auto_commit: {err}")
     );
 }
