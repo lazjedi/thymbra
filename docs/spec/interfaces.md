@@ -43,7 +43,7 @@ When the daemon is not running (ADR-017):
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `complete_step`, `fail_step` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
@@ -103,7 +103,9 @@ Secret values are in the OS keychain (ADR-008); the user config folder keeps the
 
 ## MCP — stdio server for agents
 
-`thymbra mcp` speaks MCP on stdio and forwards each call to the daemon over the same IPC channel (ADR-017). It holds no state of its own.
+`thymbra mcp` speaks MCP on stdio and forwards each call to the daemon over the same IPC channel (ADR-017). It holds no state of its own. It starts the daemon if none runs, writes only MCP messages to its standard output (errors go to standard error) and ends when the client closes its standard input.
+
+An agent client usually starts it from a folder of its own, so the client's configuration names the workspace, e.g. `{"command": "thymbra", "args": ["mcp", "--workspace", "/path/to/workspace"]}`, or sets `THYMBRA_WORKSPACE`.
 
 | Tool | Purpose |
 | --- | --- |
@@ -120,6 +122,16 @@ Secret values are in the OS keychain (ADR-008); the user config folder keeps the
 | `fail_step` | Finish with a reason (`step_failed`, `reason: agent_failed`) |
 
 `submit_plan`, `call_tool`, `report_progress`, `complete_step` and `fail_step` work only on an agent step that this client has claimed and whose lease is valid. There is no MCP tool for human steps or human decisions.
+
+Each tool is the daemon method with the same name, and its arguments are that method's `params`:
+
+- `list_procedures`; `get_procedure`: `id`, answered with the procedure as `list_procedures` gives it and `source`, its file as written. `list_runs`: `procedure`, `status`, both optional. `get_run`: `run`. `start_run`: `procedure`, `inputs` (values as text).
+- `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`.
+- An argument that is not in the tool's input schema is refused. `agent` in the log is the name in the client's `clientInfo` (from `initialize`, or from each request in protocol versions without it), `agent` when it gives none; `claim_step` has no argument for it.
+- Results are structured content, always an object: a list comes as `procedures`, `runs` or `steps`, and a call that answers nothing gives `{"ok": true}`. The server's `instructions` describe the flow below.
+- A call that is refused (bad arguments, a lease that ended, a plan that does not fit) is a tool result with `isError: true` and the reason as its text, so the agent can read it and try again. An unknown tool is a protocol error.
+- `report_progress` is live only, like an external plugin's progress: the `progress` event of local HTTP (*Live view*), with the message masked; nothing is logged.
+- When the connection to the daemon breaks, that call fails and says so, and the next call connects again, starting the daemon if needed. The failed call is not sent again: the daemon may have done it.
 
 The flow of an agent step (ADR-012, ADR-004):
 

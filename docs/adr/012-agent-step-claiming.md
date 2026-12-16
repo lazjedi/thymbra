@@ -27,3 +27,12 @@ Testlerde akış değişirse bu ADR revize edilir.
 - `fail_step` (`reason: agent_failed`) tekrar denenmez: agent bilerek vazgeçti.
 - Log `claim_expired`'dan hemen sonra biterse (arada çökme) adım `interrupted` sayılır; böylece idempotent olmayan bir adımı yanlışlıkla başka bir agent alamaz.
 
+**Uygulama notu (2026-12-16, adım 8b: `thymbra mcp`).**
+
+- `thymbra mcp` durum tutmaz. Her MCP aracı aynı adlı daemon metodudur, argümanları o metodun `params`'ıdır. Araç listesi agent'ın erişebildiği her şeydir; insan kararları için araç yoktur. Yeni IPC metotları: `get_procedure` (prosedür ve dosyası olduğu gibi) ve `report_progress`.
+- Log'daki `agent` adı MCP istemcisinin `clientInfo` adıdır: `initialize`'dan, `initialize`'sız protokol sürümlerinde her isteğin kendisinden. İstemci ad vermezse `agent` yazılır. Agent kendine ad veremez; `claim_step`'in bunun için argümanı yoktur.
+- Reddedilen bir çağrı (yanlış argüman, düşmüş lease, capabilities'e uymayan plan) araç hatasıdır: `isError: true` ve sebep metin olarak. Böylece agent sebebi okuyup yeniden deneyebilir. Bilinmeyen araç protokol hatasıdır.
+- Daemon bağlantısı koparsa o çağrı hata döner ve sonraki çağrı yeniden bağlanır (gerekirse daemon'u başlatır). Kopan çağrı tekrar gönderilmez, çünkü daemon onu yapmış olabilir. Daemon durunca açık bağlantıları da kapanır.
+- `report_progress` yalnızca canlıdır: local HTTP'nin `progress` olayı, mesaj maskeli; log'a bir şey yazılmaz.
+- `call_tool` adım 8c'de gelir.
+
