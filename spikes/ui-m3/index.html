@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thymbra UI prototype: M3 Expressive in vanilla HTML, CSS and JS</title>
+<meta name="claude:search" content="Thymbra desktop UI prototype. Material 3 Expressive look built with vanilla HTML, CSS and JavaScript: sidebar with waiting steps, procedures and runs; CI-style live run monitor with wavy progress, live output, agent plan approval and approval gates; light and dark themes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,25..151,100..1000&family=Roboto+Mono:wght@400..600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&icon_names=block,check,close,commit,contrast,dark_mode,description,error,event,expand_more,folder,front_hand,history,hourglass_top,info,key,language,light_mode,menu,notifications,open_in_new,pending,person,play_arrow,replay,schedule,skip_next,smart_toy,stop,terminal,warning&display=block">
+<style>
+/*
+  Thymbra UI prototype (step 9, option A).
+  One file, no framework, no build step. The token names follow Material 3
+  (--md-sys-color-*); two custom colors (success, attention) are added the way
+  M3 adds custom colors, because ADR-010 asks for green, yellow and red states.
+*/
+
+/* ---------- Tokens: light ---------- */
+:root {
+  color-scheme: light;
+  --md-sys-color-primary: #6750A4;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: #EADDFF;
+  --md-sys-color-on-primary-container: #21005D;
+  --md-sys-color-secondary: #625B71;
+  --md-sys-color-on-secondary: #FFFFFF;
+  --md-sys-color-secondary-container: #E8DEF8;
+  --md-sys-color-on-secondary-container: #1D192B;
+  --md-sys-color-tertiary: #7D5260;
+  --md-sys-color-tertiary-container: #FFD8E4;
+  --md-sys-color-on-tertiary-container: #31111D;
+  --md-sys-color-error: #B3261E;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: #F9DEDC;
+  --md-sys-color-on-error-container: #410E0B;
+  --md-sys-color-surface: #FEF7FF;
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F7F2FA;
+  --md-sys-color-surface-container: #F3EDF7;
+  --md-sys-color-surface-container-high: #ECE6F0;
+  --md-sys-color-surface-container-highest: #E6E0E9;
+  --md-sys-color-on-surface: #1D1B20;
+  --md-sys-color-on-surface-variant: #49454F;
+  --md-sys-color-outline: #79747E;
+  --md-sys-color-outline-variant: #CAC4D0;
+  --md-sys-color-inverse-surface: #322F35;
+  --md-sys-color-inverse-on-surface: #F5EFF7;
+  /* Custom colors (Thymbra) */
+  --tb-color-success: #4C662B;
+  --tb-color-success-container: #CDEDA3;
+  --tb-color-on-success-container: #102000;
+  --tb-color-attention: #6D5E0F;
+  --tb-color-attention-container: #F8E287;
+  --tb-color-on-attention-container: #221B00;
+}
+
+/* ---------- Tokens: dark (set by the viewer, the toggle, or the OS) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --md-sys-color-primary: #D0BCFF;
+  --md-sys-color-on-primary: #381E72;
+  --md-sys-color-primary-container: #4F378B;
+  --md-sys-color-on-primary-container: #EADDFF;
+  --md-sys-color-secondary: #CCC2DC;
+  --md-sys-color-on-secondary: #332D41;
+  --md-sys-color-secondary-container: #4A4458;
+  --md-sys-color-on-secondary-container: #E8DEF8;
+  --md-sys-color-tertiary: #EFB8C8;
+  --md-sys-color-tertiary-container: #633B48;
+  --md-sys-color-on-tertiary-container: #FFD8E4;
+  --md-sys-color-error: #F2B8B5;
+  --md-sys-color-on-error: #601410;
+  --md-sys-color-error-container: #8C1D18;
+  --md-sys-color-on-error-container: #F9DEDC;
+  --md-sys-color-surface: #141218;
+  --md-sys-color-surface-container-lowest: #0F0D13;
+  --md-sys-color-surface-container-low: #1D1B20;
+  --md-sys-color-surface-container: #211F26;
+  --md-sys-color-surface-container-high: #2B2930;
+  --md-sys-color-surface-container-highest: #36343B;
+  --md-sys-color-on-surface: #E6E0E9;
+  --md-sys-color-on-surface-variant: #CAC4D0;
+  --md-sys-color-outline: #938F99;
+  --md-sys-color-outline-variant: #49454F;
+  --md-sys-color-inverse-surface: #E6E0E9;
+  --md-sys-color-inverse-on-surface: #322F35;
+  --tb-color-success: #B1D18A;
+  --tb-color-success-container: #354E16;
+  --tb-color-on-success-container: #CDEDA3;
+  --tb-color-attention: #DBC66E;
+  --tb-color-attention-container: #534600;
+  --tb-color-on-attention-container: #F8E287;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --md-sys-color-primary: #D0BCFF;
+    --md-sys-color-on-primary: #381E72;
+    --md-sys-color-primary-container: #4F378B;
+    --md-sys-color-on-primary-container: #EADDFF;
+    --md-sys-color-secondary: #CCC2DC;
+    --md-sys-color-on-secondary: #332D41;
+    --md-sys-color-secondary-container: #4A4458;
+    --md-sys-color-on-secondary-container: #E8DEF8;
+    --md-sys-color-tertiary: #EFB8C8;
+    --md-sys-color-tertiary-container: #633B48;
+    --md-sys-color-on-tertiary-container: #FFD8E4;
+    --md-sys-color-error: #F2B8B5;
+    --md-sys-color-on-error: #601410;
+    --md-sys-color-error-container: #8C1D18;
+    --md-sys-color-on-error-container: #F9DEDC;
+    --md-sys-color-surface: #141218;
+    --md-sys-color-surface-container-lowest: #0F0D13;
+    --md-sys-color-surface-container-low: #1D1B20;
+    --md-sys-color-surface-container: #211F26;
+    --md-sys-color-surface-container-high: #2B2930;
+    --md-sys-color-surface-container-highest: #36343B;
+    --md-sys-color-on-surface: #E6E0E9;
+    --md-sys-color-on-surface-variant: #CAC4D0;
+    --md-sys-color-outline: #938F99;
+    --md-sys-color-outline-variant: #49454F;
+    --md-sys-color-inverse-surface: #E6E0E9;
+    --md-sys-color-inverse-on-surface: #322F35;
+    --tb-color-success: #B1D18A;
+    --tb-color-success-container: #354E16;
+    --tb-color-on-success-container: #CDEDA3;
+    --tb-color-attention: #DBC66E;
+    --tb-color-attention-container: #534600;
+    --tb-color-on-attention-container: #F8E287;
+  }
+}
+
+/* ---------- Shape, motion, misc tokens ---------- */
+:root {
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-large-increased: 20px;
+  --md-sys-shape-corner-extra-large: 28px;
+  /* Spring fallbacks; the script replaces them with real springs through linear(). */
+  --spring-fast-spatial: cubic-bezier(.34, 1.5, .64, 1);
+  --spring-fast-spatial-dur: 400ms;
+  --spring-default-spatial: cubic-bezier(.34, 1.3, .64, 1);
+  --spring-default-spatial-dur: 480ms;
+  --spring-slow-spatial: cubic-bezier(.34, 1.2, .64, 1);
+  --spring-slow-spatial-dur: 650ms;
+  --spring-fast-effects: cubic-bezier(.3, .9, .4, 1);
+  --spring-fast-effects-dur: 150ms;
+  --spring-default-effects: cubic-bezier(.3, .9, .4, 1);
+  --spring-default-effects-dur: 230ms;
+  --spring-slow-effects: cubic-bezier(.3, .9, .4, 1);
+  --spring-slow-effects-dur: 330ms;
+  --elevation-3: 0 1px 3px rgb(0 0 0 / .3), 0 4px 8px 3px rgb(0 0 0 / .15);
+  --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='10' viewBox='0 0 24 10'%3E%3Cpath d='M0 5 Q6 0 12 5 T24 5' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+/* ---------- Base ---------- */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* A view drawn from the current state does not replay past animations (ADR-010). */
+.detail.mounting *, .detail.mounting *::before, .detail.mounting *::after { transition: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-family: "Roboto Flex", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px; line-height: 20px; letter-spacing: .2px;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color var(--spring-slow-effects-dur) linear;
+}
+button { font: inherit; color: inherit; }
+code, .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; letter-spacing: 0; }
+:focus-visible { outline: 3px solid var(--md-sys-color-secondary); outline-offset: 2px; }
+.icon {
+  font-family: "Material Symbols Rounded"; font-weight: normal; font-style: normal;
+  font-size: 20px; line-height: 1; letter-spacing: normal; text-transform: none;
+  display: inline-block; white-space: nowrap; direction: ltr; width: 1em; overflow: hidden; flex: none;
+  font-feature-settings: "liga"; user-select: none;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+}
+.icon.fill { font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 20; }
+.icon.bold { font-variation-settings: "FILL" 0, "wght" 650, "GRAD" 0, "opsz" 20; }
+
+/* ---------- App frame ---------- */
+.app { display: grid; grid-template-columns: 304px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); height: 100vh; height: 100dvh; }
+.topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; margin-right: 8px; font-weight: 650; font-size: 19px; letter-spacing: 0; font-variation-settings: "wdth" 108; }
+.brand svg { width: 30px; height: 30px; flex: none; }
+.spacer { flex: 1; }
+.sidebar { overflow-y: auto; padding: 0 12px 24px; }
+.detail { position: relative; background: var(--md-sys-color-surface); border-radius: var(--md-sys-shape-corner-extra-large); margin: 0 12px 12px 0; overflow-y: auto; min-width: 0; transition: background-color var(--spring-slow-effects-dur) linear; }
+.detail-inner { max-width: 900px; margin: 0 auto; padding: 28px 32px 56px; }
+.scrim, .topbar .menu-btn { display: none; }
+
+/* ---------- Buttons (M3 Expressive: the shape morphs when pressed) ---------- */
+.btn {
+  --h: 40px; --bg: transparent; --fg: var(--md-sys-color-primary);
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: var(--h); padding: 0 20px; border: 0; border-radius: calc(var(--h) / 2);
+  background: var(--bg); color: var(--fg); font-weight: 550; font-size: 14px; letter-spacing: .1px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; white-space: nowrap;
+  transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial), padding var(--spring-fast-spatial-dur) var(--spring-fast-spatial), background-color var(--spring-default-effects-dur) linear;
+}
+.btn .icon { margin-left: -4px; }
+.btn::before, .icon-btn::before, .nav-item::before, .need::before, .head::before, .row-btn::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; opacity: 0; z-index: -1;
+  transition: opacity var(--spring-fast-effects-dur) linear; pointer-events: none;
+}
+.btn:hover::before, .icon-btn:hover::before, .nav-item:hover::before, .need:hover::before, .head:hover::before, .row-btn:hover::before { opacity: .08; }
+.btn:active::before, .icon-btn:active::before, .nav-item:active::before, .need:active::before, .head:active::before, .row-btn:active::before { opacity: .12; }
+.btn:active { border-radius: var(--md-sys-shape-corner-small); padding: 0 24px; }
+.btn:disabled { opacity: .38; cursor: default; }
+.btn.filled { --bg: var(--md-sys-color-primary); --fg: var(--md-sys-color-on-primary); }
+.btn.tonal { --bg: var(--md-sys-color-secondary-container); --fg: var(--md-sys-color-on-secondary-container); }
+.btn.outlined { --fg: var(--md-sys-color-on-surface-variant); box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant); }
+.btn.text { padding: 0 12px; }
+.btn.text:active { padding: 0 16px; }
+.btn.danger { --fg: var(--md-sys-color-error); }
+.icon-btn {
+  position: relative; isolation: isolate; width: 40px; height: 40px; border: 0; border-radius: 20px; background: transparent;
+  color: var(--md-sys-color-on-surface-variant); display: grid; place-items: center; cursor: pointer; flex: none;
+  transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial);
+}
+.icon-btn .icon { font-size: 24px; }
+.icon-btn:active { border-radius: var(--md-sys-shape-corner-medium); }
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- Top bar pieces ---------- */
+.ws {
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 8px 0 12px; border: 0;
+  border-radius: 18px; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); cursor: pointer; font-weight: 550; min-width: 0;
+  transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial);
+}
+.ws:active { border-radius: var(--md-sys-shape-corner-small); }
+.ws .path { color: var(--md-sys-color-on-surface-variant); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws .icon { color: var(--md-sys-color-on-surface-variant); }
+.daemon { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 16px; color: var(--md-sys-color-on-surface-variant); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tb-color-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tb-color-success) 25%, transparent); flex: none; }
+
+/* ---------- Sidebar ---------- */
+.nav-sec { padding-bottom: 8px; }
+.nav-h { display: flex; align-items: center; gap: 8px; margin: 0; padding: 18px 16px 8px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+.count { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; display: inline-grid; place-items: center; background: var(--tb-color-attention); color: var(--md-sys-color-surface); font-size: 12px; font-weight: 700; }
+.need {
+  position: relative; isolation: isolate; display: flex; gap: 12px; align-items: flex-start; width: 100%; margin: 0 0 8px; padding: 12px 16px 12px 12px; border: 0;
+  border-radius: var(--md-sys-shape-corner-large-increased); background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container);
+  text-align: left; cursor: pointer; transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial);
+}
+.need:active { border-radius: var(--md-sys-shape-corner-medium); }
+.need .icon { margin-top: 2px; }
+.need .txt { flex: 1; min-width: 0; }
+.need .l1, .need .l2 { white-space: normal; }
+.need .l1 { font-weight: 650; }
+.need .l2 { font-size: 12px; line-height: 16px; opacity: .82; }
+.need.enter { animation: enter var(--spring-default-spatial-dur) var(--spring-default-spatial) both; }
+@keyframes enter { from { transform: translateY(-8px) scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+.empty { display: flex; align-items: center; gap: 8px; margin: 0; padding: 4px 16px 8px; color: var(--md-sys-color-on-surface-variant); }
+.nav-item {
+  position: relative; isolation: isolate; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 16px 8px 14px;
+  border: 0; border-radius: 28px; background: transparent; text-align: left; cursor: pointer;
+  transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial), background-color var(--spring-default-effects-dur) linear;
+}
+.nav-item:active { border-radius: var(--md-sys-shape-corner-large); }
+.nav-item[aria-current="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.nav-item .txt { flex: 1; min-width: 0; }
+.l1, .l2 { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-item .l1 { font-weight: 550; }
+.nav-item .l2 { font-size: 12px; line-height: 16px; color: var(--md-sys-color-on-surface-variant); }
+.nav-item[aria-current="true"] .l2 { color: inherit; opacity: .8; }
+
+/* Small state icons used in lists and chips */
+.si { display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none; }
+.si.succeeded { color: var(--tb-color-success); }
+.si.failed, .si.invalid { color: var(--md-sys-color-error); }
+.si.waiting { color: var(--tb-color-attention); }
+.si.running { color: var(--md-sys-color-primary); }
+.si.skipped, .si.cancelled, .si.file { color: var(--md-sys-color-on-surface-variant); }
+.si svg { width: 20px; height: 20px; }
+.spin { animation: spin 5s linear infinite; transform-origin: 50% 50%; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+/* ---------- Detail header ---------- */
+.crumb { display: flex; align-items: center; gap: 6px; color: var(--md-sys-color-on-surface-variant); font-size: 12px; line-height: 16px; font-weight: 550; letter-spacing: .4px; }
+.crumb .icon { font-size: 16px; }
+h1 { margin: 6px 0 14px; font-size: 30px; line-height: 38px; font-weight: 640; letter-spacing: -.2px; }
+h2.sec { margin: 32px 0 10px; font-size: 16px; line-height: 24px; font-weight: 650; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 8px; border-radius: var(--md-sys-shape-corner-small);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface-variant); font-size: 13px; font-weight: 500; white-space: nowrap;
+  transition: background-color var(--spring-default-effects-dur) linear, color var(--spring-default-effects-dur) linear;
+}
+.chip .icon { font-size: 18px; }
+.chip svg { width: 18px; height: 18px; }
+.chip.mono { padding: 0 12px; font-family: "Roboto Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.chip.st { box-shadow: none; font-weight: 650; }
+.chip.st.running { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+.chip.st.waiting { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.chip.st.succeeded { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
+.chip.st.failed { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.chip.st.cancelled, .chip.st.skipped { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.overall { display: flex; align-items: center; gap: 14px; margin-top: 22px; }
+.overall .wavy { flex: 1; }
+.overall .n { font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ---------- Wavy progress (M3 Expressive) ---------- */
+.wavy { position: relative; height: 10px; min-width: 60px; transition: --p var(--spring-slow-effects-dur) var(--spring-slow-effects); }
+.w-ind {
+  position: absolute; left: 0; top: 0; height: 10px; width: calc(var(--p) * 100%); background: var(--md-sys-color-primary);
+  -webkit-mask: var(--wave) repeat-x 0 0 / 24px 10px; mask: var(--wave) repeat-x 0 0 / 24px 10px;
+  animation: wave 1.1s linear infinite;
+}
+.w-track { position: absolute; top: 3px; right: 0; left: calc(var(--p) * 100% + 6px); height: 4px; border-radius: 2px; background: var(--md-sys-color-secondary-container); }
+.w-stop { position: absolute; right: 0; top: 3px; width: 4px; height: 4px; border-radius: 2px; background: var(--md-sys-color-primary); }
+.wavy.full .w-stop { display: none; }
+.wavy.flat .w-ind { -webkit-mask: none; mask: none; top: 3px; height: 4px; border-radius: 2px; animation: none; }
+.wavy.flat.failed .w-ind { background: var(--md-sys-color-error); }
+.wavy.flat.cancelled .w-ind, .wavy.flat.skipped .w-ind { background: var(--md-sys-color-outline); }
+.wavy.ind { overflow: hidden; }
+.wavy.ind .w-ind { width: 38%; animation: wave 1.1s linear infinite, slide 2s cubic-bezier(.45, 0, .25, 1) infinite; }
+.wavy.ind .w-track { left: 0; }
+.wavy.ind .w-stop { display: none; }
+@keyframes wave { to { -webkit-mask-position: 24px 0; mask-position: 24px 0; } }
+@keyframes slide { from { left: -38%; } to { left: 100%; } }
+.prog-msg { margin-top: 6px; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+
+/* ---------- Steps (CI-style vertical list) ---------- */
+.steps { list-style: none; margin: 28px 0 0; padding: 0; }
+.step { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 10px; }
+.rail { display: flex; flex-direction: column; align-items: center; }
+.badge {
+  position: relative; display: grid; place-items: center; width: 34px; height: 34px; margin-top: 11px; border-radius: 50%; flex: none; z-index: 1;
+  transition: background-color var(--spring-default-effects-dur) linear, color var(--spring-default-effects-dur) linear, box-shadow var(--spring-default-effects-dur) linear;
+}
+.badge svg { width: 34px; height: 34px; }
+.badge .icon { font-size: 20px; }
+.line { position: relative; flex: 1; width: 2px; min-height: 10px; margin: 4px 0 -9px; border-radius: 1px; background: var(--md-sys-color-outline-variant); overflow: hidden; }
+.line i { position: absolute; inset: 0; background: var(--md-sys-color-primary); transform: scaleY(0); transform-origin: top; transition: transform var(--spring-slow-effects-dur) var(--spring-slow-effects); }
+.step[data-done] .line i { transform: scaleY(1); }
+.step:last-child .line { display: none; }
+.body { min-width: 0; margin-bottom: 6px; border-radius: var(--md-sys-shape-corner-large-increased); transition: background-color var(--spring-default-effects-dur) linear, color var(--spring-default-effects-dur) linear; }
+.head {
+  position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto 24px; align-items: center; column-gap: 12px;
+  width: 100%; min-height: 56px; padding: 8px 10px 8px 16px; border: 0; border-radius: var(--md-sys-shape-corner-large-increased); background: transparent; text-align: left; cursor: pointer;
+}
+.h-main { min-width: 0; }
+.title { display: block; font-size: 16px; line-height: 24px; font-weight: 600; }
+.meta { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--md-sys-color-on-surface-variant); }
+.meta > * { flex: none; }
+.meta .m-text { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .m-text.mono { font-size: 11.5px; }
+.exec { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; border-radius: 6px; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.exec .icon { font-size: 14px; }
+.tag { white-space: nowrap; }
+.tag code { font-size: 11.5px; }
+.time { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; font-weight: 500; color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
+.chev { color: var(--md-sys-color-on-surface-variant); transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
+.step.open .chev { transform: rotate(180deg); }
+.panel { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; transition: grid-template-rows var(--spring-default-effects-dur) var(--spring-default-effects); }
+.step.open .panel { grid-template-rows: 1fr; }
+.panel > div { min-height: 0; overflow: hidden; }
+.panel-in { display: flex; flex-direction: column; gap: 12px; padding: 4px 16px 16px; }
+.panel-in > :empty, .panel-in > [hidden] { display: none; }
+
+/* Step states (ADR-010) */
+.step[data-state="pending"] .badge, .step[data-state="notrun"] .badge { box-shadow: inset 0 0 0 2px var(--md-sys-color-outline-variant); }
+.step[data-state="pending"] .head, .step[data-state="notrun"] .head { opacity: .6; }
+.step[data-state="running"] .badge { color: var(--md-sys-color-primary); }
+.step[data-state="succeeded"] .badge { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
+.step[data-state="failed"] .badge { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.step[data-state="failed"] .body { background: color-mix(in srgb, var(--md-sys-color-error-container) 45%, transparent); }
+.step[data-state="skipped"] .badge, .step[data-state="cancelled"] .badge { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="skipped"] .head { opacity: .72; }
+.step[data-state="waiting"] .badge { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.step[data-state="waiting"] .badge::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--tb-color-attention); animation: pulse 2.2s ease-out infinite; }
+.step[data-state="waiting"] .body { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.step[data-state="waiting"] .meta, .step[data-state="waiting"] .time, .step[data-state="waiting"] .chev { color: inherit; }
+.step[data-state="waiting"] .exec { background: color-mix(in srgb, var(--tb-color-on-attention-container) 12%, transparent); color: inherit; }
+@keyframes pulse { 0% { transform: scale(.85); opacity: .9; } 70%, 100% { transform: scale(1.25); opacity: 0; } }
+.badge.pop { animation: pop var(--spring-fast-spatial-dur) var(--spring-fast-spatial); }
+@keyframes pop { from { transform: scale(.55); } to { transform: none; } }
+
+/* Panel content */
+.desc { margin: 0; color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="waiting"] .desc { color: inherit; }
+.hint { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 13px; line-height: 18px; color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="waiting"] .hint { color: inherit; opacity: .9; }
+.hint .icon { font-size: 18px; margin-top: 0; }
+.card { padding: 14px 16px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-lowest); color: var(--md-sys-color-on-surface); }
+.card-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-weight: 600; }
+.card-h .icon { color: var(--md-sys-color-primary); }
+.card .hint { margin-top: 10px; }
+.plan-sum { margin: 0 0 10px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
+.kv dt { color: var(--md-sys-color-on-surface-variant); font-weight: 550; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.kv.mono dt, .kv.mono dd { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; }
+.calls { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.call { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-surface-container); font-size: 13px; animation: enter var(--spring-default-spatial-dur) var(--spring-default-spatial) both; }
+.call .icon { font-size: 18px; color: var(--md-sys-color-primary); }
+.call .c-tool { font-weight: 600; white-space: nowrap; }
+.call code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--md-sys-color-on-surface-variant); }
+.c-res { font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--tb-color-success); }
+.log-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+.log-h .icon { font-size: 16px; }
+.log-h code { font-weight: 400; font-size: 11.5px; }
+.log {
+  max-height: 248px; overflow: auto; padding: 12px 14px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-high);
+  font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 19px; white-space: pre; color: var(--md-sys-color-on-surface);
+}
+.step[data-state="failed"] .log { background: var(--md-sys-color-surface-container-lowest); }
+.ln { min-height: 19px; }
+.ln.new { animation: line-in var(--spring-default-effects-dur) linear; }
+@keyframes line-in { from { opacity: 0; } }
+.ln.cmd { color: var(--md-sys-color-primary); font-weight: 600; }
+.ln.err { color: var(--md-sys-color-error); }
+.fail { display: flex; gap: 10px; align-items: flex-start; }
+.fail .icon { color: var(--md-sys-color-error); margin-top: 1px; }
+.fail b { display: block; font-weight: 600; }
+.fail span { font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+.outs-h { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+details.more summary { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--md-sys-color-primary); list-style: none; border-radius: 8px; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary .icon { transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
+details.more[open] summary .icon { transform: rotate(180deg); }
+details.more[open] .card { margin-top: 8px; background: var(--md-sys-color-surface-container); }
+
+/* Procedure view */
+.banner { display: flex; gap: 12px; align-items: flex-start; margin-top: 24px; padding: 16px 18px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.banner b { display: block; font-size: 16px; line-height: 24px; }
+.banner p { margin: 2px 0 0; }
+.errs { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.errs li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; align-items: baseline; padding: 14px 16px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-low); box-shadow: inset 3px 0 0 var(--md-sys-color-error); }
+.errs .loc { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; font-weight: 600; color: var(--md-sys-color-error); white-space: nowrap; }
+.outline { list-style: none; margin: 0; padding: 0; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); overflow: hidden; }
+.outline li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 16px; }
+.outline li + li { box-shadow: inset 0 1px 0 var(--md-sys-color-outline-variant); }
+.outline .idx { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; color: var(--md-sys-color-on-surface-variant); text-align: right; }
+.outline .tags { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 2px; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+.row-btn { position: relative; isolation: isolate; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border: 0; border-radius: var(--md-sys-shape-corner-large); background: transparent; text-align: left; cursor: pointer; transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial); }
+.row-btn:active { border-radius: var(--md-sys-shape-corner-small); }
+.row-btn .txt { flex: 1; min-width: 0; }
+.row-btn .l2 { font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+.note-card { display: flex; gap: 14px; align-items: flex-start; margin-top: 28px; padding: 18px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
+.note-card .icon { color: var(--md-sys-color-on-surface-variant); font-size: 24px; }
+.note-card b { display: block; font-size: 16px; line-height: 24px; }
+.note-card p { margin: 4px 0 0; color: var(--md-sys-color-on-surface-variant); }
+.muted { color: var(--md-sys-color-on-surface-variant); }
+
+/* Snackbar */
+.snackbar {
+  position: fixed; left: 50%; bottom: 24px; z-index: 40; max-width: min(560px, calc(100% - 32px)); padding: 14px 18px; border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface); box-shadow: var(--elevation-3);
+  transform: translate(-50%, 16px) scale(.96); opacity: 0; pointer-events: none;
+  transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial), opacity var(--spring-fast-effects-dur) linear;
+}
+.snackbar.show { transform: translate(-50%, 0); opacity: 1; }
+
+/* ---------- Narrow windows: the sidebar becomes a drawer ---------- */
+@media (max-width: 760px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .topbar { padding: 0 8px; gap: 4px; }
+  .topbar .menu-btn { display: grid; }
+  .sidebar {
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: min(320px, 88vw); padding-top: 12px;
+    background: var(--md-sys-color-surface-container-low); border-radius: 0 28px 28px 0; box-shadow: var(--elevation-3);
+    transform: translateX(-105%); visibility: hidden;
+    transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial), visibility 0s linear var(--spring-default-spatial-dur);
+  }
+  .app.drawer .sidebar { transform: none; visibility: visible; transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
+  .scrim { display: block; position: fixed; inset: 0; z-index: 29; background: rgb(0 0 0 / .32); opacity: 0; pointer-events: none; transition: opacity var(--spring-default-effects-dur) linear; }
+  .app.drawer .scrim { opacity: 1; pointer-events: auto; }
+  .detail { margin: 0 8px 8px; border-radius: 24px; }
+  .detail-inner { padding: 20px 14px 48px; }
+  .daemon .label, .ws .path { display: none; }
+  h1 { font-size: 24px; line-height: 32px; }
+  .step { grid-template-columns: 34px minmax(0, 1fr); column-gap: 6px; }
+  .head { padding-left: 12px; }
+  .panel-in { padding: 4px 12px 14px; }
+  .call { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .call code { grid-column: 2 / -1; grid-row: 2; }
+}
+@media (max-width: 440px) {
+  .brand span { display: none; }
+}
+
+/* ---------- Reduce motion: only color and icon change (ADR-010) ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .wavy.ind .w-ind { left: 0; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <button class="icon-btn menu-btn" data-act="menu" aria-label="Open the sidebar" aria-controls="sidebar" aria-expanded="false"><span class="icon" aria-hidden="true">menu</span></button>
+    <div class="brand" id="brand"><span>Thymbra</span></div>
+    <button class="ws" data-act="ws" title="Workspace: ~/Documents/ops-notes"><span class="icon" aria-hidden="true">folder</span><span>ops-notes</span><span class="path">~/Documents</span><span class="icon" aria-hidden="true">expand_more</span></button>
+    <span class="spacer"></span>
+    <span class="daemon" title="Daemon running, local HTTP on 127.0.0.1"><span class="dot"></span><span class="label">Daemon running</span></span>
+    <button class="icon-btn" id="theme" data-act="theme"></button>
+  </header>
+  <nav class="sidebar" id="sidebar" aria-label="Workspace"></nav>
+  <div class="scrim" data-act="scrim"></div>
+  <main class="detail" id="detail"></main>
+</div>
+<div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+/*
+  Everything below is mock data and a small simulation of the daemon's events.
+  The real app would get the same changes from SSE (/events) and the REST resources.
+*/
+
+// ---------- Springs: M3 Expressive motion, turned into CSS linear() ----------
+// A spring with mass 1, damping ratio z and stiffness k, sampled until it settles.
+function spring(z, k) {
+  const w0 = Math.sqrt(k);
+  const x = (t) => {
+    if (z < 1) {
+      const wd = w0 * Math.sqrt(1 - z * z);
+      return 1 - Math.exp(-z * w0 * t) * (Math.cos(wd * t) + (z * w0 / wd) * Math.sin(wd * t));
+    }
+    return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
+  };
+  let end = 0;
+  for (let t = 0; t < 2; t += 1 / 500) if (Math.abs(1 - x(t)) > 0.002) end = t;
+  const n = 36, pts = [];
+  for (let i = 0; i <= n; i++) pts.push(i === n ? 1 : +x(end * i / n).toFixed(4));
+  return { easing: `linear(${pts.join(", ")})`, ms: Math.round(end * 1000) };
+}
+(function useSprings() {
+  if (!(window.CSS && CSS.supports("transition-timing-function", "linear(0, 1)"))) return;
+  const springs = {
+    "fast-spatial": [0.6, 800], "default-spatial": [0.8, 380], "slow-spatial": [0.8, 200],
+    "fast-effects": [1, 3800], "default-effects": [1, 1600], "slow-effects": [1, 800],
+  };
+  const root = document.documentElement.style;
+  for (const [name, [z, k]] of Object.entries(springs)) {
+    const s = spring(z, k);
+    root.setProperty(`--spring-${name}`, s.easing);
+    root.setProperty(`--spring-${name}-dur`, `${s.ms}ms`);
+  }
+})();
+
+// ---------- Small helpers ----------
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+const icon = (name, cls = "") => `<span class="icon ${cls}" aria-hidden="true">${name}</span>`;
+const now = () => performance.now();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+// A rounded "cookie" shape from the M3 Expressive shape set, as an SVG path.
+function blob(cx, cy, r, amp, lobes, pts = 120) {
+  let d = "";
+  for (let i = 0; i < pts; i++) {
+    const t = (i / pts) * Math.PI * 2, rr = r + amp * Math.cos(lobes * t);
+    d += (i ? "L" : "M") + (cx + rr * Math.cos(t)).toFixed(2) + " " + (cy + rr * Math.sin(t)).toFixed(2);
+  }
+  return d + "Z";
+}
+const COOKIE = `<svg class="spin" viewBox="0 0 34 34" aria-hidden="true"><path d="${blob(17, 17, 13.2, 1.6, 9)}" fill="currentColor"/></svg>`;
+$("#brand").insertAdjacentHTML("afterbegin",
+  `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="${blob(16, 16, 11.5, 3.4, 5)}" fill="var(--md-sys-color-primary)"/><circle cx="16" cy="16" r="4.2" fill="var(--md-sys-color-primary-container)"/></svg>`);
+
+function fmtClock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function fmtDur(ms) {
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+const EXEC = {
+  "plugin:shell": ["terminal", "shell"], "plugin:http": ["language", "http"], "plugin:notify": ["notifications", "notify"],
+  "plugin:git": ["commit", "git"], "agent": ["smart_toy", "agent"], "human": ["person", "human"],
+};
+const TRIGGER = { manual: ["play_arrow", "Started by hand"], schedule: ["schedule", "Scheduled"], late: ["schedule", "Missed occurrences"] };
+const ACTIVE = new Set(["running", "claimed", "waiting"]);
+const DONE = new Set(["succeeded", "failed", "skipped", "cancelled"]);
+
+// ---------- Mock workspace ----------
+const PROCS = [
+  { id: "dependency-audit", title: "Weekly dependency audit", file: "procedures/dependency-audit.md", cron: "0 9 * * MON", tz: "Europe/Istanbul", when: "Mondays at 09:00", next: "Mon 21 Dec, 09:00",
+    outline: [["tools", "Check the scanner", "plugin:shell", []], ["scan", "Scan the lockfiles", "plugin:shell", []], ["triage", "Triage the findings", "agent", ["plan_approval: each"]],
+      ["file-issue", "File an issue", "plugin:http", ["approval: before", "secrets: github_token"]], ["commit-report", "Commit the report", "plugin:git", ["when: inputs.commit_report"]], ["notify", "Tell me", "plugin:notify", []]] },
+  { id: "weekly-photo-backup", title: "Weekly photo backup", file: "procedures/weekly-photo-backup.md", cron: "0 9 * * MON", tz: "Europe/Istanbul", when: "Mondays at 09:00", next: "Mon 21 Dec, 09:00",
+    outline: [["disk", "Check free space", "plugin:shell", []], ["approve", "Approve the backup", "human", ["choice: Approve, Skip"]],
+      ["backup", "Run the backup", "plugin:shell", ['when: steps.approve.outputs.choice == "Approve"', "timeout: 2h"]], ["done", "Notify", "plugin:notify", []]] },
+  { id: "invoice-reminders", title: "Invoice reminders", file: "procedures/invoice-reminders.md", cron: "0 10 * * *", tz: "Europe/Istanbul", when: "Every day at 10:00", next: "Tomorrow, 10:00",
+    outline: [["count", "Count overdue invoices", "plugin:shell", []], ["remind", "Send the reminders", "plugin:http", ['when: steps.count.outputs.stdout != "0"', "secrets: mail_api_key"]], ["done", "Tell me", "plugin:notify", []]] },
+  { id: "notes-sync", title: "Notes sync", file: "procedures/notes-sync.md", cron: "every 6h", tz: "Europe/Istanbul", when: "Every 6 hours", next: "Today, 15:00",
+    outline: [["commit", "Commit the notes", "plugin:git", []], ["push", "Push to the remote", "plugin:git", []], ["notify", "Tell me", "plugin:notify", []]] },
+  { id: "release-checklist", title: "Release checklist", file: "procedures/release-checklist.md", cron: "0 18 * * FRI", tz: null, when: "Fridays at 18:00",
+    errors: [
+      { at: "line 4", msg: "`schedule` is set without `tz`. Add an IANA time zone, for example `tz: Europe/Istanbul`." },
+      { at: "line 31", msg: "Step `tag`: `when` reads `steps.publish`, which is not an earlier step. A condition may only read the steps above it." },
+    ] },
+];
+const procById = (id) => PROCS.find((p) => p.id === id);
+
+function step(id, title, exec, extra = {}) {
+  return { id, title, exec, state: "pending", lines: [], calls: [], rev: 0, ...extra };
+}
+
+// The live run: it plays the daemon's events and waits for you at its gates.
+function auditRun() {
+  return {
+    id: "01JFK3M9Q2V7X8ZD4T6R5N1BWE", proc: "dependency-audit", when: "Today 14:02", trigger: "manual", play: playAudit, t0: now() - 1500,
+    steps: [
+      step("tools", "Check the scanner", "plugin:shell", { state: "succeeded", dur: "0.1 s", lines: ["$ ./tools/audit --version", "audit 1.4.0"], outputs: { exit_code: 0, stdout: "audit 1.4.0" } }),
+      step("scan", "Scan the lockfiles", "plugin:shell", { state: "running", since: now() - 1300, lines: ["$ ./tools/audit --recursive repos"] }),
+      step("triage", "Triage the findings", "agent", { desc: "Read the report in `reports/` and look each advisory up on api.osv.dev. Rank them by severity and write a short summary." }),
+      step("file-issue", "File an issue", "plugin:http", { approval: "before" }),
+      step("commit-report", "Commit the report", "plugin:git", { when: "inputs.commit_report" }),
+      step("notify", "Tell me", "plugin:notify"),
+    ],
+  };
+}
+function backupRun() {
+  return {
+    id: "01JFK25B8Y3W0QCM7HXT9EJ4RA", proc: "weekly-photo-backup", when: "Today 13:40", trigger: "manual", play: playBackup, t0: now() - 22 * 60000,
+    steps: [
+      step("disk", "Check free space", "plugin:shell", { state: "succeeded", dur: "0.2 s", lines: ["$ df -h /mnt/backup", "Filesystem      Size  Used Avail Use% Mounted on", "/dev/sdb1       1.8T  1.1T  690G  62% /mnt/backup"], outputs: { exit_code: 0 } }),
+      step("approve", "Approve the backup", "human", { state: "waiting", wait: "choice", choice: ["Approve", "Skip"], since: now() - 22 * 60000, desc: "Approve if the disk is below 90%." }),
+      step("backup", "Run the backup", "plugin:shell", { when: 'steps.approve.outputs.choice == "Approve"' }),
+      step("done", "Notify", "plugin:notify"),
+    ],
+  };
+}
+const STATIC_RUNS = [
+  { id: "01JFJQ4T1E7R6D2HX0NZ8K5MWS", proc: "invoice-reminders", when: "Today 10:00", trigger: "schedule", final: "succeeded", dur: "0.6 s",
+    steps: [
+      step("count", "Count overdue invoices", "plugin:shell", { state: "succeeded", dur: "0.3 s", lines: ["$ ./tools/overdue --count", "0"], outputs: { exit_code: 0, stdout: "0" } }),
+      step("remind", "Send the reminders", "plugin:http", { state: "skipped", reason: "condition", when: 'steps.count.outputs.stdout != "0"' }),
+      step("done", "Tell me", "plugin:notify", { state: "succeeded", dur: "0.1 s", outputs: { sent: "desktop" } }),
+    ] },
+  { id: "01JFJS0W6A9N2KQ5ZP3M8YVB7C", proc: "notes-sync", when: "Today 09:00", trigger: "schedule", final: "failed", dur: "4.1 s",
+    steps: [
+      step("commit", "Commit the notes", "plugin:git", { state: "succeeded", dur: "0.6 s", lines: ["$ git add -A", '$ git commit -m "notes: sync 2026-12-17 09:00"', "[main 4e1b9c2] notes: sync 2026-12-17 09:00", " 3 files changed, 41 insertions(+), 7 deletions(-)"], outputs: { commit: "4e1b9c2" } }),
+      step("push", "Push to the remote", "plugin:git", { state: "failed", dur: "3.5 s", reason: "tool_error", msg: "git push exited with code 1",
+        lines: ["$ git push origin main", "To github.com:acme/notes.git", { t: " ! [rejected]        main -> main (fetch first)", k: "err" }, { t: "error: failed to push some refs to 'github.com:acme/notes.git'", k: "err" },
+          { t: "hint: Updates were rejected because the remote contains work that you do not", k: "err" }, { t: "hint: have locally. Integrate the remote changes before pushing again.", k: "err" }] }),
+      step("notify", "Tell me", "plugin:notify", { state: "notrun" }),
+    ] },
+  { id: "01JFJ7W3P5C8V1MN6Q2RZ0TXKD", proc: "notes-sync", when: "Today 08:10", trigger: "late", final: "skipped", missed: { count: 2, first: "yesterday 21:00", last: "today 03:00" }, steps: [] },
+  { id: "01JF8A2D9K4M7P1Q3R6S8T0VWX", proc: "dependency-audit", when: "Mon 14 Dec 09:00", trigger: "schedule", final: "succeeded", dur: "2 min 14 s",
+    steps: [
+      step("tools", "Check the scanner", "plugin:shell", { state: "succeeded", dur: "0.1 s", lines: ["$ ./tools/audit --version", "audit 1.4.0"], outputs: { exit_code: 0 } }),
+      step("scan", "Scan the lockfiles", "plugin:shell", { state: "succeeded", dur: "8.7 s", lines: ["$ ./tools/audit --recursive repos", "1 advisory in 1 lockfile:", "  LOW       example-glob   3.0.1   web"], outputs: { exit_code: 0 } }),
+      step("triage", "Triage the findings", "agent", { state: "succeeded", dur: "1 min 52 s", agent: "Claude Code", calls: [{ arg: "GET api.osv.dev/v1/vulns/EXAMPLE-2026-0007", ms: 171 }], outputs: { severity: "low" } }),
+      step("file-issue", "File an issue", "plugin:http", { state: "skipped", reason: "rejected" }),
+      step("commit-report", "Commit the report", "plugin:git", { state: "skipped", reason: "condition", when: "inputs.commit_report" }),
+      step("notify", "Tell me", "plugin:notify", { state: "succeeded", dur: "0.1 s", outputs: { sent: "desktop" } }),
+    ] },
+];
+let RUNS = [auditRun(), backupRun(), ...STATIC_RUNS];
+const runById = (id) => RUNS.find((r) => r.id === id);
+
+function runState(run) {
+  if (run.final) return run.final;
+  return run.steps.some((s) => s.state === "waiting") ? "waiting" : "running";
+}
+function needs() {
+  const out = [];
+  for (const run of RUNS) for (const s of run.steps) if (s.state === "waiting" && s.wait !== "agent") out.push({ run, s });
+  return out;
+}
+
+// ---------- The simulation (what SSE would deliver) ----------
+class Stop extends Error {}
+function guard(run, g) { if (run.gen !== g) throw new Stop(); }
+async function pause(run, g, ms) { await sleep(ms); guard(run, g); }
+async function decision(run, s, g) {
+  const v = await new Promise((res) => { s.resolve = res; });
+  guard(run, g);
+  return v;
+}
+
+function set(run, s, patch) {
+  const before = s.state;
+  Object.assign(s, patch);
+  if (patch.state && patch.state !== before) {
+    s.since = now();
+    if (ACTIVE.has(patch.state) && !s.began) s.began = now();
+    if (!s.userToggled) s.open = ACTIVE.has(patch.state) || patch.state === "failed";
+    s.fresh = true;
+  }
+  s.rev++;
+  changed(run, s);
+}
+function succeed(run, s, outputs) {
+  set(run, s, { state: "succeeded", outputs, dur: fmtDur(now() - (s.began || s.since || now())) });
+}
+function line(run, s, l) { s.lines.push(l); changed(run, s); }
+function end(run, final) {
+  run.final = final;
+  run.dur = fmtDur(now() - run.t0);
+  changed(run, null);
+}
+
+async function shellStep(run, g, s, script, outputs) {
+  if (s.state !== "running") set(run, s, { state: "running", lines: [s.lines[0] || `$ ${s.cmd}`] });
+  for (const [ms, l] of script) { await pause(run, g, ms); line(run, s, l); }
+  await pause(run, g, 500);
+  succeed(run, s, outputs);
+}
+async function quickStep(run, g, s, outputs) {
+  set(run, s, { state: "running" });
+  await pause(run, g, 700);
+  succeed(run, s, outputs);
+}
+
+const SCAN = [
+  [500, "Scanning repos/ for lockfiles"], [650, "  repos/web/package-lock.json   812 packages"], [450, "  repos/api/Cargo.lock          412 packages"],
+  [420, "  repos/tools/go.mod             64 packages"], [900, "Querying the advisory database for 1288 packages"], [1100, "  batch 1/3 done"],
+  [1000, "  batch 2/3 done"], [1100, "  batch 3/3 done"], [600, { t: "warning: repos/tools/go.sum is older than go.mod", k: "err" }],
+  [700, "3 advisories in 2 lockfiles:"], [260, "  HIGH      example-parser 2.1.0   web"], [220, "  MODERATE  example-yaml   0.9.3   api"],
+  [220, "  MODERATE  example-http   1.4.2   api"], [600, "Report written to reports/audit-2026-12-17.json"],
+];
+const PLAN = { summary: "Look up the 3 advisories on OSV and rank them by severity.", calls: [{ plugin: "http", tool: "request", hosts: ["api.osv.dev"] }], read: ["reports/"] };
+const CALLS = [
+  { arg: "GET api.osv.dev/v1/vulns/EXAMPLE-2026-0001", ms: 182 },
+  { arg: "GET api.osv.dev/v1/vulns/EXAMPLE-2026-0002", ms: 167 },
+  { arg: "GET api.osv.dev/v1/vulns/EXAMPLE-2026-0003", ms: 201 },
+];
+
+async function playAudit(run, g) {
+  const [, scan, triage, issue, commit, notify] = run.steps;
+  await shellStep(run, g, scan, SCAN, { exit_code: 0, stdout: "3 advisories in 2 lockfiles" });
+
+  // Agent step: waits for an agent, is claimed, the plan waits for you.
+  set(run, triage, { state: "waiting", wait: "agent" });
+  await pause(run, g, 2600);
+  set(run, triage, { state: "claimed", agent: "Claude Code", note: null });
+  await pause(run, g, 2200);
+  for (;;) {
+    set(run, triage, { state: "waiting", wait: "plan", plan: PLAN });
+    if (await decision(run, triage, g) === "approve") break;
+    set(run, triage, { state: "claimed", note: "Plan rejected. Claude Code may send another plan." });
+    await pause(run, g, 2800);
+  }
+  set(run, triage, { state: "running", planApproved: true, progress: 0, progressMsg: "Starting" });
+  for (let i = 0; i < CALLS.length; i++) {
+    await pause(run, g, 1400);
+    triage.calls.push(CALLS[i]);
+    set(run, triage, { progress: (i + 1) / CALLS.length, progressMsg: `Checked ${i + 1} of ${CALLS.length} advisories` });
+  }
+  await pause(run, g, 1200);
+  succeed(run, triage, { severity: "high", summary: "1 high (example-parser in web), 2 moderate in api. Upgrade example-parser first." });
+
+  // Approval gate before an HTTP step.
+  set(run, issue, { state: "waiting", wait: "before", preview: [
+    ["POST", "https://api.github.com/repos/acme/ops/issues"], ["title", "Dependency audit: 1 high, 2 moderate"], ["secrets", "github_token (the value is never shown)"]] });
+  if (await decision(run, issue, g) === "approve") {
+    set(run, issue, { state: "running" });
+    await pause(run, g, 1300);
+    succeed(run, issue, { status: 201 });
+  } else {
+    set(run, issue, { state: "skipped", reason: "rejected" });
+  }
+  await pause(run, g, 400);
+  set(run, commit, { state: "skipped", reason: "condition" });
+  await pause(run, g, 400);
+  await quickStep(run, g, notify, { sent: "desktop" });
+  end(run, "succeeded");
+}
+
+const RESTIC = [
+  [500, "repository 3f2a91c4 opened (version 2, compression level auto)"], [500, "using parent snapshot 8d41e0b2"],
+  [700, "[0:05] 14210 files 61.902 GiB, 0 errors"], [900, "[0:15] 14231 files 121.380 GiB, 0 errors"], [900, "[0:30] 14248 files 170.112 GiB, 0 errors"],
+  [600, "Files:          38 new,     2 changed, 14210 unmodified"], [250, "Added to the repository: 412.6 MiB (409.8 MiB stored)"], [300, "snapshot 5c7d22a9 saved"],
+];
+async function playBackup(run, g) {
+  const [, approve, backup, done] = run.steps;
+  const choice = await decision(run, approve, g);
+  succeed(run, approve, { choice });
+  await pause(run, g, 300);
+  if (choice === "Approve") {
+    set(run, backup, { state: "running", lines: ["$ restic backup ~/Photos"] });
+    await shellStep(run, g, backup, RESTIC, { exit_code: 0 });
+  } else {
+    set(run, backup, { state: "skipped", reason: "condition" });
+  }
+  await pause(run, g, 300);
+  await quickStep(run, g, done, { sent: "desktop" });
+  end(run, "succeeded");
+}
+
+function start(run) {
+  run.gen = (run.gen || 0) + 1;
+  run.play(run, run.gen).catch((e) => { if (!(e instanceof Stop)) console.error(e); });
+}
+function replay(run) {
+  const fresh = run.proc === "dependency-audit" ? auditRun() : backupRun();
+  const gen = run.gen;
+  Object.keys(run).forEach((k) => delete run[k]);
+  Object.assign(run, fresh, { gen });
+  if (view && view.run === run) mountDetail();
+  renderSidebar();
+  start(run);
+}
+function cancelRun(run) {
+  run.gen++;
+  for (const s of run.steps) {
+    if (ACTIVE.has(s.state)) { s.state = "cancelled"; s.rev++; s.open = false; }
+    else if (s.state === "pending") { s.state = "notrun"; s.rev++; }
+  }
+  end(run, "cancelled");
+  if (view && view.run === run) run.steps.forEach((s) => paintStep(run, s));
+}
+
+// ---------- Rendering: sidebar ----------
+const sidebar = $("#sidebar"), detail = $("#detail"), app = $("#app");
+let sel = { type: "run", id: RUNS[0].id };
+let seenNeeds = new Set(), sideSig = "";
+
+function stateIcon(state, size = "") {
+  const map = { succeeded: icon("check", "bold"), failed: icon("error", "fill"), waiting: icon("pending", "fill"), cancelled: icon("block"),
+    skipped: icon("skip_next"), invalid: icon("error", "fill"), file: icon("description"), running: COOKIE };
+  return `<span class="si ${state} ${size}">${map[state] || ""}</span>`;
+}
+const STATE_WORD = { running: "Running", waiting: "Waiting", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled", skipped: "Skipped" };
+const WAIT_TEXT = { choice: "Waiting for your choice", before: "Approve before it runs", after: "Review the result", plan: "The plan waits for your approval", agent: "Waiting for an agent" };
+
+function renderSidebar(force) {
+  const list = needs();
+  const sig = JSON.stringify([sel, list.map(({ run, s }) => run.id + s.id + s.wait), RUNS.map(runState)]);
+  if (!force && sig === sideSig) return;
+  sideSig = sig;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+
+  let h = `<section class="nav-sec"><h2 class="nav-h">Needs you${list.length ? `<span class="count">${list.length}</span>` : ""}</h2>`;
+  if (!list.length) h += `<p class="empty">${icon("check")}Nothing is waiting for you.</p>`;
+  const nextSeen = new Set();
+  for (const { run, s } of list) {
+    const key = `need:${run.id}:${s.id}:${s.wait}`;
+    nextSeen.add(key);
+    const ic = s.wait === "choice" ? "front_hand" : "pending";
+    h += `<button class="need ${seenNeeds.has(key) ? "" : "enter"}" data-act="need" data-run="${run.id}" data-step="${s.id}" data-key="${key}">
+      ${icon(ic, "fill")}<span class="txt"><span class="l1">${esc(s.title)}</span><span class="l2">${esc(procById(run.proc).title)} · ${WAIT_TEXT[s.wait]}</span></span></button>`;
+  }
+  seenNeeds = nextSeen;
+  h += `</section><section class="nav-sec"><h2 class="nav-h">Procedures</h2>`;
+  for (const p of PROCS) {
+    const cur = sel.type === "proc" && sel.id === p.id;
+    const l2 = p.errors ? `${p.errors.length} errors · schedule paused` : p.when;
+    h += `<button class="nav-item" data-act="proc" data-id="${p.id}" data-key="proc:${p.id}" aria-current="${cur}">
+      ${stateIcon(p.errors ? "invalid" : "file")}<span class="txt"><span class="l1">${esc(p.title)}</span><span class="l2">${esc(l2)}</span></span></button>`;
+  }
+  h += `</section><section class="nav-sec"><h2 class="nav-h">Recent runs</h2>`;
+  for (const run of RUNS) {
+    const st = runState(run), cur = sel.type === "run" && sel.id === run.id;
+    h += `<button class="nav-item" data-act="run" data-id="${run.id}" data-key="run:${run.id}" aria-current="${cur}">
+      ${stateIcon(st)}<span class="txt"><span class="l1">${esc(procById(run.proc).title)}</span><span class="l2">${esc(run.when)} · ${STATE_WORD[st]}</span></span></button>`;
+  }
+  sidebar.innerHTML = h + "</section>";
+  if (focused) { const el = sidebar.querySelector(`[data-key="${CSS.escape(focused)}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+
+// ---------- Rendering: run detail ----------
+let view = null; // { run, els: Map(stepId -> elements) }
+
+function wavy(cls = "") {
+  return `<div class="wavy ${cls}" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span class="w-ind"></span><span class="w-track"></span><span class="w-stop"></span></div>`;
+}
+function stepShell(s) {
+  return `<li class="step" data-id="${s.id}">
+    <div class="rail"><span class="badge"></span><span class="line"><i></i></span></div>
+    <div class="body">
+      <button class="head" data-act="toggle" data-step="${s.id}" aria-controls="panel-${s.id}">
+        <span class="h-main"><span class="title">${esc(s.title)}</span><span class="meta"></span></span>
+        <span class="time"></span>${icon("expand_more", "chev")}
+      </button>
+      <div class="panel" id="panel-${s.id}" role="region" aria-label="${esc(s.title)}"><div><div class="panel-in">
+        <div class="s-top"></div>
+        <div class="s-prog" hidden>${wavy()}<div class="prog-msg"></div></div>
+        <ul class="calls" hidden></ul>
+        <div class="s-log" hidden><div class="log-h">${icon("terminal")}<span>Output</span><code>${s.id}.1.log</code></div><div class="log" tabindex="0" role="log"></div></div>
+        <div class="s-bottom"></div>
+      </div></div></div>
+    </div></li>`;
+}
+
+function mountDetail() {
+  detail.classList.add("mounting");
+  requestAnimationFrame(() => requestAnimationFrame(() => detail.classList.remove("mounting")));
+  if (sel.type === "proc") { view = null; detail.innerHTML = `<div class="detail-inner">${procHTML(procById(sel.id))}</div>`; return; }
+  const run = runById(sel.id), p = procById(run.proc);
+  const [tic, tword] = TRIGGER[run.trigger];
+  const live = !!run.play;
+  let h = `<div class="detail-inner"><header>
+    <div class="crumb">${icon("history")}<span>Run</span><code title="${run.id}">${run.id}</code></div>
+    <h1>${esc(p.title)}</h1>
+    <div class="chips"><span class="chip st" data-k="state"></span><span class="chip">${icon(tic)}${tword}</span><span class="chip">${icon("event")}${esc(run.when)}</span><span class="chip mono" data-k="elapsed"></span></div>
+    ${run.steps.length ? `<div class="overall">${wavy()}<span class="n" data-k="count"></span></div>` : ""}
+    <div class="actions">
+      <button class="btn tonal" data-act="editor" data-file="${p.file}">${icon("open_in_new")}Open in editor</button>
+      ${live ? `<button class="btn outlined danger" data-act="cancel" data-k="cancel">${icon("stop")}Cancel run</button>
+      <button class="btn text" data-act="replay" title="Prototype only: play this run again">${icon("replay")}Replay demo</button>` : ""}
+    </div></header>`;
+  if (run.missed) {
+    h += `<div class="note-card">${icon("skip_next")}<div><b>${run.missed.count} missed occurrences were skipped</b>
+      <p>From ${run.missed.first} to ${run.missed.last} the daemon was not running, or the computer was asleep. The procedure says <code>missed: skip</code>, so they are not run late; this record only notes them.</p></div></div>`;
+  }
+  h += `<ol class="steps">${run.steps.map(stepShell).join("")}</ol></div>`;
+  detail.innerHTML = h;
+  view = { run, els: new Map() };
+  for (const s of run.steps) {
+    const li = detail.querySelector(`.step[data-id="${CSS.escape(s.id)}"]`);
+    if (s.open === undefined) s.open = ACTIVE.has(s.state) || s.state === "failed";
+    view.els.set(s.id, {
+      li, badge: $(".badge", li), head: $(".head", li), meta: $(".meta", li), time: $(".time", li), panel: $(".panel", li),
+      top: $(".s-top", li), prog: $(".s-prog", li), calls: $(".calls", li), logWrap: $(".s-log", li), log: $(".log", li), bottom: $(".s-bottom", li),
+      state: null, rev: -1, lines: 0, ncalls: 0,
+    });
+    s.fresh = false; // a window opened later does not replay animations (ADR-010)
+    paintStep(run, s);
+  }
+  paintHead(run);
+}
+
+function visual(s) { return s.state === "claimed" ? "running" : s.state; }
+function badgeHTML(s) {
+  switch (visual(s)) {
+    case "running": return COOKIE;
+    case "waiting": return icon(s.wait === "choice" ? "front_hand" : s.wait === "agent" ? "hourglass_top" : "pending", "fill");
+    case "succeeded": return icon("check", "bold");
+    case "failed": return icon("close", "bold");
+    case "skipped": return icon("skip_next");
+    case "cancelled": return icon("block");
+    default: return "";
+  }
+}
+function lastLine(s) {
+  const l = s.lines[s.lines.length - 1];
+  return l == null ? "" : typeof l === "string" ? l : l.t;
+}
+function metaHTML(s) {
+  const [ic, name] = EXEC[s.exec];
+  let text = "", mono = false;
+  switch (s.state) {
+    case "running": text = s.exec === "agent" ? s.progressMsg : lastLine(s); mono = s.exec !== "agent" && !!text; if (!text) text = "Running"; break;
+    case "claimed": text = s.note || `${s.agent} is writing a plan`; break;
+    case "waiting": text = WAIT_TEXT[s.wait]; break;
+    case "succeeded": text = s.outputs && s.outputs.choice ? `Chose “${s.outputs.choice}”` : ""; break;
+    case "failed": text = `Failed · ${s.reason}`; break;
+    case "skipped": text = s.reason === "rejected" ? "Skipped · you rejected it" : "Skipped · condition not met"; break;
+    case "cancelled": text = "Cancelled"; break;
+    case "notrun": text = "Not run · the run stopped"; break;
+  }
+  let h = `<span class="exec">${icon(ic)}${name}</span>`;
+  if (text) h += `<span class="m-text ${mono ? "mono" : ""}">${esc(text)}</span>`;
+  if ((s.state === "pending" || s.state === "skipped") && s.when && s.reason !== "rejected") h += `<span class="tag">when <code>${esc(s.when)}</code></span>`;
+  if (s.state === "pending" && s.approval) h += `<span class="tag">approval: ${s.approval}</span>`;
+  return h;
+}
+function timeText(s) {
+  if (ACTIVE.has(s.state) && s.since) return fmtClock(now() - s.since);
+  return s.dur || "";
+}
+function decideBtn(s, v, label, cls) {
+  return `<button class="btn ${cls}" data-act="decide" data-step="${s.id}" data-v="${esc(v)}">${label}</button>`;
+}
+function planHTML(plan, agent, note = true) {
+  const calls = plan.calls.map((c) => `<span class="exec">${icon(EXEC["plugin:" + c.plugin][0])}${c.plugin} · ${c.tool}</span>${c.hosts ? ` hosts <code>${c.hosts.join(", ")}</code>` : ""}`).join("<br>");
+  return `<div class="card"><div class="card-h">${icon("smart_toy")}<span>Plan from ${esc(agent)}</span></div>
+    <p class="plan-sum">${esc(plan.summary)}</p>
+    <dl class="kv"><dt>Calls</dt><dd>${calls}</dd><dt>Reads</dt><dd>${(plan.read || []).map((x) => `<code>${esc(x)}</code>`).join(" ") || "nothing"}</dd>
+    <dt>Writes</dt><dd>${(plan.write || []).map((x) => `<code>${esc(x)}</code>`).join(" ") || "nothing"}</dd></dl>
+    ${note ? `<p class="hint">${icon("info")}<span>Approving covers only the calls ${esc(agent)} makes through Thymbra. Its own tools (files, web, shell) are outside Thymbra's control.</span></p>` : ""}</div>`;
+}
+function topHTML(s) {
+  let h = "";
+  if (s.desc && (ACTIVE.has(s.state) || s.state === "pending")) h += `<p class="desc">${md(s.desc)}</p>`;
+  if (s.state === "waiting") {
+    if (s.wait === "agent") h += `<p class="hint">${icon("info")}<span>An agent connected through <code>thymbra mcp</code> can claim this step.</span></p>`;
+    if (s.wait === "plan") h += planHTML(s.plan, s.agent) + `<div class="btn-row">${decideBtn(s, "approve", icon("check") + "Approve plan", "filled")}${decideBtn(s, "reject", "Reject", "outlined")}</div>`;
+    if (s.wait === "before") {
+      h += `<div class="card"><div class="card-h">${icon("language")}<span>What will run</span></div><dl class="kv">${s.preview.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === "secrets" ? icon("key") + " " : ""}${esc(v)}</dd>`).join("")}</dl></div>
+        <div class="btn-row">${decideBtn(s, "approve", icon("check") + "Approve", "filled")}${decideBtn(s, "reject", "Reject", "outlined")}</div>
+        <p class="hint">${icon("info")}<span>Rejecting skips this step; the run goes on.</span></p>`;
+    }
+    if (s.wait === "choice") h += `<div class="btn-row">${s.choice.map((c, i) => decideBtn(s, c, esc(c), i ? "outlined" : "filled")).join("")}</div>`;
+  }
+  if (s.state === "failed") h += `<div class="fail">${icon("error", "fill")}<div><b>${esc(s.msg)}</b><span>reason: <code>${esc(s.reason)}</code></span></div></div>`;
+  return h;
+}
+function bottomHTML(s) {
+  let h = "";
+  if (s.planApproved && s.plan && s.state !== "waiting") h += `<details class="more"><summary>${icon("expand_more")}Approved plan</summary>${planHTML(s.plan, s.agent, false)}</details>`;
+  if (s.outputs && s.state === "succeeded") {
+    h += `<div><div class="outs-h">Outputs</div><dl class="kv mono">${Object.entries(s.outputs).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>`;
+  }
+  return h;
+}
+function lineEl(l, fresh) {
+  const d = document.createElement("div");
+  const t = typeof l === "string" ? l : l.t;
+  d.className = "ln" + (t.startsWith("$ ") ? " cmd" : "") + (l.k === "err" ? " err" : "") + (fresh ? " new" : "");
+  d.textContent = t;
+  return d;
+}
+
+function paintStep(run, s) {
+  const el = view && view.run === run ? view.els.get(s.id) : null;
+  if (!el) return;
+  const vis = visual(s);
+  if (el.state !== vis || el.wait !== s.wait) {
+    el.li.dataset.state = vis;
+    el.badge.innerHTML = badgeHTML(s);
+    if (s.fresh && vis === "succeeded") { el.badge.classList.remove("pop"); void el.badge.offsetWidth; el.badge.classList.add("pop"); }
+    el.state = vis; el.wait = s.wait;
+    if (s.fresh && (vis === "waiting" || vis === "running")) el.li.scrollIntoView({ block: "nearest", behavior: reduceMotion.matches ? "auto" : "smooth" });
+  }
+  s.fresh = false;
+  el.li.toggleAttribute("data-done", DONE.has(s.state));
+  el.meta.innerHTML = metaHTML(s);
+  el.time.textContent = timeText(s);
+  if (el.rev !== s.rev) { el.top.innerHTML = topHTML(s); el.bottom.innerHTML = bottomHTML(s); el.rev = s.rev; }
+
+  // Progress: a filling bar when the step reports progress, a moving wave when it does not.
+  const busy = s.state === "running" || s.state === "claimed";
+  el.prog.hidden = !busy;
+  if (busy) {
+    const bar = $(".wavy", el.prog), known = s.exec === "agent" && s.state === "running" && s.progress != null;
+    bar.classList.toggle("ind", !known);
+    bar.classList.toggle("full", known && s.progress >= 1);
+    bar.style.setProperty("--p", known ? s.progress : 0);
+    if (known) bar.setAttribute("aria-valuenow", Math.round(s.progress * 100)); else bar.removeAttribute("aria-valuenow");
+    $(".prog-msg", el.prog).textContent = known ? `${s.progressMsg} · reported by ${s.agent}` : s.state === "claimed" ? `Claimed by ${s.agent}` : "Running · progress not reported";
+  }
+  // Tool calls made through Thymbra (tool_called), as sub-rows.
+  el.calls.hidden = !s.calls.length;
+  for (; el.ncalls < s.calls.length; el.ncalls++) {
+    const c = s.calls[el.ncalls];
+    el.calls.insertAdjacentHTML("beforeend", `<li class="call">${icon("language")}<span class="c-tool">http.request</span><code>${esc(c.arg)}</code><span class="c-res">ok · ${c.ms} ms</span></li>`);
+  }
+  // Live output: open by default, the last lines kept on screen (ADR-010).
+  el.logWrap.hidden = !s.lines.length;
+  if (el.lines < s.lines.length) {
+    const atEnd = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 24;
+    const first = el.lines === 0;
+    for (; el.lines < s.lines.length; el.lines++) el.log.appendChild(lineEl(s.lines[el.lines], !first));
+    while (el.log.childElementCount > 200) el.log.firstElementChild.remove();
+    if (atEnd || first) el.log.scrollTop = el.log.scrollHeight;
+  }
+  el.li.classList.toggle("open", !!s.open);
+  el.head.setAttribute("aria-expanded", String(!!s.open));
+  el.panel.inert = !s.open;
+}
+
+function paintHead(run) {
+  if (!view || view.run !== run) return;
+  const st = runState(run);
+  const chip = detail.querySelector('[data-k="state"]');
+  const waitingForAgent = st === "waiting" && !run.steps.some((s) => s.state === "waiting" && s.wait !== "agent");
+  const label = st === "waiting" ? (waitingForAgent ? "Waiting for an agent" : "Waiting for you") : STATE_WORD[st];
+  const ic = st === "running" ? COOKIE : badgeHTML({ state: st, wait: waitingForAgent ? "agent" : "plan" });
+  chip.className = `chip st ${st}`;
+  chip.innerHTML = `${ic}${label}`;
+  detail.querySelector('[data-k="elapsed"]').textContent = run.final ? run.dur || "" : fmtClock(now() - run.t0);
+  const bar = detail.querySelector(".overall .wavy");
+  if (bar) {
+    // Steps on the path the run took; skipped steps leave the count (ADR-010).
+    const path = run.steps.filter((s) => s.state !== "skipped");
+    const done = path.filter((s) => s.state === "succeeded" || s.state === "failed").length;
+    const p = path.length ? done / path.length : 1;
+    bar.style.setProperty("--p", run.final === "succeeded" ? 1 : p);
+    bar.classList.toggle("flat", !!run.final);
+    bar.classList.toggle("full", run.final === "succeeded" || p >= 1);
+    ["failed", "cancelled", "skipped"].forEach((k) => bar.classList.toggle(k, run.final === k));
+    bar.setAttribute("aria-valuenow", Math.round(p * 100));
+    detail.querySelector('[data-k="count"]').textContent = `${done} of ${path.length} steps`;
+  }
+  const cancel = detail.querySelector('[data-k="cancel"]');
+  if (cancel) cancel.hidden = !!run.final;
+}
+
+function changed(run, s) {
+  if (view && view.run === run) { if (s) paintStep(run, s); paintHead(run); }
+  renderSidebar();
+}
+
+// ---------- Rendering: procedure ----------
+function procHTML(p) {
+  const runs = RUNS.filter((r) => r.proc === p.id);
+  let h = `<header><div class="crumb">${icon("description")}<code>${esc(p.file)}</code></div><h1>${esc(p.title)}</h1>
+    <div class="chips"><span class="chip">${icon("schedule")}${esc(p.when)}</span><span class="chip mono">${esc(p.cron)}${p.tz ? ` · ${esc(p.tz)}` : ""}</span>
+    ${p.next && !p.errors ? `<span class="chip">${icon("event")}Next: ${esc(p.next)}</span>` : ""}</div>
+    <div class="actions"><button class="btn tonal" data-act="editor" data-file="${p.file}">${icon("open_in_new")}Open in editor</button></div></header>`;
+  if (p.errors) {
+    h += `<div class="banner">${icon("error", "fill")}<div><b>${p.errors.length} errors in this file</b><p>Its schedule is paused until the file is fixed. Thymbra does not fall back to an earlier version of it.</p></div></div>
+      <ul class="errs">${p.errors.map((e) => `<li><span class="loc">${esc(e.at)}</span><span>${md(e.msg)}</span></li>`).join("")}</ul>`;
+  } else {
+    h += `<h2 class="sec">Steps</h2><ol class="outline">${p.outline.map(([id, title, exec, tags], i) => {
+      const [ic, name] = EXEC[exec];
+      return `<li><span class="idx">${i + 1}</span><span><span class="l1" style="font-weight:600">${esc(title)}</span><span class="tags"><code>${id}</code>${tags.map((t) => `<span>${md("`" + t + "`")}</span>`).join("")}</span></span><span class="exec">${icon(ic)}${name}</span></li>`;
+    }).join("")}</ol>`;
+  }
+  h += `<h2 class="sec">Runs</h2>`;
+  h += runs.length ? runs.map((r) => {
+    const st = runState(r);
+    return `<button class="row-btn" data-act="run" data-id="${r.id}">${stateIcon(st)}<span class="txt"><span class="l1">${esc(r.when)}</span><span class="l2">${STATE_WORD[st]} · ${TRIGGER[r.trigger][1]}${r.dur ? " · " + r.dur : ""}</span></span></button>`;
+  }).join("") : `<p class="muted">No runs yet.</p>`;
+  return h;
+}
+
+// ---------- Interaction ----------
+let snackTimer = 0;
+function snack(text) {
+  const el = $("#snackbar");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(snackTimer);
+  snackTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+function setDrawer(open) {
+  app.classList.toggle("drawer", open);
+  $(".menu-btn").setAttribute("aria-expanded", String(open));
+  if (open) { const first = sidebar.querySelector("button"); if (first) first.focus(); }
+}
+function select(next, focusStep) {
+  sel = next;
+  setDrawer(false);
+  renderSidebar(true);
+  mountDetail();
+  detail.scrollTop = 0;
+  if (focusStep && view) {
+    const el = view.els.get(focusStep);
+    if (el) { el.li.scrollIntoView({ block: "center", behavior: reduceMotion.matches ? "auto" : "smooth" }); el.head.focus({ preventScroll: true }); }
+  }
+}
+
+const THEMES = [null, "light", "dark"];
+// #light or #dark in the address picks a theme, like the toggle.
+if (location.hash === "#light" || location.hash === "#dark") document.documentElement.setAttribute("data-theme", location.hash.slice(1));
+function paintThemeButton() {
+  const t = document.documentElement.getAttribute("data-theme");
+  const b = $("#theme");
+  b.innerHTML = icon(t === "dark" ? "dark_mode" : t === "light" ? "light_mode" : "contrast");
+  b.setAttribute("aria-label", `Theme: ${t || "system"}. Change theme`);
+  b.title = `Theme: ${t || "system"}`;
+}
+
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-act]");
+  if (!t) return;
+  const act = t.dataset.act;
+  const run = view ? view.run : null;
+  if (act === "run") select({ type: "run", id: t.dataset.id });
+  else if (act === "proc") select({ type: "proc", id: t.dataset.id });
+  else if (act === "need") select({ type: "run", id: t.dataset.run }, t.dataset.step);
+  else if (act === "toggle" && run) {
+    const s = run.steps.find((x) => x.id === t.dataset.step);
+    s.open = !s.open; s.userToggled = true; paintStep(run, s);
+  } else if (act === "decide" && run) {
+    const s = run.steps.find((x) => x.id === t.dataset.step);
+    if (s.resolve) { const r = s.resolve; s.resolve = null; t.closest(".btn-row").querySelectorAll("button").forEach((b) => (b.disabled = true)); r(t.dataset.v); }
+  } else if (act === "cancel" && run) { cancelRun(run); snack("Run cancelled. It is logged as cancelled by: ui."); }
+  else if (act === "replay" && run) replay(run);
+  else if (act === "editor") snack(`Opens ${t.dataset.file} in your editor.`);
+  else if (act === "ws") snack("One workspace at a time. Choosing another folder would go here.");
+  else if (act === "theme") {
+    const root = document.documentElement, cur = root.getAttribute("data-theme");
+    const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
+    if (next) root.setAttribute("data-theme", next); else root.removeAttribute("data-theme");
+    paintThemeButton();
+  } else if (act === "menu") setDrawer(!app.classList.contains("drawer"));
+  else if (act === "scrim") setDrawer(false);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && app.classList.contains("drawer")) { setDrawer(false); $(".menu-btn").focus(); } });
+new MutationObserver(paintThemeButton).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+// Clocks: elapsed time of the run and of its active step.
+setInterval(() => {
+  if (!view || view.run.final) return;
+  for (const s of view.run.steps) if (ACTIVE.has(s.state)) view.els.get(s.id).time.textContent = timeText(s);
+  paintHead(view.run);
+}, 500);
+
+paintThemeButton();
+renderSidebar(true);
+mountDetail();
+RUNS.filter((r) => r.play).forEach(start);
+</script>
+</body>
+</html>
