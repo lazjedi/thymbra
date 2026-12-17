@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/thymbra-core", "crates/thymbra-faces", "crates/thymbra"]
-# spikes/ is throwaway code and stays outside the workspace (ADR-016).
+# spikes/ is throwaway code, and ui/ is the Tauri app with its own lock file
+# and build: both stay outside the workspace (ADR-016).
+exclude = ["spikes", "ui"]
 
 [workspace.package]
 version = "0.0.1"
