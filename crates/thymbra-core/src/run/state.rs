@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use jiff::Timestamp;
 
 use crate::procedure::Procedure;
+use crate::run::plan::Plan;
 use crate::runlog::{
     ApprovalSubject, Event, EventRecord, FailReason, SkipReason, Values, WaitReason,
 };
@@ -110,8 +111,14 @@ pub struct StepState {
     pub plugin_approved: bool,
     /// The plan the agent that holds the step submitted (ADR-004).
     pub plan: Option<serde_json::Value>,
-    /// `plan` was approved: the step runs with it as its permission.
+    /// `plan` was approved: the step runs with it as its permission. An
+    /// approved plan extension joins it.
     pub plan_approved: bool,
+    /// A plan extension that waits for a person (ADR-018).
+    pub extension: Option<serde_json::Value>,
+    /// How many `tool_called` events the step has: its calls so far, each
+    /// with its own output file.
+    pub calls: u32,
     /// The agent that holds the step (ADR-012), from `step_claimed` until
     /// the step no longer waits on that agent's work: it ended, its result
     /// waits for review, or the claim expired.
@@ -133,6 +140,8 @@ impl Default for StepState {
             plugin_approved: false,
             plan: None,
             plan_approved: false,
+            extension: None,
+            calls: 0,
             agent: None,
             since: None,
         }
@@ -301,11 +310,13 @@ impl RunState {
                 what,
                 outputs,
                 output_file,
+                extension,
             } => {
                 let st = step_mut(&mut self.steps, id, rec)?;
                 if let Some(outputs) = outputs {
                     st.review = Some((outputs.clone(), output_file.clone()));
                 }
+                st.extension = extension.clone();
                 set(
                     st,
                     StepStatus::Waiting {
@@ -363,14 +374,34 @@ impl RunState {
                     ApprovalSubject::Before => st.before_approved = true,
                     ApprovalSubject::Plugin => st.plugin_approved = true,
                     ApprovalSubject::Plan => st.plan_approved = true,
+                    // The step runs on with the wider plan; no other event
+                    // follows.
+                    ApprovalSubject::PlanExtension => {
+                        let extension = st.extension.take();
+                        if let (Some(plan), Some(ext)) = (&st.plan, extension) {
+                            st.plan = Some(extend(plan, &ext));
+                        }
+                        set(st, StepStatus::Running);
+                    }
                     _ => {}
                 }
             }
-            // The outcome of a rejection follows as its own event.
+            // A rejected plan extension: the step runs on with its plan.
+            Event::Rejected {
+                step: Some(id),
+                what: ApprovalSubject::PlanExtension,
+                ..
+            } => {
+                let st = step_mut(&mut self.steps, id, rec)?;
+                st.extension = None;
+                set(st, StepStatus::Running);
+            }
+            // The outcome of any other rejection follows as its own event.
             Event::Rejected { step: Some(id), .. } => {
                 step_mut(&mut self.steps, id, rec)?;
             }
-            Event::ToolCalled { step: id, .. } | Event::InterruptionResolved { step: id, .. } => {
+            Event::ToolCalled { step: id, .. } => step_mut(&mut self.steps, id, rec)?.calls += 1,
+            Event::InterruptionResolved { step: id, .. } => {
                 step_mut(&mut self.steps, id, rec)?;
             }
             Event::HumanInput {
@@ -437,6 +468,18 @@ impl RunState {
         self.terminal = Some(status);
         self.end_reason = reason;
         self.ended_at = Some(at);
+    }
+}
+
+/// `plan` with `extension` added, both in the plan format. A log edited
+/// by hand may hold something else: then the plan stays as it was.
+fn extend(plan: &serde_json::Value, extension: &serde_json::Value) -> serde_json::Value {
+    match (
+        Plan::from_value(plan.clone()),
+        Plan::from_value(extension.clone()),
+    ) {
+        (Ok(p), Ok(e)) => p.extended(&e).to_value(),
+        _ => plan.clone(),
     }
 }
 

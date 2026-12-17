@@ -816,7 +816,9 @@ fn applies(executor: &Executor, field: &str) -> bool {
         "idempotent" | "retry" | "capabilities" => plugin || *executor == Executor::Agent,
         // A notification never holds secrets. `http` and `notify` start no
         // program; `git` is started by the core, with its own environment.
-        "secrets" => plugin && !executor.is_plugin("notify"),
+        // An agent's calls of built-in plugins may use the step's secrets
+        // (ADR-018), which the core fills in itself.
+        "secrets" => (plugin && !executor.is_plugin("notify")) || *executor == Executor::Agent,
         "env" => shell || external,
         "run" | "shell" => shell,
         "tool" => external,

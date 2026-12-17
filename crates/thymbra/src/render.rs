@@ -187,15 +187,25 @@ pub fn run(info: &RunInfo, root: &Path) -> String {
                 let _ = writeln!(out, "{indent}plan ({state}):");
                 out.push_str(&plan_lines(plan, &format!("{indent}  ")));
             }
+            if let Some(ext) = &st.extension {
+                let _ = writeln!(out, "{indent}plan extension (submitted):");
+                out.push_str(&plan_lines(ext, &format!("{indent}  ")));
+            }
         }
-        let waiting: Vec<&StepInfo> = info.steps.iter().filter(|st| waits_for_plan(st)).collect();
-        for st in waiting {
+        for st in &info.steps {
+            let (what, plan) = if waits_for_plan(st) {
+                ("its plan", st.plan.as_ref())
+            } else if waits_for_extension(st) {
+                ("its plan extension", st.extension.as_ref())
+            } else {
+                continue;
+            };
             let _ = writeln!(
                 out,
-                "\n`{}` waits for its plan to be approved: thymbra approve {} {}",
+                "\n`{}` waits for {what} to be approved: thymbra approve {} {}",
                 st.id, s.run_id, st.id
             );
-            out.push_str(&plan_notes(st.plan.as_ref()));
+            out.push_str(&plan_notes(plan));
         }
     }
     if !info.warnings.is_empty() {
@@ -250,6 +260,12 @@ fn waits_for_plan(st: &StepInfo) -> bool {
     st.status == "waiting (needs_approval: plan)"
 }
 
+/// Whether the step waits for a person to approve more calls or paths for
+/// its agent's plan (ADR-018).
+fn waits_for_extension(st: &StepInfo) -> bool {
+    st.status == "waiting (needs_approval: plan_extension)"
+}
+
 /// An agent's plan, one line per part, each with `indent`.
 fn plan_lines(plan: &Value, indent: &str) -> String {
     let Ok(p) = serde_json::from_value::<Plan>(plan.clone()) else {
@@ -299,17 +315,17 @@ fn plan_notes(plan: Option<&Value>) -> String {
 
 /// What `approve <run> <step>` approved: the step as it was before.
 pub fn approved_step(before: Option<&StepInfo>, step: &str) -> String {
-    match before.filter(|st| waits_for_plan(st)) {
-        Some(st) => {
-            let mut out = format!("Approved the plan of `{step}`:\n");
-            if let Some(plan) = &st.plan {
-                out.push_str(&plan_lines(plan, "  "));
-            }
-            out.push_str(&plan_notes(st.plan.as_ref()));
-            out
-        }
-        None => format!("Approved `{step}`\n"),
+    let (what, plan) = match before {
+        Some(st) if waits_for_plan(st) => ("plan", st.plan.as_ref()),
+        Some(st) if waits_for_extension(st) => ("plan extension", st.extension.as_ref()),
+        _ => return format!("Approved `{step}`\n"),
+    };
+    let mut out = format!("Approved the {what} of `{step}`:\n");
+    if let Some(plan) = plan {
+        out.push_str(&plan_lines(plan, "  "));
     }
+    out.push_str(&plan_notes(plan));
+    out
 }
 
 /// What `approve-procedure` approved (ADR-004).
@@ -372,6 +388,7 @@ mod tests {
             agent: Some("claude".into()),
             plan: Some(plan),
             plan_approved: false,
+            extension: None,
         }
     }
 
@@ -404,6 +421,24 @@ mod tests {
         let text = approved_step(Some(&calm), "g");
         assert!(text.contains("own tools"), "{text}");
         assert!(!text.contains("plugin:shell"), "{text}");
+    }
+
+    #[test]
+    fn a_plan_extension_is_shown_with_its_notes() {
+        let mut st = agent_step(
+            "waiting (needs_approval: plan_extension)",
+            serde_json::json!({"summary": "Think"}),
+        );
+        st.plan_approved = true;
+        st.extension = Some(serde_json::json!({
+            "summary": "One more call: shell.run (restic)",
+            "calls": [{"plugin": "shell", "tool": "run", "command": "restic"}]
+        }));
+        let text = approved_step(Some(&st), "g");
+        assert_eq!(
+            text,
+            "Approved the plan extension of `g`:\n  One more call: shell.run (restic)\n  calls: shell.run (restic)\nNote: the agent's own tools (files, web, …) are outside Thymbra's control; approving the plan covers only the calls it makes through Thymbra.\nNote: plugin:shell calls run with your permissions; `read` and `write` are not enforced for them.\n"
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ use thymbra_core::engine::{Engine, EngineEvent, EngineNotice, Error};
 use thymbra_core::run::{Command, Notice, RunStatus, StepStatus};
 use thymbra_core::runlog::{
     Actor, ApprovalSubject, Event, FailReason, OccurrenceSkipReason, Resolution, SkipReason,
-    Trigger, WaitReason, store,
+    ToolCallStatus, Trigger, WaitReason, store,
 };
 use thymbra_core::secrets::{Mode, SecretStore};
 use thymbra_core::views;
@@ -1336,5 +1336,251 @@ async fn an_agent_step_and_its_once_plan() {
         )
     });
     assert!(by_stored);
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}
+
+/// An agent step that may run the helper program and reach the local test
+/// server, with secret `tok`.
+fn calls(url: &str) -> String {
+    format!(
+        r#"---
+thymbra: 1
+id: calls
+capabilities:
+  hosts: [127.0.0.1]
+  plugins: [http, shell]
+  secrets: [tok]
+---
+# Calls
+
+## Fetch
+
+Fetch {url}.
+
+```step
+id: fetch
+executor: agent
+secrets: [tok]
+```
+"#
+    )
+}
+
+/// Calls the tool and waits for its answer, as the daemon does.
+async fn call(
+    engine: &mut Engine,
+    run: &str,
+    lease: &str,
+    plugin: &str,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<thymbra_core::engine::CallAnswer, Error> {
+    let serde_json::Value::Object(args) = args else {
+        panic!("the arguments are an object")
+    };
+    let answer = engine.call_tool(run, "fetch", lease, plugin, tool, args)?;
+    let ended = engine.next_call_ended().await;
+    engine.on_call_ended(ended);
+    Ok(answer.await.unwrap())
+}
+
+/// `call_tool` (ADR-018): the agent runs the helper and makes an http
+/// request with a secret; a call outside the plan waits for a person to
+/// extend it; one outside the capabilities is denied; each is logged as
+/// `tool_called`, with the secret masked everywhere.
+#[tokio::test]
+async fn an_agent_calls_built_in_plugins() {
+    let server = Server::start().await;
+    let echo = server.url("/echo");
+    let w = World::new(&[("calls.md", calls(&echo))], "2026-12-17T09:00:00Z");
+    let now = ts("2026-12-17T08:00:00Z");
+    w.secrets().set("tok", "s3cret-value", now).unwrap();
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("calls", Actor::Cli).unwrap();
+    let run = engine.start_run("calls", &IndexMap::new()).unwrap();
+    let r = run.to_string();
+    let claim = engine.claim_step(&r, "fetch", "claude-code").unwrap();
+    let lease = claim.lease.clone();
+
+    // Before a plan is approved, nothing can be called.
+    let early = call(&mut engine, &r, &lease, "shell", "run", json!({"run": "x"})).await;
+    assert!(early.is_err(), "{early:?}");
+    let plan = json!({
+        "summary": "Run the helper",
+        "calls": [{"plugin": "shell", "tool": "run", "command": helper()}]
+    });
+    assert!(!engine.submit_plan(&r, "fetch", &lease, plan).unwrap());
+    let approve = Command::Approve {
+        step: "fetch".into(),
+        by: Actor::Cli,
+    };
+    engine.command(&r, approve.clone()).unwrap();
+
+    // A shell call in the plan: the secret reaches it through `env`.
+    let args = json!({
+        "run": format!("{} env TOK", helper()),
+        "env": {"TOK": "${{ secrets.tok }}"}
+    });
+    let serde_json::Value::Object(map) = args.clone() else {
+        unreachable!()
+    };
+    let pending = engine
+        .call_tool(&r, "fetch", &lease, "shell", "run", map.clone())
+        .unwrap();
+    // One call at a time, and the step cannot end while it runs.
+    let second = engine.call_tool(&r, "fetch", &lease, "shell", "run", map);
+    assert!(
+        matches!(&second, Err(e) if e.to_string().contains("still running")),
+        "{second:?}"
+    );
+    let done = engine.complete_step(&r, "fetch", &lease, Default::default());
+    assert!(done.is_err(), "{done:?}");
+    let ended = engine.next_call_ended().await;
+    engine.on_call_ended(ended);
+    let answer = pending.await.unwrap();
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.outputs["stdout"], "***");
+    assert_eq!(answer.output_file.as_deref(), Some("fetch.1.call-1.log"));
+
+    // An http call the plan does not have: the step waits for a person.
+    let request = json!({
+        "url": echo,
+        "headers": {"authorization": "Bearer ${{ secrets.tok }}"}
+    });
+    let asked = call(&mut engine, &r, &lease, "http", "request", request.clone()).await;
+    assert!(
+        matches!(&asked, Err(Error::CallRefused(m)) if m.contains("waits for a person")),
+        "{asked:?}"
+    );
+    assert!(matches!(
+        step_status(&engine, run, "fetch"),
+        StepStatus::Waiting {
+            reason: WaitReason::NeedsApproval,
+            ..
+        }
+    ));
+    let waiting = call(&mut engine, &r, &lease, "http", "request", request.clone()).await;
+    assert!(
+        matches!(&waiting, Err(e) if e.to_string().contains("plan extension")),
+        "{waiting:?}"
+    );
+    engine.command(&r, approve).unwrap();
+    assert_eq!(step_status(&engine, run, "fetch"), StepStatus::Running);
+    let answer = call(&mut engine, &r, &lease, "http", "request", request)
+        .await
+        .unwrap();
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.outputs["json"]["authorization"], "Bearer ***");
+    let got = server.wait_for(1).await;
+    assert_eq!(got[0].header("authorization"), Some("Bearer s3cret-value"));
+
+    // Outside the capabilities, or with wrong arguments: refused at once.
+    let far = call(
+        &mut engine,
+        &r,
+        &lease,
+        "http",
+        "request",
+        json!({"url": "http://far.example/x"}),
+    )
+    .await;
+    assert!(
+        matches!(&far, Err(Error::CallRefused(m)) if m.contains("not in the capabilities' `hosts`")),
+        "{far:?}"
+    );
+    let wrong = call(
+        &mut engine,
+        &r,
+        &lease,
+        "shell",
+        "run",
+        json!({"run": "x", "shell": true}),
+    )
+    .await;
+    assert!(
+        matches!(&wrong, Err(Error::CallRefused(m)) if m.contains("`shell` is not an argument")),
+        "{wrong:?}"
+    );
+    let notify = call(&mut engine, &r, &lease, "notify", "send", json!({})).await;
+    assert!(
+        matches!(&notify, Err(Error::CallRefused(m)) if m.contains("not in the step's capabilities")),
+        "{notify:?}"
+    );
+    assert_eq!(step_status(&engine, run, "fetch"), StepStatus::Running);
+    engine
+        .complete_step(&r, "fetch", &lease, Default::default())
+        .unwrap();
+    assert_eq!(engine.open_runs().count(), 0);
+
+    let scan = w.scan();
+    let stored = &scan.runs[0];
+    let (_, state) = views::run_state(stored).unwrap();
+    assert_eq!(state.status(), RunStatus::Succeeded);
+    let plan = &state.step("fetch").unwrap().plan;
+    assert_eq!(
+        plan.as_ref().unwrap()["calls"][1],
+        json!({"plugin": "http", "tool": "request", "hosts": ["127.0.0.1"]})
+    );
+    let types: Vec<&str> = stored
+        .log
+        .events
+        .iter()
+        .map(|r| r.event.type_name())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "run_started",
+            "step_waiting",
+            "step_claimed",
+            "plan_submitted",
+            "step_waiting",
+            "approved",
+            "step_started",
+            "tool_called",
+            "tool_called",
+            "step_waiting",
+            "approved",
+            "tool_called",
+            "tool_called",
+            "tool_called",
+            "tool_called",
+            "step_succeeded",
+            "run_succeeded"
+        ]
+    );
+    let called: Vec<(&str, ToolCallStatus, Option<&str>)> = stored
+        .log
+        .events
+        .iter()
+        .filter_map(|r| match &r.event {
+            Event::ToolCalled {
+                plugin,
+                status,
+                output_file,
+                ..
+            } => Some((plugin.as_str(), *status, output_file.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        called,
+        [
+            ("shell", ToolCallStatus::Ok, Some("fetch.1.call-1.log")),
+            ("http", ToolCallStatus::Denied, None),
+            ("http", ToolCallStatus::Ok, Some("fetch.1.call-3.log")),
+            ("http", ToolCallStatus::Denied, None),
+            ("shell", ToolCallStatus::Error, None),
+            ("notify", ToolCallStatus::Denied, None),
+        ]
+    );
+    let log = std::fs::read_to_string(&stored.path).unwrap();
+    assert!(log.contains("Bearer ${{ secrets.tok }}"), "{log}");
+    let sidecar = stored.path.with_extension("d");
+    for name in ["fetch.1.call-1.log", "fetch.1.call-3.log"] {
+        let out = std::fs::read_to_string(sidecar.join(name)).unwrap();
+        assert!(!out.contains("s3cret"), "{out}");
+    }
+    assert!(!log.contains("s3cret"), "{log}");
     assert!(engine.problems().is_empty(), "{:?}", engine.problems());
 }

@@ -43,7 +43,7 @@ When the daemon is not running (ADR-017):
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step`, `call_tool` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
@@ -116,7 +116,7 @@ An agent client usually starts it from a folder of its own, so the client's conf
 | `claim_step` | Claim one step; returns a lease |
 | `heartbeat` | Extend the lease (default every 1 min, lease 5 min) |
 | `submit_plan` | Submit the plan for approval (ADR-004) |
-| `call_tool` | `run`, `step`, `lease`, `plugin`, `tool`, `args`: call a Thymbra plugin within the approved plan. Checked against the lease, plan and capabilities; secrets injected by the core; logged as `tool_called` (ADR-018) |
+| `call_tool` | `run`, `step`, `lease`, `plugin`, `tool`, `args`: call a built-in Thymbra plugin within the approved plan. Checked against the lease, plan and capabilities; secrets injected by the core; logged as `tool_called` (ADR-018; *`call_tool`*) |
 | `report_progress` | Ratio + message (live only) |
 | `complete_step` | Finish with `outputs` |
 | `fail_step` | Finish with a reason (`step_failed`, `reason: agent_failed`) |
@@ -126,23 +126,49 @@ An agent client usually starts it from a folder of its own, so the client's conf
 Each tool is the daemon method with the same name, and its arguments are that method's `params`:
 
 - `list_procedures`; `get_procedure`: `id`, answered with the procedure as `list_procedures` gives it and `source`, its file as written. `list_runs`: `procedure`, `status`, both optional. `get_run`: `run`. `start_run`: `procedure`, `inputs` (values as text).
-- `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`.
+- `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`, `call_tool` `plugin`, `tool` and `args` (*`call_tool`*).
 - An argument that is not in the tool's input schema is refused. `agent` in the log is the name in the client's `clientInfo` (from `initialize`, or from each request in protocol versions without it), `agent` when it gives none; `claim_step` has no argument for it.
 - Results are structured content, always an object: a list comes as `procedures`, `runs` or `steps`, and a call that answers nothing gives `{"ok": true}`. The server's `instructions` describe the flow below.
-- A call that is refused (bad arguments, a lease that ended, a plan that does not fit) is a tool result with `isError: true` and the reason as its text, so the agent can read it and try again. An unknown tool is a protocol error.
+- A call that is refused (bad arguments, a lease that ended, a plan that does not fit, a `call_tool` call that is not allowed) is a tool result with `isError: true` and the reason as its text, so the agent can read it and try again. A `call_tool` call that ran but failed is a tool result with `isError: true` too, with its result as structured content. An unknown tool is a protocol error.
 - `report_progress` is live only, like an external plugin's progress: the `progress` event of local HTTP (*Live view*), with the message masked; nothing is logged.
 - When the connection to the daemon breaks, that call fails and says so, and the next call connects again, starting the daemon if needed. The failed call is not sent again: the daemon may have done it.
 
 The flow of an agent step (ADR-012, ADR-004):
 
 - `claim_step` takes a step that waits with `needs_agent` and gives the agent its own lease: a random token that is never written down, sent with each later call. It also gives the time the lease ends, how often to send `heartbeat`, the task (the step's description with `${{ … }}` filled in) and the step's capabilities. `agent` in the log is the client's name.
-- A lease that gets no `heartbeat` within `claim_lease` ends (`claim_expired`); then the interrupted-step rule applies (`docs/spec/run-log.md`). While a person decides about the plan, the lease does not run out; it starts again from the decision.
+- A lease that gets no `heartbeat` within `claim_lease` ends (`claim_expired`); then the interrupted-step rule applies (`docs/spec/run-log.md`). While a person decides about the plan or a plan extension, the lease does not run out; it starts again from the decision. Neither does it while a `call_tool` call runs; it starts again when the call ends.
 - One plan at a time. It must fit the step's capabilities (*Plan format*); one that does not is refused with the reasons, nothing is written, and the agent may send another. `submit_plan` answers whether it was approved at once (a stored `once` plan covered it); otherwise it waits for `approve` / `reject`.
 - After a rejected plan the claim goes on, with a new lease: the step shows as claimed again, and the agent may submit another plan. A person who wants none can cancel the run.
-- `complete_step` needs an approved plan; `fail_step` works at any time.
+- `complete_step` needs an approved plan and no `call_tool` call running; `fail_step` works at any time.
 - When the daemon restarts, every claim ends: the agent cannot show its lease to the new daemon.
 
 Tools never return secret values. Tool annotations declare `readOnlyHint` accurately.
+
+### `call_tool`
+
+The agent's way to a Thymbra plugin during its step (ADR-018). In this version it reaches the built-in plugins only; an external plugin is refused. `args` are those of a step of the plugin (`docs/spec/procedure-format.md`):
+
+| `plugin` | `tool` | `args` |
+| --- | --- | --- |
+| `shell` | `run` | `run`, the command line (split into arguments, no shell), and `env`. `shell: true` is not available: its command could not be checked against the plan |
+| `http` | `request` | `method`, `url`, `headers`, `body` |
+| `notify` | `send` | `message`, `title`, `to` |
+| `git` | `commit`, `push` | `with` of a git step without `action`: the tool is the action |
+
+`${{ inputs.… }}`, `${{ steps.… }}` and `${{ run.… }}` are filled in as in a step. `${{ secrets.<name> }}` only for a secret in the agent step's `secrets`, and only where the plugin takes one (ADR-015): shell `env`, git `token`, anywhere in http, nowhere in notify. The agent never sees a value: secrets are read at each call and masked in its answer, the log and the call's output file.
+
+A call is checked in this order; the first that fails refuses it:
+
+1. The lease holds the step, its plan is approved, the step is `running` and no other call of the step runs. Otherwise the call is refused and nothing is logged.
+2. The plugin is in the step's capabilities' `plugins`. Otherwise `tool_called` with `status: denied`.
+3. The tool is the plugin's, the arguments have its shape and secrets are only where it takes them. Otherwise `tool_called` with `status: error`.
+4. What the call needs from the plan: for shell its program, the first word of `run` with `${{ … }}` filled in, as `command`; for http the URL's host; for git the repository (`repo` as written, else the workspace folder) in `paths.write`; for notify only the call. That must fit the capabilities, as a plan must (*Plan format*); otherwise `status: denied`.
+5. The approved plan must cover it, as a stored `once` plan covers a new one. Otherwise the call is logged with `status: denied` and the step waits with `what: plan_extension`, its `extension` a plan of what the call needs. A person decides with `approve` or `reject`, which `show` prints and explains as for a plan; either way the step is `running` again. An approved extension is added to the plan; with `plan_approval: once` the extended plan becomes the stored one. A rejected one leaves the plan as it was and is not remembered. The agent calls again: an approved call passes, a rejected one asks again. The lease does not run out while the step waits.
+6. The plugin's own checks, with the plan as its limits: http reaches only the plan's hosts (redirects too); git's repository must lie inside the plan's `paths.write`. Otherwise `status: error`.
+
+Then the call runs as a step of the plugin would, with the agent step's secrets and `defaults.plugin_timeout`, but not past the agent step's timeout. Its output file is `<step>.<attempt>.call-<n>.log` in the run's sidecar folder, `n` its number among the step's `tool_called` events, from 1 (refused calls that were logged count too). While it runs, the lease does not run out (the step's timeout still counts), and another call or `complete_step` is refused; `fail_step`, cancelling the run and the step's timeout stop it. When it ends it is logged as `tool_called` with `args` as the agent sent them (`${{ … }}` not filled in), `status` `ok` or `error`, `duration_ms`, `message` and `output_file`, and the agent gets `status`, `outputs` (the plugin's, masked), `message` and `output_file`.
+
+As for a plan, approving an extension covers only what Thymbra does: a `shell` call runs with the user's permissions, and `read` / `write` are not enforced for it.
 
 ### Plan format (`submit_plan`)
 

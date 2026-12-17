@@ -1641,3 +1641,228 @@ fn the_task_text_gets_the_run_values() {
         "{task:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Agents' calls (ADR-018)
+
+/// A call of `restic snapshots` with `status`.
+fn call(status: runlog::ToolCallStatus) -> ToolCallRecord {
+    ToolCallRecord {
+        plugin: "shell".into(),
+        tool: "run".into(),
+        args: json!({"run": "restic snapshots"}),
+        status,
+        duration_ms: 5,
+        message: None,
+        output_file: None,
+    }
+}
+
+/// What a call of `rclone` needs beyond [`restic`].
+fn rclone() -> Plan {
+    plan(json!({
+        "summary": "One more call: run `rclone`",
+        "calls": [{"plugin": "shell", "tool": "run", "command": "rclone"}]
+    }))
+}
+
+fn denied() -> ToolCallRecord {
+    ToolCallRecord {
+        message: Some("not in the plan".into()),
+        ..call(runlog::ToolCallStatus::Denied)
+    }
+}
+
+#[test]
+fn a_call_holds_the_lease_while_it_runs() {
+    let (mut run, _) = Run::start(&agent_src("", "timeout: 1h\n"));
+    run.claim(at(0), LEASE).unwrap();
+    let e = run.m.call_grant(at(1), "g", LEASE).unwrap_err();
+    assert!(e.to_string().contains("no approved plan"), "{e}");
+    run.submit(at(0), &restic(), None).unwrap();
+    run.handle(at(0), approve("g")).unwrap();
+
+    let grant = run.m.call_grant(at(10), "g", LEASE).unwrap();
+    assert_eq!((grant.attempt, grant.number), (1, 1));
+    assert_eq!(grant.plan, restic());
+    assert_eq!(grant.deadline, at(3600));
+    assert!(run.m.call_grant(at(10), "g", "someone-else").is_err());
+    run.m.start_call("g");
+
+    // One call at a time, and the step cannot end meanwhile.
+    let e = run.m.call_grant(at(11), "g", LEASE).unwrap_err();
+    assert!(e.to_string().contains("still running"), "{e}");
+    let e = run.complete(at(11), Values::new()).unwrap_err();
+    assert!(e.to_string().contains("still running"), "{e}");
+
+    // The agent waits for the call and sends no heartbeat: the lease does
+    // not run out, the timeout still counts.
+    assert_eq!(run.m.next_wake(), Some(at(3600)));
+    assert_eq!(run.tick(at(600)), []);
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    let ok = call(runlog::ToolCallStatus::Ok);
+    run.m.end_call(&mut run.log, at(600), "g", ok).unwrap();
+    // The lease starts again when the call ends.
+    assert_eq!(run.m.next_wake(), Some(at(900)));
+    assert_eq!(run.m.state().step("g").unwrap().calls, 1);
+    assert_eq!(run.m.call_grant(at(601), "g", LEASE).unwrap().number, 2);
+    assert_eq!(run.types().last().unwrap(), "tool_called");
+
+    run.complete(at(610), Values::new()).unwrap();
+    assert_eq!(*run.step("g"), StepStatus::Succeeded);
+    run.assert_replays();
+}
+
+#[test]
+fn a_denied_call_is_logged_and_the_step_runs_on() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    run.m.deny_call(&mut run.log, at(5), "g", denied()).unwrap();
+    let last = &run.log.records.last().unwrap().event;
+    assert!(
+        matches!(last, Event::ToolCalled { status: runlog::ToolCallStatus::Denied, message: Some(m), .. } if m == "not in the plan"),
+        "{last:?}"
+    );
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    assert_eq!(run.m.call_grant(at(6), "g", LEASE).unwrap().number, 2);
+    run.assert_replays();
+}
+
+#[test]
+fn an_approved_plan_extension_widens_the_plan() {
+    let (mut run, _) = Run::start(&agent_src("plan_approval: once\n", "timeout: 1h\n"));
+    run.claim(at(0), LEASE).unwrap();
+    run.submit(at(0), &restic(), None).unwrap();
+    // The plan's own approval is kept for the next runs.
+    assert_eq!(run.handle(at(0), approve("g")).unwrap().len(), 1);
+
+    let effects = run
+        .m
+        .ask_extension(&mut run.log, at(60), "g", denied(), &rclone())
+        .unwrap();
+    let what = Some(ApprovalSubject::PlanExtension);
+    assert_eq!(effects, [waiting("g", WaitReason::NeedsApproval, what)]);
+    assert_eq!(
+        *run.step("g"),
+        StepStatus::Waiting {
+            reason: WaitReason::NeedsApproval,
+            what
+        }
+    );
+    let st = run.m.state().step("g").unwrap();
+    assert_eq!(st.extension, Some(rclone().to_value()));
+    assert_eq!(st.agent.as_deref(), Some("claude"));
+
+    // Calls wait too; so do the lease and the timeout.
+    let e = run.m.call_grant(at(61), "g", LEASE).unwrap_err();
+    assert!(e.to_string().contains("plan extension"), "{e}");
+    assert_eq!(run.m.next_wake(), None);
+    assert_eq!(run.tick(at(900)), []);
+
+    // Approved: the plan grows, and with `once` the wider plan is kept.
+    let wider = restic().extended(&rclone());
+    assert_eq!(wider.calls.len(), 2);
+    assert_eq!(
+        run.handle(at(1000), approve("g")).unwrap(),
+        [Effect::RememberPlan {
+            step: "g".into(),
+            plan: wider.clone()
+        }]
+    );
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    let st = run.m.state().step("g").unwrap();
+    assert_eq!(st.plan, Some(wider.to_value()));
+    assert_eq!(st.extension, None);
+    assert_eq!(run.m.call_grant(at(1001), "g", LEASE).unwrap().plan, wider);
+    let types = run.types();
+    assert_eq!(
+        &types[types.len() - 3..],
+        ["tool_called", "step_waiting", "approved"]
+    );
+    // The lease starts again at the decision; the timeout moved by the wait.
+    assert_eq!(run.m.next_wake(), Some(at(1300)));
+    run.m.heartbeat(at(1200), "g", LEASE).unwrap();
+    assert_eq!(run.m.next_wake(), Some(at(1500)));
+    run.assert_replays();
+}
+
+#[test]
+fn a_rejected_plan_extension_leaves_the_plan() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    run.m
+        .ask_extension(&mut run.log, at(10), "g", denied(), &rclone())
+        .unwrap();
+    let reject = Command::Reject {
+        step: "g".into(),
+        by: Actor::Cli,
+    };
+    assert_eq!(run.handle(at(20), reject).unwrap(), []);
+    assert_eq!(*run.step("g"), StepStatus::Running);
+    let st = run.m.state().step("g").unwrap();
+    assert_eq!(st.plan, Some(restic().to_value()));
+    assert_eq!(st.extension, None);
+    assert_eq!(run.m.call_grant(at(21), "g", LEASE).unwrap().plan, restic());
+    run.assert_replays();
+}
+
+#[test]
+fn ending_the_step_stops_its_call() {
+    let kill = Effect::Kill { step: "g".into() };
+
+    // The agent gives up.
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    run.m.call_grant(at(1), "g", LEASE).unwrap();
+    run.m.start_call("g");
+    let effects = run
+        .m
+        .agent_fail(&mut run.log, at(10), "g", LEASE, "no".into())
+        .unwrap();
+    assert!(effects.contains(&kill), "{effects:?}");
+
+    // The run is cancelled; the call's late end is not logged.
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    run.m.call_grant(at(1), "g", LEASE).unwrap();
+    run.m.start_call("g");
+    let cancel = Command::Cancel { by: Actor::Cli };
+    assert!(run.handle(at(5), cancel).unwrap().contains(&kill));
+    let late = call(runlog::ToolCallStatus::Error);
+    assert!(run.m.end_call(&mut run.log, at(6), "g", late).is_err());
+    assert_eq!(run.types().last().unwrap(), "run_cancelled");
+
+    // The step times out; the killed call is still logged with it.
+    let (mut run, _) = Run::start(&agent_src("", "timeout: 10m\non_failure: continue\n"));
+    run.started_with(at(0), &restic());
+    run.m.call_grant(at(1), "g", LEASE).unwrap();
+    run.m.start_call("g");
+    let effects = run.tick(at(600));
+    assert!(effects.contains(&kill), "{effects:?}");
+    assert_eq!(*run.step("g"), StepStatus::Failed(FailReason::Timeout));
+    let late = call(runlog::ToolCallStatus::Error);
+    run.m.end_call(&mut run.log, at(601), "g", late).unwrap();
+    assert_eq!(run.types().last().unwrap(), "tool_called");
+    run.assert_replays();
+}
+
+#[test]
+fn a_restart_ends_a_claim_that_waits_for_an_extension() {
+    let (mut run, _) = Run::start(&agent_src("", ""));
+    run.started_with(at(0), &restic());
+    run.m
+        .ask_extension(&mut run.log, at(10), "g", denied(), &rclone())
+        .unwrap();
+    let events = run.log.records.clone();
+    let (m, _) =
+        RunMachine::resume(run.setup.clone(), &events, &mut run.log, at(60), true).unwrap();
+    // Its plan has a shell call: not idempotent, so a person decides.
+    assert_eq!(
+        m.state().step("g").unwrap().status,
+        StepStatus::Waiting {
+            reason: WaitReason::Interrupted,
+            what: None
+        }
+    );
+    assert_eq!(m.state().step("g").unwrap().extension, None);
+}

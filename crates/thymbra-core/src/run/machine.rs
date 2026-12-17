@@ -53,7 +53,7 @@ use crate::procedure::{
 };
 use crate::runlog::{
     Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, Resolution, RunHeader,
-    SkipReason, Values, WaitReason, WriteError,
+    SkipReason, ToolCallStatus, Values, WaitReason, WriteError,
 };
 use crate::workspace::{AgentsSection, Defaults};
 
@@ -225,6 +225,39 @@ struct Lease {
     /// `agent_timeout`, counted from the claim; moved later by the time the
     /// step waited for a person.
     deadline: Timestamp,
+    /// A `call_tool` call of the step runs (ADR-018). The agent waits for
+    /// it and cannot send heartbeats meanwhile, so the lease does not run
+    /// out; the timeout still counts.
+    calling: bool,
+}
+
+/// What an agent's call may use, once [`RunMachine::call_grant`] let it
+/// through (ADR-018).
+#[derive(Debug, Clone)]
+pub struct CallGrant {
+    /// The claim's attempt: the call's output file is named after it.
+    pub attempt: u32,
+    /// The approved plan, extensions included.
+    pub plan: Plan,
+    /// The step's capabilities: no plan extension may go beyond them.
+    pub capabilities: Capabilities,
+    /// The step times out here; a call may not run longer.
+    pub deadline: Timestamp,
+    /// The call's number in the step, from 1.
+    pub number: u32,
+}
+
+/// One `call_tool` call as the log keeps it (`tool_called`, ADR-018).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallRecord {
+    pub plugin: String,
+    pub tool: String,
+    /// As the agent sent them.
+    pub args: serde_json::Value,
+    pub status: ToolCallStatus,
+    pub duration_ms: u64,
+    pub message: Option<String>,
+    pub output_file: Option<String>,
 }
 
 /// One run's state machine.
@@ -577,6 +610,7 @@ impl RunMachine {
                 attempt,
                 until,
                 deadline: add(now, timeout),
+                calling: false,
             },
         );
         Ok((until, self.drain()))
@@ -598,6 +632,137 @@ impl RunMachine {
             l.until = until;
         }
         Ok(until)
+    }
+
+    /// Whether the agent that sends `token` may make a `call_tool` call on
+    /// `id` now (ADR-018): it holds the step, its plan is approved and no
+    /// other call of the step runs. Changes nothing; the caller checks the
+    /// call against the plan, then [`RunMachine::start_call`],
+    /// [`RunMachine::deny_call`] or [`RunMachine::ask_extension`].
+    pub fn call_grant(&self, now: Timestamp, id: &str, token: &str) -> Result<CallGrant> {
+        let lease = self.lease(id, token, now)?;
+        let st = &self.state.steps[id];
+        match st.status {
+            StepStatus::Running => {}
+            StepStatus::Claimed { .. } => {
+                return Err(not_allowed(&format!(
+                    "step `{id}` has no approved plan yet: submit one first"
+                )));
+            }
+            StepStatus::Waiting {
+                what: Some(ApprovalSubject::PlanExtension),
+                ..
+            } => {
+                return Err(not_allowed(&format!(
+                    "a plan extension of step `{id}` waits for a person: call `get_run` until the step is `running` again"
+                )));
+            }
+            _ => {
+                return Err(not_allowed(&format!(
+                    "the plan of step `{id}` waits for a person's approval"
+                )));
+            }
+        }
+        if lease.calling {
+            return Err(not_allowed(&format!(
+                "another call of step `{id}` is still running: wait for its result"
+            )));
+        }
+        let plan = st
+            .plan
+            .clone()
+            .and_then(|v| Plan::from_value(v).ok())
+            .ok_or_else(|| not_allowed(&format!("internal: step `{id}` has no plan")))?;
+        Ok(CallGrant {
+            attempt: lease.attempt,
+            plan,
+            capabilities: self.step_capabilities(id).cloned().unwrap_or_default(),
+            deadline: lease.deadline,
+            number: st.calls + 1,
+        })
+    }
+
+    /// A call that [`RunMachine::call_grant`] let through starts: until
+    /// [`RunMachine::end_call`] the lease does not run out.
+    pub fn start_call(&mut self, id: &str) {
+        if let Some(l) = self.leases.get_mut(id) {
+            l.calling = true;
+        }
+    }
+
+    /// The call started with [`RunMachine::start_call`] ended: `tool_called`
+    /// is written, unless the run ended meanwhile, and the lease starts
+    /// again. The step may have ended too (a timeout, `fail_step`); the
+    /// call is still logged with it.
+    pub fn end_call(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        call: ToolCallRecord,
+    ) -> Result<()> {
+        let lease_time = self.agents.claim_lease;
+        if let Some(l) = self.leases.get_mut(id) {
+            l.calling = false;
+            l.until = add(now, lease_time);
+        }
+        if self.state.is_terminal() {
+            return Err(not_allowed("the run has already ended"));
+        }
+        self.emit(sink, now, tool_called(id, call))
+    }
+
+    /// Writes a call that was not made because it does not fit the step's
+    /// capabilities (`status: denied`). The step runs on.
+    pub fn deny_call(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        call: ToolCallRecord,
+    ) -> Result<()> {
+        self.emit(sink, now, tool_called(id, call))
+    }
+
+    /// The call fits the step's capabilities but not its plan: it is
+    /// written as denied, and the step waits for a person to approve
+    /// `extension`, what the call needs beyond the plan (ADR-018). Its
+    /// lease and timeout wait too. Approved, the plan grows and the agent
+    /// calls again; rejected, the plan stays as it is.
+    pub fn ask_extension(
+        &mut self,
+        sink: &mut dyn EventSink,
+        now: Timestamp,
+        id: &str,
+        call: ToolCallRecord,
+        extension: &Plan,
+    ) -> Result<Vec<Effect>> {
+        self.emit(sink, now, tool_called(id, call))?;
+        self.emit(
+            sink,
+            now,
+            Event::StepWaiting {
+                step: Some(id.into()),
+                reason: WaitReason::NeedsApproval,
+                what: Some(ApprovalSubject::PlanExtension),
+                outputs: None,
+                output_file: None,
+                extension: Some(extension.to_value()),
+            },
+        )?;
+        self.effects.push(Effect::Notify(Notice::Waiting {
+            step: Some(id.into()),
+            reason: WaitReason::NeedsApproval,
+            what: Some(ApprovalSubject::PlanExtension),
+        }));
+        Ok(self.drain())
+    }
+
+    /// Stops the call of `id` that runs, if one does: its step ended.
+    fn kill_call(&mut self, id: &str) {
+        if self.leases.get(id).is_some_and(|l| l.calling) {
+            self.effects.push(Effect::Kill { step: id.into() });
+        }
     }
 
     /// The agent that holds `id` submits its plan (ADR-004), one at a time:
@@ -678,6 +843,11 @@ impl RunMachine {
         outputs: Values,
     ) -> Result<Vec<Effect>> {
         let lease = self.lease(id, token, now)?;
+        if lease.calling {
+            return Err(not_allowed(&format!(
+                "a call of step `{id}` is still running: wait for its result"
+            )));
+        }
         match self.state.steps[id].status {
             StepStatus::Running => {}
             StepStatus::Claimed { .. } => {
@@ -726,6 +896,7 @@ impl RunMachine {
         message: String,
     ) -> Result<Vec<Effect>> {
         let lease = self.lease(id, token, now)?;
+        self.kill_call(id);
         self.leases.remove(id);
         let def = self.step_def(id).clone();
         self.record_failure(
@@ -779,6 +950,7 @@ impl RunMachine {
                 continue;
             }
             if lease.deadline <= now {
+                self.kill_call(&id);
                 self.leases.remove(&id);
                 let timeout = self
                     .attempt_timeout(&id)
@@ -787,7 +959,7 @@ impl RunMachine {
                 let def = self.step_def(&id).clone();
                 let message = format!("the agent did not finish within {timeout}");
                 self.record_failure(sink, now, &def, lease.attempt, FailReason::Timeout, message)?;
-            } else if lease.until <= now {
+            } else if lease.until <= now && !lease.calling {
                 self.expire(sink, now, &id)?;
             }
         }
@@ -860,7 +1032,12 @@ impl RunMachine {
             }
         }
         for (id, lease) in &self.leases {
-            if self.waiting_on_person(id).is_none() {
+            if self.waiting_on_person(id).is_some() {
+                continue;
+            }
+            if lease.calling {
+                times.push(lease.deadline);
+            } else {
                 times.push(lease.until.min(lease.deadline));
             }
         }
@@ -888,6 +1065,7 @@ impl RunMachine {
                     what: Some(ApprovalSubject::Procedure),
                     outputs: None,
                     output_file: None,
+                    extension: None,
                 },
             )?;
             self.effects.push(Effect::Notify(Notice::Waiting {
@@ -1289,9 +1467,31 @@ impl RunMachine {
                     },
                 )
             }
-            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => Err(not_allowed(
-                "plan extensions arrive with `call_tool` (implementation step 8c)",
-            )),
+            // The plan grows by the extension and the step runs on; the
+            // agent calls again.
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => {
+                self.held_attempt(id)?;
+                self.restart_lease(id, now);
+                self.emit(
+                    sink,
+                    now,
+                    Event::Approved {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::PlanExtension,
+                        by,
+                    },
+                )?;
+                if self.procedure.plan_approval == PlanApproval::Once {
+                    let plan = self.state.steps[id].plan.clone();
+                    if let Some(plan) = plan.and_then(|v| Plan::from_value(v).ok()) {
+                        self.effects.push(Effect::RememberPlan {
+                            step: id.into(),
+                            plan,
+                        });
+                    }
+                }
+                Ok(())
+            }
             _ => Err(not_allowed(&format!(
                 "step `{id}` is not waiting for an approval"
             ))),
@@ -1381,9 +1581,20 @@ impl RunMachine {
                     },
                 )
             }
-            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => Err(not_allowed(
-                "plan extensions arrive with `call_tool` (implementation step 8c)",
-            )),
+            // The step runs on with the plan it had.
+            (WaitReason::NeedsApproval, Some(ApprovalSubject::PlanExtension)) => {
+                self.held_attempt(id)?;
+                self.restart_lease(id, now);
+                self.emit(
+                    sink,
+                    now,
+                    Event::Rejected {
+                        step: Some(id.into()),
+                        what: ApprovalSubject::PlanExtension,
+                        by,
+                    },
+                )
+            }
             _ => Err(not_allowed(&format!(
                 "step `{id}` is not waiting for an approval"
             ))),
@@ -1515,6 +1726,10 @@ impl RunMachine {
             })
             .map(|(id, s)| (id.clone(), s.attempt))
             .collect();
+        let ids: Vec<String> = self.leases.keys().cloned().collect();
+        for id in ids {
+            self.kill_call(&id);
+        }
         self.leases.clear();
         for (id, attempt) in running {
             if self.step_def(&id).executor.plugin_id().is_some() {
@@ -1596,6 +1811,7 @@ impl RunMachine {
                 what,
                 outputs,
                 output_file,
+                extension: None,
             },
         )?;
         self.effects.push(Effect::Notify(Notice::Waiting {
@@ -1834,5 +2050,19 @@ fn actor_name(by: Actor) -> &'static str {
         Actor::Cli => "cli",
         Actor::Http => "http",
         Actor::Stored => "stored",
+    }
+}
+
+/// The `tool_called` event of `call` on step `id`.
+fn tool_called(id: &str, call: ToolCallRecord) -> Event {
+    Event::ToolCalled {
+        step: id.into(),
+        plugin: call.plugin,
+        tool: call.tool,
+        args: call.args,
+        status: call.status,
+        duration_ms: call.duration_ms,
+        message: call.message,
+        output_file: call.output_file,
     }
 }

@@ -39,7 +39,7 @@ use crate::http;
 use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
-    PlanInfo, Request, Response, Started, TrustedPlugin, VERSION, code,
+    PlanInfo, Request, Response, Started, ToolResult, TrustedPlugin, VERSION, code,
 };
 use crate::read;
 
@@ -134,7 +134,8 @@ impl From<engine::Error> for Failure {
             E::Find(FindError::NotFound(_)) | E::UnknownProcedure(_) => FailureKind::NotFound,
             E::Find(FindError::Ambiguous(_))
             | E::Input(_)
-            | E::Run(run::EngineError::BadPlan(_)) => FailureKind::BadRequest,
+            | E::Run(run::EngineError::BadPlan(_))
+            | E::CallRefused(_) => FailureKind::BadRequest,
             E::Run(run::EngineError::NotAllowed(_) | run::EngineError::Stale { .. })
             | E::Ended(_)
             | E::NotStarted(_) => FailureKind::Conflict,
@@ -587,7 +588,9 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
 
 /// Requests that change something: carried out by the engine, one at a time.
 async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Failure> {
-    let stopping = || Failure::new(FailureKind::Internal, "the daemon is stopping");
+    if let Call::CallTool { .. } = call {
+        return call_tool(call, shared).await;
+    }
     let (tx, rx) = oneshot::channel();
     let status = StatusFacts {
         started: shared.started,
@@ -599,6 +602,40 @@ async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Fail
     });
     shared.jobs.send(job).await.map_err(|_| stopping())?;
     rx.await.map_err(|_| stopping())?
+}
+
+fn stopping() -> Failure {
+    Failure::new(FailureKind::Internal, "the daemon is stopping")
+}
+
+/// `call_tool` (ADR-018): the engine checks the call and starts it; the
+/// answer comes when the call ends. The engine goes on with other requests
+/// meanwhile.
+async fn call_tool(call: Call, shared: &Shared) -> Result<Value, Failure> {
+    let Call::CallTool {
+        run,
+        step,
+        lease,
+        plugin,
+        tool,
+        args,
+    } = call
+    else {
+        unreachable!("only `call_tool` comes here")
+    };
+    let (tx, rx) = oneshot::channel();
+    let job: Job = Box::new(move |engine: &mut Engine| {
+        let _ = tx.send(engine.call_tool(&run, &step, &lease, &plugin, &tool, args));
+    });
+    shared.jobs.send(job).await.map_err(|_| stopping())?;
+    let answer = rx.await.map_err(|_| stopping())??;
+    let a = answer.await.map_err(|_| stopping())?;
+    Ok(to_value(&ToolResult {
+        status: if a.ok { "ok" } else { "error" }.into(),
+        outputs: a.outputs,
+        message: a.message,
+        output_file: a.output_file,
+    }))
 }
 
 /// What `status` tells besides the engine's own state.
