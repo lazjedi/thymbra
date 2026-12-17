@@ -39,7 +39,8 @@ use crate::http;
 use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
-    PlanInfo, Request, Response, Started, ToolResult, TrustedPlugin, VERSION, code,
+    PlanInfo, PluginTool, PluginTools, Request, Response, Started, ToolResult, TrustedPlugin,
+    VERSION, code,
 };
 use crate::read;
 
@@ -588,8 +589,10 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
 
 /// Requests that change something: carried out by the engine, one at a time.
 async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Failure> {
-    if let Call::CallTool { .. } = call {
-        return call_tool(call, shared).await;
+    match call {
+        Call::CallTool { .. } => return call_tool(call, shared).await,
+        Call::ListPluginTools { .. } => return list_plugin_tools(call, shared).await,
+        _ => {}
     }
     let (tx, rx) = oneshot::channel();
     let status = StatusFacts {
@@ -606,6 +609,40 @@ async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Fail
 
 fn stopping() -> Failure {
     Failure::new(FailureKind::Internal, "the daemon is stopping")
+}
+
+/// `list_plugin_tools` (ADR-018): like `call_tool`, the answer may come
+/// once an external plugin's server has started.
+async fn list_plugin_tools(call: Call, shared: &Shared) -> Result<Value, Failure> {
+    let Call::ListPluginTools {
+        run,
+        step,
+        lease,
+        plugin,
+    } = call
+    else {
+        unreachable!("only `list_plugin_tools` comes here")
+    };
+    let (tx, rx) = oneshot::channel();
+    let job: Job = Box::new(move |engine: &mut Engine| {
+        let _ = tx.send(engine.list_plugin_tools(&run, &step, &lease, &plugin));
+    });
+    shared.jobs.send(job).await.map_err(|_| stopping())?;
+    let answer = rx.await.map_err(|_| stopping())??;
+    let tools = answer
+        .await
+        .map_err(|_| stopping())?
+        .map_err(|why| Failure::new(FailureKind::Conflict, why))?;
+    let tools = tools
+        .into_iter()
+        .map(|t| PluginTool {
+            name: t.name,
+            description: t.description,
+            input_schema: t.input_schema,
+            read_only: t.read_only,
+        })
+        .collect();
+    Ok(to_value(&PluginTools { tools }))
 }
 
 /// `call_tool` (ADR-018): the engine checks the call and starts it; the

@@ -126,8 +126,11 @@ fn mcp(launch: &[String]) {
         tool("stderr", false),
         tool("hang", false),
         tool("tree", false),
+        tool("count", true),
     ]);
     let text = |t: &str| json!([{"type": "text", "text": t}]);
+    // `count`: how many times this server process was called with it.
+    let mut count = 0u64;
 
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
@@ -154,6 +157,10 @@ fn mcp(launch: &[String]) {
                 let num = |k: &str| a.get(k).and_then(Value::as_u64).unwrap_or(0);
                 match params["name"].as_str().unwrap_or_default() {
                     "echo" => ok(json!({"content": text("echoed"), "structuredContent": a})),
+                    "count" => {
+                        count += 1;
+                        ok(json!({"content": [], "structuredContent": {"count": count}}))
+                    }
                     "text" => ok(json!({"content": text("hello\nworld")})),
                     "fail" | "flaky" => ok(json!({"content": text("it broke"), "isError": true})),
                     "rpc-error" => err(-32602, "bad arguments"),

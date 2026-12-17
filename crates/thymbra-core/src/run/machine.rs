@@ -231,6 +231,16 @@ struct Lease {
     calling: bool,
 }
 
+/// What `list_plugin_tools` may use, once [`RunMachine::list_grant`] let
+/// it through (ADR-018).
+#[derive(Debug, Clone)]
+pub struct ListGrant {
+    pub attempt: u32,
+    /// The approved plan, if there is one: its paths limit a new server.
+    pub plan: Option<Plan>,
+    pub capabilities: Capabilities,
+}
+
 /// What an agent's call may use, once [`RunMachine::call_grant`] let it
 /// through (ADR-018).
 #[derive(Debug, Clone)]
@@ -275,6 +285,10 @@ pub struct RunMachine {
     /// External plugins' `readOnlyHint` for a step's tool, heard while the
     /// step ran ([`RunMachine::learn_read_only`]).
     read_only: HashMap<String, bool>,
+    /// External plugins' `readOnlyHint` for each tool, by plugin and tool,
+    /// as their servers listed them for agent steps
+    /// ([`RunMachine::learn_tool_read_only`]).
+    tool_read_only: HashMap<(String, String), bool>,
     trust: TrustCheck,
     agents: AgentsSection,
     /// The claimed agent steps' leases.
@@ -350,6 +364,7 @@ impl RunMachine {
             effects: Vec::new(),
             reminders: HashMap::new(),
             read_only: HashMap::new(),
+            tool_read_only: HashMap::new(),
             trust: setup.trust,
             agents: setup.agents,
             leases: HashMap::new(),
@@ -680,6 +695,56 @@ impl RunMachine {
             deadline: lease.deadline,
             number: st.calls + 1,
         })
+    }
+
+    /// Whether the agent that sends `token` may list a plugin's tools for
+    /// `id` now: it holds the step and no call of it runs. The plan need not
+    /// be approved yet: the agent lists tools to write it. Changes nothing;
+    /// [`RunMachine::start_call`] and [`RunMachine::end_listing`] go around
+    /// the listing.
+    pub fn list_grant(&self, now: Timestamp, id: &str, token: &str) -> Result<ListGrant> {
+        let lease = self.lease(id, token, now)?;
+        if lease.calling {
+            return Err(not_allowed(&format!(
+                "another call of step `{id}` is still running: wait for its result"
+            )));
+        }
+        let st = &self.state.steps[id];
+        let plan = st
+            .plan
+            .clone()
+            .filter(|_| st.plan_approved)
+            .and_then(|v| Plan::from_value(v).ok());
+        Ok(ListGrant {
+            attempt: lease.attempt,
+            plan,
+            capabilities: self.step_capabilities(id).cloned().unwrap_or_default(),
+        })
+    }
+
+    /// A listing ended: the lease starts again. Nothing is logged.
+    pub fn end_listing(&mut self, now: Timestamp, id: &str) {
+        let lease_time = self.agents.claim_lease;
+        if let Some(l) = self.leases.get_mut(id) {
+            l.calling = false;
+            l.until = add(now, lease_time);
+        }
+    }
+
+    /// Whether an agent holds step `id` now: an agent step's open plugin
+    /// servers live as long as this.
+    pub fn holds_lease(&self, id: &str) -> bool {
+        self.leases.contains_key(id)
+    }
+
+    /// What an external plugin's server said about its tool for an agent
+    /// step: its `readOnlyHint`, `None` when it gave none. A plan whose
+    /// calls all go to tools that only read makes `true` an agent step's
+    /// `idempotent` default (ADR-018). Kept in memory only, like
+    /// [`RunMachine::learn_read_only`].
+    pub fn learn_tool_read_only(&mut self, plugin: &str, tool: &str, read_only: Option<bool>) {
+        let key = (plugin.to_string(), tool.to_string());
+        self.tool_read_only.insert(key, read_only.unwrap_or(false));
     }
 
     /// A call that [`RunMachine::call_grant`] let through starts: until
@@ -1861,7 +1926,12 @@ impl RunMachine {
             return None;
         }
         let plan = Plan::from_value(st.plan.clone()?).ok()?;
-        Some(plan.read_only())
+        Some(plan.read_only(|c| {
+            self.tool_read_only
+                .get(&(c.plugin.clone(), c.tool.clone()))
+                .copied()
+                .unwrap_or(false)
+        }))
     }
 
     /// Step `id` of a run that has not ended, done by an agent.

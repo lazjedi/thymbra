@@ -29,6 +29,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use ulid::Ulid;
 
@@ -37,14 +38,15 @@ use crate::clock::Clock;
 use crate::duration::Duration;
 use crate::interp::Reference;
 use crate::mask::Masker;
+use crate::plugins::mcp::ToolInfo;
 use crate::plugins::output::{LiveLines, Output};
 use crate::plugins::shell::{self, PrepareError};
 use crate::plugins::trust::{TrustError, Trusted};
 use crate::plugins::{call, git, http, manifest, mcp, notify, webhook};
 use crate::procedure::{BUILTIN_PLUGINS, Capabilities, PlanApproval, Step};
 use crate::run::{
-    self, Command, Effect, InputError, Notice, Outcome, Plan, RunMachine, RunSetup, StepStatus,
-    ToolCallRecord, TrustCheck, new_header, resolve_inputs,
+    self, Command, Effect, InputError, Notice, Outcome, Plan, PlannedPaths, RunMachine, RunSetup,
+    StepStatus, ToolCallRecord, TrustCheck, new_header, resolve_inputs,
 };
 use crate::runlog::{
     Actor, ApprovalSubject, Event, EventRecord, EventSink, FailReason, RunLogWriter,
@@ -133,17 +135,69 @@ pub struct CallAnswer {
     pub output_file: Option<String>,
 }
 
-/// An agent's call that ended. Pass it to [`Engine::on_call_ended`], which
-/// logs it and answers the agent.
+/// What `list_plugin_tools` answers: the plugin's tools, or why they could
+/// not be listed.
+pub type ToolList = std::result::Result<Vec<ToolInfo>, String>;
+
+/// An agent's call, or listing of tools, that ended. Pass it to
+/// [`Engine::on_call_ended`], which logs a call and answers the agent.
 #[derive(Debug)]
 pub struct CallEnded {
     run_id: Ulid,
     step: String,
-    record: ToolCallRecord,
+    plugin: String,
+    /// `None` for a listing, which is not logged.
+    record: Option<ToolCallRecord>,
     outcome: Outcome,
     file_name: String,
-    reply: oneshot::Sender<CallAnswer>,
+    /// An external plugin's server, still open for the step's next calls.
+    kept: Option<Kept>,
+    /// The tools that server listed.
+    tools: Vec<ToolInfo>,
+    reply: Reply,
 }
+
+#[derive(Debug)]
+enum Reply {
+    Call(oneshot::Sender<CallAnswer>),
+    Tools(oneshot::Sender<ToolList>),
+}
+
+/// An external plugin's server kept open for an agent step's calls
+/// (ADR-018), with the plan's paths it was started with: when the plan's
+/// paths change, the next call starts a new server.
+#[derive(Debug)]
+struct Kept {
+    session: mcp::Session,
+    paths: PlannedPaths,
+}
+
+/// A call to an external plugin, or a listing of its tools, before it is
+/// prepared.
+struct External<'a> {
+    agent_step: &'a Step,
+    plugin: &'a str,
+    /// The call as a step of the plugin ([`call::as_step`]).
+    as_step: &'a Step,
+    /// The approved plan's paths: a new server's limits.
+    paths: PlannedPaths,
+    capabilities: &'a Capabilities,
+    attempt: u32,
+    file_name: &'a str,
+    timeout: std::time::Duration,
+}
+
+/// Which kept server: run, step and plugin.
+type SessionKey = (Ulid, String, String);
+
+/// What a call's work gives back.
+struct CallDone {
+    outcome: Outcome,
+    kept: Option<Kept>,
+    tools: Vec<ToolInfo>,
+}
+
+type CallWork = std::pin::Pin<Box<dyn Future<Output = CallDone> + Send>>;
 
 /// A step of an open run that waits for an agent (ADR-012).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,6 +385,9 @@ pub struct Engine {
     /// Agents' calls that ended (ADR-018).
     call_tx: mpsc::UnboundedSender<CallEnded>,
     call_rx: mpsc::UnboundedReceiver<CallEnded>,
+    /// External plugins' servers kept open for agent steps, between their
+    /// calls. Dropping one kills its process tree.
+    sessions: HashMap<SessionKey, Kept>,
     /// Ended runs whose auto-commit is running: their log takes a warning
     /// when it fails.
     committing: HashMap<Ulid, RunSink>,
@@ -387,6 +444,7 @@ impl Engine {
             git_rx,
             call_tx,
             call_rx,
+            sessions: HashMap::new(),
             committing: HashMap::new(),
             git_turn: Arc::new(tokio::sync::Mutex::new(())),
             events,
@@ -750,8 +808,8 @@ impl Engine {
         })
     }
 
-    /// The agent with `lease` calls `tool` of the built-in `plugin` with
-    /// `args` during agent step `step` (ADR-018). The call is checked
+    /// The agent with `lease` calls `tool` of `plugin` with `args` during
+    /// agent step `step` (ADR-018). The call is checked
     /// against the step's capabilities and its approved plan ([`call`]);
     /// one that the plan does not cover makes the step wait for a person to
     /// approve a plan extension. Every call past the lease is logged as
@@ -820,33 +878,60 @@ impl Engine {
             self.apply_effects(run_id, effects);
             return Err(Error::CallRefused(why));
         }
-        // Within the plan: its hosts and `write` paths are the call's limits.
-        let limits = Capabilities {
-            hosts: call::plan_hosts(&grant.plan),
-            write: grant.plan.paths.write.clone(),
-            ..grant.capabilities.clone()
-        };
         let as_step = call::as_step(&def, plugin, tool, &args);
         let file_name = format!("{step}.{}.call-{}.log", grant.attempt, grant.number);
         let left =
             std::time::Duration::try_from(grant.deadline.duration_since(now)).unwrap_or_default();
         let timeout = self.ws.config.defaults.plugin_timeout.as_std().min(left);
         let (kill, cancel) = oneshot::channel();
-        let work = match self.plugin_work(
-            run_id,
-            &as_step,
-            grant.attempt,
-            &file_name,
-            &limits,
-            timeout,
-            &secrets,
-            cancel,
-        ) {
-            Ok(w) => w,
-            Err(Outcome::Failed { message, .. }) => {
-                return self.refuse_call(run_id, step, record(Invalid, message));
+        let work: CallWork = if BUILTIN_PLUGINS.contains(&plugin) {
+            // Within the plan: its hosts and `write` paths are the call's limits.
+            let limits = Capabilities {
+                hosts: call::plan_hosts(&grant.plan),
+                write: grant.plan.paths.write.clone(),
+                ..grant.capabilities.clone()
+            };
+            let work = self.plugin_work(
+                run_id,
+                &as_step,
+                grant.attempt,
+                &file_name,
+                &limits,
+                timeout,
+                &secrets,
+                cancel,
+            );
+            match work {
+                Ok(w) => Box::pin(async move {
+                    let (outcome, _) = w.await;
+                    CallDone {
+                        outcome,
+                        kept: None,
+                        tools: Vec::new(),
+                    }
+                }),
+                Err(Outcome::Failed { message, .. }) => {
+                    return self.refuse_call(run_id, step, record(Invalid, message));
+                }
+                Err(Outcome::Succeeded { .. }) => unreachable!("an outcome at once is a failure"),
             }
-            Err(Outcome::Succeeded { .. }) => unreachable!("an outcome at once is a failure"),
+        } else {
+            let ext = External {
+                agent_step: &def,
+                plugin,
+                as_step: &as_step,
+                paths: grant.plan.paths.clone(),
+                capabilities: &grant.capabilities,
+                attempt: grant.attempt,
+                file_name: &file_name,
+                timeout,
+            };
+            match self.external_work(run_id, ext, &secrets, cancel, true) {
+                Ok(w) => w,
+                Err((status, message)) => {
+                    return self.refuse_call(run_id, step, record(status, message));
+                }
+            }
         };
         let r = self.runs.get_mut(&run_id).expect("found");
         if let Some(m) = r.machine.as_mut() {
@@ -854,23 +939,275 @@ impl Engine {
         }
         r.kills.insert(step.into(), kill);
         let (reply, answer) = oneshot::channel();
-        let ended = self.call_tx.clone();
         let mut record = record(ToolCallStatus::Ok, String::new());
         record.message = None;
+        self.spawn_call(
+            run_id,
+            step,
+            plugin,
+            Some(record),
+            file_name,
+            work,
+            Reply::Call(reply),
+        );
+        Ok(answer)
+    }
+
+    /// Runs `work` and sends how it ended to [`Engine::on_call_ended`].
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_call(
+        &self,
+        run_id: Ulid,
+        step: &str,
+        plugin: &str,
+        mut record: Option<ToolCallRecord>,
+        file_name: String,
+        work: CallWork,
+        reply: Reply,
+    ) {
+        let ended = self.call_tx.clone();
         let step = step.to_string();
+        let plugin = plugin.to_string();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let (outcome, _) = work.await;
-            record.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let done = work.await;
+            if let Some(r) = record.as_mut() {
+                r.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            }
             let _ = ended.send(CallEnded {
                 run_id,
                 step,
+                plugin,
                 record,
-                outcome,
+                outcome: done.outcome,
                 file_name,
+                kept: done.kept,
+                tools: done.tools,
                 reply,
             });
         });
+    }
+
+    /// The work of a call to an external plugin (ADR-018): on the server the
+    /// step keeps open, or on a new one started with the plan's paths as its
+    /// limits. With `call` false it only lists the server's tools. A call
+    /// that cannot be made gives its `tool_called` status and why.
+    fn external_work(
+        &mut self,
+        run_id: Ulid,
+        ext: External<'_>,
+        secrets: &StepSecrets,
+        cancel: oneshot::Receiver<()>,
+        call: bool,
+    ) -> std::result::Result<CallWork, (ToolCallStatus, String)> {
+        let External {
+            agent_step,
+            plugin,
+            as_step,
+            paths,
+            capabilities,
+            attempt,
+            file_name,
+            timeout,
+        } = ext;
+        let step = agent_step.id.clone();
+        let found = manifest::load(&self.ws.plugins_dir(), plugin).map_err(|e| {
+            let message = format!("plugin `{plugin}` cannot be used: {e}");
+            (ToolCallStatus::Error, message)
+        })?;
+        // The server gets its secrets through `secret_env` (ADR-015): each
+        // must be one the agent step may hand out.
+        if let Some(missing) = found
+            .manifest
+            .secrets
+            .iter()
+            .find(|s| !agent_step.secrets.contains(s))
+        {
+            let message = format!(
+                "plugin `{plugin}` needs secret `{missing}`, which is not in step `{step}`'s `secrets`"
+            );
+            return Err((ToolCallStatus::Denied, message));
+        }
+        // A server started with other paths (the plan was extended since)
+        // is stopped; a new one starts with the plan's paths.
+        let key = (run_id, step.clone(), plugin.to_string());
+        let kept = self.sessions.remove(&key).filter(|k| k.paths == paths);
+        if kept.is_none()
+            && !self
+                .approvals
+                .plugin_trust()
+                .status(&self.ws.plugins_dir(), plugin)
+                .is_trusted()
+        {
+            let message = format!(
+                "plugin `{plugin}` is not trusted as it is now (ADR-014): a person runs `thymbra plugin trust {plugin}`, then call again"
+            );
+            return Err((ToolCallStatus::Denied, message));
+        }
+        let limits = Capabilities {
+            read: paths.read.clone(),
+            write: paths.write.clone(),
+            ..capabilities.clone()
+        };
+        let prepared = {
+            let r = &self.runs[&run_id];
+            let m = r.machine.as_ref().expect("started");
+            let lookup = |r: &Reference| match r {
+                Reference::Secret(name) => secrets.values.get(name).cloned(),
+                other => m.lookup(other),
+            };
+            mcp::prepare(as_step, &found, &limits, &lookup, self.home.as_deref())
+        };
+        let server = prepared.map_err(|e| match prepare_failure(e, secrets) {
+            Outcome::Failed { message, .. } => (ToolCallStatus::Error, message),
+            Outcome::Succeeded { .. } => unreachable!("a failure"),
+        })?;
+        let output = self.live_output(run_id, &step, attempt, file_name);
+        let masker = self.runs[&run_id].sink.writer.masker().clone();
+        let progress = self.progress_of(run_id, &step, &masker);
+        Ok(Box::pin(async move {
+            let mut cancel = cancel;
+            let failed = |message: String| CallDone {
+                outcome: Outcome::Failed {
+                    reason: FailReason::ToolError,
+                    message,
+                },
+                kept: None,
+                tools: Vec::new(),
+            };
+            let deadline = mcp::Deadline::after(timeout);
+            let succeeded = || Outcome::Succeeded {
+                outputs: Values::new(),
+                output_file: None,
+            };
+            if !call && let Some(k) = kept {
+                let tools = k.session.tools();
+                return CallDone {
+                    outcome: succeeded(),
+                    kept: Some(k),
+                    tools,
+                };
+            }
+            let mut file = match output.create().await {
+                Ok(f) => f,
+                Err(e) => {
+                    return failed(format!("cannot create {}: {e}", output.path().display()));
+                }
+            };
+            let session = match kept {
+                Some(k) => k.session,
+                None => {
+                    let started = mcp::Session::start(
+                        &server,
+                        &mut file,
+                        &masker,
+                        deadline,
+                        &mut cancel,
+                        progress,
+                    )
+                    .await;
+                    match started {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = file.flush().await;
+                            return CallDone {
+                                outcome: e.outcome,
+                                kept: None,
+                                tools: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            };
+            let tools = session.tools();
+            if !call {
+                let _ = file.flush().await;
+                return CallDone {
+                    outcome: succeeded(),
+                    kept: Some(Kept { session, paths }),
+                    tools,
+                };
+            }
+            let (ended, session) = session
+                .call(
+                    &server.tool,
+                    server.arguments.clone(),
+                    &mut file,
+                    &masker,
+                    deadline,
+                    &mut cancel,
+                )
+                .await;
+            let _ = file.flush().await;
+            CallDone {
+                outcome: ended.outcome,
+                kept: session.map(|session| Kept { session, paths }),
+                tools,
+            }
+        }))
+    }
+
+    /// The tools of `plugin` for the agent with `lease` on agent step `step`
+    /// (ADR-018): a built-in plugin's from Thymbra, an external plugin's
+    /// from its server, which then stays open for the step's calls. The
+    /// plan need not be approved yet: the agent lists tools to write it. A
+    /// new server starts with the approved plan's paths, or none. Nothing
+    /// is logged. The answer comes on the returned receiver.
+    pub fn list_plugin_tools(
+        &mut self,
+        run: &str,
+        step: &str,
+        lease: &str,
+        plugin: &str,
+    ) -> Result<oneshot::Receiver<ToolList>> {
+        let now = self.clock.now();
+        let run_id = self.find_open(run)?;
+        let (grant, def) = {
+            let r = self.runs.get(&run_id).expect("found");
+            let m = r.machine.as_ref().ok_or(Error::NotStarted(run_id))?;
+            let grant = m.list_grant(now, step, lease)?;
+            let def = m.procedure().steps.iter().find(|s| s.id == step).cloned();
+            (grant, def.expect("list_grant found the step"))
+        };
+        if let Some(why) = call::denied_plugin(plugin, &grant.capabilities) {
+            return Err(Error::CallRefused(why));
+        }
+        let (reply, answer) = oneshot::channel();
+        if let Some(tools) = call::builtin_tools(plugin) {
+            let _ = reply.send(Ok(tools));
+            return Ok(answer);
+        }
+        let secrets = self.read_secrets(run_id, &def);
+        let as_step = call::as_step(&def, plugin, "", &Map::new());
+        let file_name = format!("{step}.{}.tools-{plugin}.log", grant.attempt);
+        let (kill, cancel) = oneshot::channel();
+        let ext = External {
+            agent_step: &def,
+            plugin,
+            as_step: &as_step,
+            paths: grant.plan.map(|p| p.paths).unwrap_or_default(),
+            capabilities: &grant.capabilities,
+            attempt: grant.attempt,
+            file_name: &file_name,
+            timeout: self.ws.config.defaults.plugin_timeout.as_std(),
+        };
+        let work = self
+            .external_work(run_id, ext, &secrets, cancel, false)
+            .map_err(|(_, why)| Error::CallRefused(why))?;
+        let r = self.runs.get_mut(&run_id).expect("found");
+        if let Some(m) = r.machine.as_mut() {
+            m.start_call(step);
+        }
+        r.kills.insert(step.into(), kill);
+        self.spawn_call(
+            run_id,
+            step,
+            plugin,
+            None,
+            file_name,
+            work,
+            Reply::Tools(reply),
+        );
         Ok(answer)
     }
 
@@ -900,58 +1237,104 @@ impl Engine {
 
     /// Logs a call that ended (`tool_called`) and answers the agent, with
     /// secrets masked. A call that outlived its run is not logged: the run
-    /// ended (it was cancelled, and the call with it).
+    /// ended (it was cancelled, and the call with it). An external plugin's
+    /// server stays open while the agent holds the step.
     pub fn on_call_ended(&mut self, c: CallEnded) {
         let now = self.clock.now();
         let CallEnded {
             run_id,
             step,
-            mut record,
+            plugin,
+            record,
             outcome,
             file_name,
+            kept,
+            tools,
             reply,
         } = c;
-        let (ok, outputs, message) = match outcome {
-            Outcome::Succeeded { outputs, .. } => (true, outputs, None),
-            Outcome::Failed { message, .. } => (false, Values::new(), Some(message)),
-        };
         let Some(r) = self.runs.get_mut(&run_id) else {
-            let _ = reply.send(CallAnswer {
-                ok: false,
-                outputs: Values::new(),
-                message: Some("the run has ended".into()),
-                output_file: None,
-            });
+            // The run ended: `kept` is dropped, which kills its server.
+            let ended = "the run has ended".to_string();
+            match reply {
+                Reply::Call(tx) => {
+                    let _ = tx.send(CallAnswer {
+                        ok: false,
+                        outputs: Values::new(),
+                        message: Some(ended),
+                        output_file: None,
+                    });
+                }
+                Reply::Tools(tx) => {
+                    let _ = tx.send(Err(ended));
+                }
+            }
             return;
         };
         r.kills.remove(&step);
         let masker = r.sink.writer.masker().clone();
-        let written = r.sink.writer.sidecar_dir().join(&file_name).exists();
-        record.status = if ok {
-            ToolCallStatus::Ok
-        } else {
-            ToolCallStatus::Error
-        };
-        record.message = message.as_deref().map(|m| masker.mask_str(m));
-        record.output_file = written.then_some(file_name);
-        let answer = CallAnswer {
-            ok,
-            outputs: outputs
-                .into_iter()
-                .map(|(k, v)| (k, masker.mask_value(v)))
-                .collect(),
-            message: record.message.clone(),
-            output_file: record.output_file.clone(),
-        };
-        if let Some(m) = r.machine.as_mut()
-            && let Err(e) = m.end_call(&mut r.sink, now, &step, record)
-            && !m.state().is_terminal()
-        {
-            self.problem(format!(
-                "run {run_id}: the call of `{step}` was not logged: {e}"
-            ));
+        let mut holds = false;
+        if let Some(m) = r.machine.as_mut() {
+            for t in &tools {
+                m.learn_tool_read_only(&plugin, &t.name, t.read_only);
+            }
+            holds = m.holds_lease(&step);
         }
-        let _ = reply.send(answer);
+        let (ok, outputs, message) = match outcome {
+            Outcome::Succeeded { outputs, .. } => (true, outputs, None),
+            Outcome::Failed { message, .. } => (false, Values::new(), Some(message)),
+        };
+        let message = message.as_deref().map(|m| masker.mask_str(m));
+        let written = r.sink.writer.sidecar_dir().join(&file_name).exists();
+        let problem = match (reply, record) {
+            (Reply::Tools(tx), _) => {
+                if let Some(m) = r.machine.as_mut() {
+                    m.end_listing(now, &step);
+                }
+                let _ = tx.send(match message {
+                    None => Ok(tools),
+                    Some(why) => Err(why),
+                });
+                None
+            }
+            (Reply::Call(tx), Some(mut record)) => {
+                record.status = if ok {
+                    ToolCallStatus::Ok
+                } else {
+                    ToolCallStatus::Error
+                };
+                record.message = message;
+                record.output_file = written.then_some(file_name);
+                let answer = CallAnswer {
+                    ok,
+                    outputs: outputs
+                        .into_iter()
+                        .map(|(k, v)| (k, masker.mask_value(v)))
+                        .collect(),
+                    message: record.message.clone(),
+                    output_file: record.output_file.clone(),
+                };
+                let mut problem = None;
+                if let Some(m) = r.machine.as_mut()
+                    && let Err(e) = m.end_call(&mut r.sink, now, &step, record)
+                    && !m.state().is_terminal()
+                {
+                    problem = Some(format!(
+                        "run {run_id}: the call of `{step}` was not logged: {e}"
+                    ));
+                }
+                let _ = tx.send(answer);
+                problem
+            }
+            (Reply::Call(_), None) => unreachable!("a call has its record"),
+        };
+        if let Some(p) = problem {
+            self.problem(p);
+        }
+        if let Some(k) = kept
+            && holds
+        {
+            self.sessions.insert((run_id, step, plugin), k);
+        }
     }
 
     /// Calls `f` with the machine of open run `run` (its id or the start of
@@ -1504,6 +1887,7 @@ impl Engine {
         mut cancel: oneshot::Receiver<()>,
     ) -> std::result::Result<Work, Outcome> {
         let failed = |reason, message: String| Outcome::Failed { reason, message };
+        let file = self.live_output(run_id, &step.id, attempt, file_name);
         let Some(r) = self.runs.get_mut(&run_id) else {
             return Err(failed(FailReason::Cancelled, "the run is not open".into()));
         };
@@ -1514,36 +1898,7 @@ impl Engine {
             Reference::Secret(name) => secrets.values.get(name).cloned(),
             other => machine.lookup(other),
         };
-        let prepared = |e: PrepareError| match e {
-            PrepareError::Missing(Reference::Secret(name)) => {
-                let (reason, message) = secrets.unread.get(&name).cloned().unwrap_or((
-                    FailReason::MissingValue,
-                    format!("secret `{name}` is not in the step's `secrets`"),
-                ));
-                failed(reason, message)
-            }
-            PrepareError::Missing(r) => failed(
-                FailReason::MissingValue,
-                format!("`${{{{ {r} }}}}` has no value in this run"),
-            ),
-            e => failed(FailReason::ToolError, e.to_string()),
-        };
-        let path = r.sink.writer.sidecar_dir().join(file_name);
-        let live: LiveLines = {
-            let output = self.output.clone();
-            let procedure_id = r.sink.procedure_id.clone();
-            let step = step.id.clone();
-            Arc::new(move |line| {
-                let _ = output.send(OutputLine {
-                    run_id,
-                    procedure_id: procedure_id.clone(),
-                    step: step.clone(),
-                    attempt,
-                    line,
-                });
-            })
-        };
-        let file = Output::live(path, live);
+        let prepared = |e: PrepareError| prepare_failure(e, secrets);
         let masker = r.sink.writer.masker().clone();
         let work: Work = match step.executor.plugin_id() {
             Some("shell") => {
@@ -1649,21 +2004,7 @@ impl Engine {
                 })?;
                 let call = mcp::prepare(step, &plugin, limits, &lookup, self.home.as_deref())
                     .map_err(prepared)?;
-                let events = self.events.clone();
-                let procedure_id = r.sink.procedure_id.clone();
-                let step_id = step.id.clone();
-                // The server has the step's secrets: its messages are
-                // masked like its output (ADR-008).
-                let mask = masker.clone();
-                let progress = Arc::new(move |p: mcp::Progress| {
-                    let _ = events.send(EngineEvent::Progress {
-                        run_id,
-                        procedure_id: procedure_id.clone(),
-                        step: step_id.clone(),
-                        ratio: p.ratio,
-                        message: p.message.map(|m| mask.mask_str(&m)),
-                    });
-                });
+                let progress = self.progress_of(run_id, &step.id, &masker);
                 Box::pin(async move {
                     let ended =
                         mcp::execute(&call, &file, timeout, &masker, cancel, progress).await;
@@ -1680,9 +2021,73 @@ impl Engine {
         Ok(work)
     }
 
+    /// The output file `file_name` in the run's sidecar folder, whose lines
+    /// also go to the live view.
+    fn live_output(&self, run_id: Ulid, step: &str, attempt: u32, file_name: &str) -> Output {
+        let Some(r) = self.runs.get(&run_id) else {
+            return Output::file(file_name);
+        };
+        let path = r.sink.writer.sidecar_dir().join(file_name);
+        let output = self.output.clone();
+        let procedure_id = r.sink.procedure_id.clone();
+        let step = step.to_string();
+        let live: LiveLines = Arc::new(move |line| {
+            let _ = output.send(OutputLine {
+                run_id,
+                procedure_id: procedure_id.clone(),
+                step: step.clone(),
+                attempt,
+                line,
+            });
+        });
+        Output::live(path, live)
+    }
+
+    /// Where an external plugin's progress for `step` goes: the live view.
+    /// The server has the step's secrets: its messages are masked like its
+    /// output (ADR-008).
+    fn progress_of(
+        &self,
+        run_id: Ulid,
+        step: &str,
+        masker: &Masker,
+    ) -> Arc<dyn Fn(mcp::Progress) + Send + Sync> {
+        let events = self.events.clone();
+        let procedure_id = self
+            .runs
+            .get(&run_id)
+            .map(|r| r.sink.procedure_id.clone())
+            .unwrap_or_default();
+        let step = step.to_string();
+        let mask = masker.clone();
+        Arc::new(move |p: mcp::Progress| {
+            let _ = events.send(EngineEvent::Progress {
+                run_id,
+                procedure_id: procedure_id.clone(),
+                step: step.clone(),
+                ratio: p.ratio,
+                message: p.message.map(|m| mask.mask_str(&m)),
+            });
+        })
+    }
+
+    /// Kills the kept servers of `run_id`'s steps that no agent holds any
+    /// more (ADR-018): the step ended, its claim expired, or the run ended.
+    fn close_sessions(&mut self, run_id: Ulid) {
+        let runs = &self.runs;
+        let held = |step: &str| {
+            runs.get(&run_id)
+                .and_then(|r| r.machine.as_ref())
+                .is_some_and(|m| m.holds_lease(step))
+        };
+        self.sessions
+            .retain(|(id, step, _), _| *id != run_id || held(step));
+    }
+
     /// Removes a run that has ended, starts its auto-commit and lets its
     /// schedule go on.
     fn check_end(&mut self, run_id: Ulid) {
+        self.close_sessions(run_id);
         let status = self
             .runs
             .get(&run_id)
@@ -1782,4 +2187,23 @@ fn new_run_id(now: Timestamp) -> Ulid {
 
 fn is_scheduled(t: Trigger) -> bool {
     matches!(t, Trigger::Schedule | Trigger::Late)
+}
+
+/// Why a plugin could not be prepared, as a step's failure: a secret that
+/// could not be read says why (ADR-008).
+fn prepare_failure(e: PrepareError, secrets: &StepSecrets) -> Outcome {
+    let (reason, message) = match e {
+        PrepareError::Missing(Reference::Secret(name)) => {
+            secrets.unread.get(&name).cloned().unwrap_or((
+                FailReason::MissingValue,
+                format!("secret `{name}` is not in the step's `secrets`"),
+            ))
+        }
+        PrepareError::Missing(r) => (
+            FailReason::MissingValue,
+            format!("`${{{{ {r} }}}}` has no value in this run"),
+        ),
+        e => (FailReason::ToolError, e.to_string()),
+    };
+    Outcome::Failed { reason, message }
 }

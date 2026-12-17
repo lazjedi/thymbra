@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -141,9 +141,20 @@ pub enum Call {
         lease: String,
         message: String,
     },
-    /// A tool of a built-in plugin, for the agent's step (ADR-018): `args`
-    /// are those of a step of the plugin (`docs/spec/interfaces.md`).
-    /// Answer: [`ToolResult`]; a refused call is an error.
+    /// The tools of a plugin in the step's capabilities, for writing the
+    /// plan (ADR-018): a built-in plugin's from Thymbra, an external
+    /// plugin's from its server, which stays open for the step. Answer:
+    /// [`PluginTools`].
+    ListPluginTools {
+        run: String,
+        step: String,
+        lease: String,
+        plugin: String,
+    },
+    /// A plugin's tool, for the agent's step (ADR-018): `args` are those of
+    /// a step of a built-in plugin (`docs/spec/interfaces.md`), or the
+    /// tool's own arguments. Answer: [`ToolResult`]; a refused call is an
+    /// error.
     CallTool {
         run: String,
         step: String,
@@ -331,6 +342,25 @@ pub struct PlanInfo {
     /// `true`: the step runs now (a stored `plan_approval: once` plan
     /// covered it). `false`: it waits for a person.
     pub approved: bool,
+}
+
+/// The answer to `list_plugin_tools`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginTools {
+    pub tools: Vec<PluginTool>,
+}
+
+/// A plugin's tool, as its server lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginTool {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A JSON Schema of its arguments.
+    pub input_schema: Value,
+    /// The server's `readOnlyHint`, if it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
 }
 
 /// The answer to `call_tool`: the call ran.
