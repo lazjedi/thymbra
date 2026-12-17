@@ -15,11 +15,15 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - `ui/src/`: the web files: HTML, CSS and JavaScript modules;
   - `ui/src-tauri/`: the Rust side.
 - The Rust side does not depend on `thymbra-core`. It reads two small files, starts programs and opens files.
-- `thymbra` and `thymbra-daemon` are bundled with the app as sidecars (Tauri `externalBin`).
+- The app's identifier is `io.github.lazjedi.thymbra`; its version is that of the Thymbra release it comes with.
+- `thymbra` and `thymbra-daemon` are bundled with the app as sidecars (Tauri `externalBin`) in release builds. The app finds the CLI at run time, so a sidecar needs no code:
+  1. `THYMBRA_CLI`, if set; a path that is not a file is an error;
+  2. next to the app's own program, where a sidecar goes;
+  3. on `PATH`, on macOS and Linux the login shell's (*Daemon*).
 - JavaScript, with no framework and no build step:
   - ES modules, imported with their `.js` extension;
   - `// @ts-check` in every file, with types from JSDoc comments;
-  - the daemon's JSON types in `.d.ts` files;
+  - the daemon's JSON types in `.d.ts` files in `ui/types/`, which are not shipped;
   - `ui/tsconfig.json` sets `strict`, `checkJs` and `noEmit`. TypeScript only checks the code; the browser runs the files as they are.
   - Moving to `.ts` files later stays mechanical: the checker and its rules are the same.
 - Text:
@@ -113,13 +117,14 @@ Every wait except `needs_agent` is in *Needs you*. A button turns off while its 
 ## Daemon
 
 - **On open.**
-  - If the workspace's daemon does not answer, the app starts the bundled `thymbra-daemon` for it in the background, as the CLI does (ADR-017), and waits up to 10 s for `daemon.json`.
+  - If the workspace has no `daemon.json`, the app runs `thymbra --workspace <folder> daemon start`. The CLI starts the daemon in the background, as it always does (ADR-017), and returns once the daemon answers, after at most 10 s. On Windows the CLI runs without a console window.
   - A daemon started at login (`thymbra daemon install`) is used as it is.
-- **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore starts the daemon with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails.
+- **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore runs the CLI, and so the daemon, with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails or takes more than 5 s.
 - **Lost connection.**
+  - The live stream ends, fails, or sends nothing for 45 s; the daemon's keep-alive comes every 15 s.
   - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
   - If `daemon.json` is gone, the daemon stopped, and the app starts it once.
-  - If that fails too, the bar shows the error and a "Start daemon" button.
+  - While it is not connected, the bar shows the error with "Retry now" and "Start daemon". "Start daemon" also helps when a daemon that crashed left its `daemon.json` behind.
 - **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"). The app still connects.
 
 ## Workspace
@@ -127,15 +132,16 @@ Every wait except `needs_agent` is in *Needs you*. A button turns off while its 
 - One workspace at a time.
 - **First launch.** A screen asks to "Open workspace folder". Later launches open the last workspace.
 - **Start argument.** The app also takes a folder as its argument, which wins over the last workspace.
+- **Recent workspaces.** A folder joins `recent` when it opens as a workspace. A recent folder that is gone stays in the list, greyed out. If the last workspace is gone at launch, a screen says "This folder is not there" and offers "Open folder…" and the other recent workspaces.
 - **Not a workspace.** A folder without `thymbra.toml` shows "This folder is not a Thymbra workspace" and a "Create workspace here" button.
   1. A dialog lists what `thymbra init` makes: `thymbra.toml`, `procedures/`, `runs/`, `plugins/`, and the `.thymbra/` line in `.gitignore`. Nothing that exists is changed.
-  2. "Create" runs the sidecar `thymbra init <folder>` and opens the workspace.
+  2. "Create" runs `thymbra init <folder>` and opens the workspace.
 
 ## New procedure
 
 1. "New procedure" asks for a name, for example "Weekly backup".
 2. It suggests an `id`, here `weekly-backup`. The user may change it; it is checked with the CLI's rule as it is typed.
-3. The app runs the sidecar `thymbra --workspace <folder> new <id>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`), and the daemon reloads its procedures.
+3. The app runs `thymbra --workspace <folder> new <id>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`), and the daemon reloads its procedures.
 4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`).
 
 The file exists before the user writes in it. A template left as it is stays a valid, manual-only procedure; it never runs on its own.
@@ -176,7 +182,7 @@ An invalid file is replaced by the defaults, and a bar says so.
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: event folding, overall progress, the wait table, id suggestion.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs, and from step 9c event folding, overall progress, the wait table, id suggestion.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.
