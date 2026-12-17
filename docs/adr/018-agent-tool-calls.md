@@ -29,3 +29,34 @@ Karar: agent, bir agent adımı sırasında Thymbra plugin'lerini MCP yüzündek
 - Plan onayı Thymbra üzerinden yapılan işler için gerçek bir izne dönüşür; log ve canlı izleme agent'ın ne yaptığını gösterir.
 - Bir işi Thymbra'nın denetimi altında yaptırmak isteyen kullanıcı, o işi bir plugin olarak sunar ve agent'a kendi araçlarını kapatmasını söyler. Bu kullanım rehberinde anlatılır.
 - Gerçek agent sandbox'ı, Thymbra'nın agent başlattığı sonraki aşamaya kalır (ADR-004).
+
+**Uygulama notu (2026-12-17, adım 8c: yerleşik plugin'ler için `call_tool`).**
+
+- `call_tool` bu sürümde yalnızca yerleşik plugin'lere ulaşır: `shell`, `http`, `notify`, `git`. Harici plugin'ler adım 8d'de gelir. `args`, plugin'in bir adımındaki alanlardır: `shell.run` için `run` ve `env`, diğerleri için `with`. git'te `action` araçtır; `args` içinde yazılmaz.
+- `shell: true` `call_tool` ile kullanılamaz: kabuğun çalıştıracağı komut planla karşılaştırılamaz.
+- Denetim sırası:
+  1. lease ve adımın durumu;
+  2. plugin capabilities'te mi;
+  3. araç ve argümanların biçimi, secret'ların yeri;
+  4. çağrının plandan istediği capabilities'e uyuyor mu (shell: programın adı; http: ana makine; git: `paths.write` içinde depo);
+  5. onaylı plan bunu kapsıyor mu;
+  6. plugin'in kendi denetimi, sınır olarak planla (http'de planın ana makineleri, git'te planın `paths.write`'ı).
+
+  Capabilities ya da plan dışındaki çağrı `tool_called` ile `status: denied` yazılır. Yanlış argüman `status: error` yazılır. Lease ya da durum hatasında log'a bir şey yazılmaz.
+- Plan dışı çağrı önce `tool_called` (`denied`) yazar, sonra `step_waiting` yazar: `what: plan_extension` ve `extension`, çağrının istediği plan parçası.
+  - İnsan `approve` ya da `reject` der; iki durumda da adım yeniden `running` olur.
+  - Onaylanan genişleme plana eklenir. `plan_approval: once` ise saklı plan da genişlemiş planla değişir.
+  - Reddedilen genişleme hatırlanmaz: agent aynı çağrıyı yaparsa yeniden sorulur.
+  - Adım beklerken lease düşmez, timeout saymaz.
+- Bir adım aynı anda tek çağrı yapar. Çağrı sürerken lease düşmez; adımın timeout'u saymaya devam eder. Lease, çağrı bitince yeniden başlar. Sebebi: `thymbra mcp` istekleri sırayla gönderir, uzun bir çağrı sürerken agent heartbeat gönderemez.
+  - Çağrı sürerken `complete_step` reddedilir.
+  - `fail_step`, run'ın iptali ve timeout çağrıyı durdurur.
+- Secret'lar:
+  - Agent adımı artık `secrets` alabilir; validator buna izin verir.
+  - Değerler her çağrıda okunur. Agent'a dönen sonuçta, log'da ve çıktı dosyasında maskelenir.
+  - Yerleri ADR-015'teki gibidir: shell'de `env`, git'te `token`, http'de her yer, notify'da hiçbir yer.
+- `tool_called` event'ine iki alan eklendi: `message` (çağrı neden başarısız oldu ya da neden yapılmadı) ve `output_file`.
+  - `args` agent'ın gönderdiği gibi yazılır; `${{ … }}` doldurulmaz.
+  - Çağrının çıktısı `<step>.<attempt>.call-<n>.log` dosyasına gider. `n`, adımın kaçıncı `tool_called` event'i olduğudur.
+- Çağrının timeout'u `defaults.plugin_timeout`'tur, ama agent adımının bitiş zamanını geçmez.
+- IPC'ye `call_tool` metodu, `StepInfo`'ya `extension` alanı eklendi; `PROTOCOL = 5`. Bir çağrı sürerken daemon diğer istekleri karşılamaya devam eder.

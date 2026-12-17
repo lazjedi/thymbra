@@ -63,7 +63,7 @@ Optional description in free Markdown.
 | `idempotent` | bool | plugin, agent | derived, see *Idempotent defaults* | Explicit value always wins (ADR-002). |
 | `retry` | int | plugin, agent | workspace default (3) | Total attempts, the first one included; only when `idempotent: true`. |
 | `capabilities` | map | plugin, agent | procedure's | Narrows the procedure ceiling. |
-| `secrets` | list | plugins except `plugin:notify` | `[]` | Secret names this step may use; must be in the ceiling (ADR-008). Their values are read when the step starts. A value that is used but not set fails the step with `reason: missing_value`; a keychain that cannot be read, with `reason: tool_error`. |
+| `secrets` | list | plugins except `plugin:notify`, `agent` | `[]` | Secret names this step may use; must be in the ceiling (ADR-008). Their values are read when the step starts; an agent step's at each of its agent's `call_tool` calls, which use them as `${{ secrets.<name> }}` (ADR-018). The agent never sees them. A value that is used but not set fails the step with `reason: missing_value`; a keychain that cannot be read, with `reason: tool_error`. |
 | `env` | map | `plugin:shell`, external plugins | `{}` | Environment variables for the step. Values may use `${{ … }}`, secrets included (ADR-015). |
 | `choice` | list | human | none | Options shown to the user; chosen value becomes `outputs.choice`. |
 | `remind_after` | duration | human | workspace default (24h) | |
