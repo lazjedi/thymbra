@@ -11,7 +11,7 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 
 - `started-UTC`: `YYYY-MM-DDTHHMMSSZ`. File names sort by time.
 - `run_id`: ULID (time-sortable, 26 chars).
-- Sidecar folder: `procedure.md` (snapshot of the procedure that ran), step output files `<step>.<attempt>.log` and the output files of an agent's calls, `<step>.<attempt>.call-<n>.log` (`n` from 1).
+- Sidecar folder: `procedure.md` (snapshot of the procedure that ran), step output files `<step>.<attempt>.log`, the output files of an agent's calls, `<step>.<attempt>.call-<n>.log` (`n` from 1), and those of external plugin servers started to list their tools for an agent, `<step>.<attempt>.tools-<plugin>.log`.
 
 The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own. The rules are in `docs/spec/procedure-format.md`, *Missed and overlapping occurrences*. A run whose file has only its header is `pending`: it waits for an earlier run of the procedure to end.
 
@@ -100,7 +100,7 @@ Agent steps (ADR-012, ADR-004):
 - A rejected plan gives `step_claimed` again, for the same agent and attempt: the claim goes on and the agent may submit another plan.
 - Each `call_tool` call gives one `tool_called`: after it ran (`ok`, `error`), or when it was refused (`denied`: outside the capabilities or the plan; `error`: wrong arguments). A call the approved plan does not cover gives `tool_called` with `denied`, then `step_waiting` with `what: plan_extension`. `approved` adds the `extension` to the step's plan and `rejected` leaves the plan; after either the step is `running` again (`docs/spec/interfaces.md`, *`call_tool`*).
 - `agent_timeout` (or the step's `timeout`) is counted from the claim; the time the plan or a plan extension waited for a person does not count. Past it: `step_failed` with `reason: timeout`, retried as a new claim when the step is idempotent and attempts are left.
-- A lease without a heartbeat, or a claim the core did not know after a restart, gives `claim_expired`, then the interrupted-step rule: an idempotent step waits with `needs_agent` again, any other with `interrupted` (`retry` lets an agent claim it again). The `idempotent` default of an agent step is `true` only when its approved plan's calls all only read (ADR-018); without an approved plan it is `false`. A log that ends right after `claim_expired` counts as `interrupted`.
+- A lease without a heartbeat, or a claim the core did not know after a restart, gives `claim_expired`, then the interrupted-step rule: an idempotent step waits with `needs_agent` again, any other with `interrupted` (`retry` lets an agent claim it again). The `idempotent` default of an agent step is `true` only when its approved plan's calls all only read (ADR-018): each goes to an external tool that its server listed with `readOnlyHint: true` during the run (`docs/spec/procedure-format.md`, *Idempotent defaults*); without an approved plan it is `false`. A log that ends right after `claim_expired` counts as `interrupted`.
 
 Plugin trust (ADR-014): before each attempt of an external plugin step the core checks the plugin's trust (`docs/spec/workspace.md`). If it is not trusted, the step waits with `what: plugin`, and one of these ends the wait:
 
