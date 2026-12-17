@@ -1584,3 +1584,185 @@ async fn an_agent_calls_built_in_plugins() {
     assert!(!log.contains("s3cret"), "{log}");
     assert!(engine.problems().is_empty(), "{:?}", engine.problems());
 }
+
+/// An agent step that may use the helper plugin on `/data`.
+const LOOK: &str = r#"---
+thymbra: 1
+id: look
+capabilities:
+  read: [/data]
+  plugins: [helper, http]
+---
+# Look
+
+## Look around
+
+Look at /data.
+
+```step
+id: look
+executor: agent
+```
+"#;
+
+/// Calls `tool` for step `look` and waits for its answer.
+async fn call_look(
+    engine: &mut Engine,
+    run: &str,
+    lease: &str,
+    tool: &str,
+) -> Result<thymbra_core::engine::CallAnswer, Error> {
+    let answer = engine.call_tool(run, "look", lease, "helper", tool, Default::default())?;
+    let ended = engine.next_call_ended().await;
+    engine.on_call_ended(ended);
+    Ok(answer.await.unwrap())
+}
+
+/// Lists `plugin`'s tools for step `look`: their names, or why not.
+async fn tools_of(
+    engine: &mut Engine,
+    run: &str,
+    lease: &str,
+    plugin: &str,
+) -> Result<Vec<(String, Option<bool>)>, String> {
+    let answer = engine
+        .list_plugin_tools(run, "look", lease, plugin)
+        .map_err(|e| e.to_string())?;
+    if !thymbra_core::procedure::BUILTIN_PLUGINS.contains(&plugin) {
+        let ended = engine.next_call_ended().await;
+        engine.on_call_ended(ended);
+    }
+    let tools = answer.await.unwrap()?;
+    Ok(tools.into_iter().map(|t| (t.name, t.read_only)).collect())
+}
+
+/// `call_tool` with an external plugin (ADR-018): the agent lists its tools
+/// before the plan; the server stays open between calls and starts again
+/// when the plan's paths change; tools that only read make the step
+/// re-claimable after its lease ran out; an untrusted plugin, or one that
+/// needs a secret the step has not, is denied.
+#[tokio::test]
+async fn an_agent_calls_an_external_plugin() {
+    let w = World::new(&[("look.md", LOOK.to_string())], "2026-12-17T09:00:00Z");
+    add_helper_plugin(&w, "helper");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("look", Actor::Cli).unwrap();
+    engine.trust_plugin("helper", Actor::Cli).unwrap();
+    let run = engine.start_run("look", &IndexMap::new()).unwrap();
+    let r = run.to_string();
+    let lease = engine.claim_step(&r, "look", "claude-code").unwrap().lease;
+
+    // Before a plan: the tools, from the server or from Thymbra.
+    let tools = tools_of(&mut engine, &r, &lease, "helper").await.unwrap();
+    assert!(tools.contains(&("count".into(), Some(true))), "{tools:?}");
+    let http = tools_of(&mut engine, &r, &lease, "http").await.unwrap();
+    assert_eq!(http, [("request".to_string(), Some(false))]);
+    let shell = tools_of(&mut engine, &r, &lease, "shell")
+        .await
+        .unwrap_err();
+    assert!(shell.contains("not in the step's capabilities"), "{shell}");
+
+    let plan = json!({
+        "summary": "Count and look",
+        "calls": [
+            {"plugin": "helper", "tool": "launch"},
+            {"plugin": "helper", "tool": "count"}
+        ],
+        "paths": {"read": ["/data"]}
+    });
+    assert!(!engine.submit_plan(&r, "look", &lease, plan).unwrap());
+    let approve = Command::Approve {
+        step: "look".into(),
+        by: Actor::Cli,
+    };
+    engine.command(&r, approve.clone()).unwrap();
+
+    // The server listed before the plan had no paths: a new one starts with
+    // the plan's. It stays for the next calls.
+    let launch = call_look(&mut engine, &r, &lease, "launch").await.unwrap();
+    assert_eq!(launch.outputs["args"], json!(["--read", "/data"]));
+    for n in 1..=2 {
+        let count = call_look(&mut engine, &r, &lease, "count").await.unwrap();
+        assert_eq!(count.outputs["count"], n);
+    }
+    // A tool outside the plan: a person extends it. Its paths are the same,
+    // so the server stays.
+    let asked = call_look(&mut engine, &r, &lease, "echo").await;
+    assert!(matches!(asked, Err(Error::CallRefused(_))), "{asked:?}");
+    engine.command(&r, approve).unwrap();
+    assert!(call_look(&mut engine, &r, &lease, "echo").await.unwrap().ok);
+    let count = call_look(&mut engine, &r, &lease, "count").await.unwrap();
+    assert_eq!(count.outputs["count"], 3);
+
+    // The lease runs out. Every planned tool only reads (`readOnlyHint`),
+    // so another agent may claim the step; the old server is gone.
+    w.clock.set(ts("2026-12-17T09:06:00Z"));
+    engine.tick();
+    assert!(matches!(
+        step_status(&engine, run, "look"),
+        StepStatus::Waiting {
+            reason: WaitReason::NeedsAgent,
+            ..
+        }
+    ));
+    let lease = engine.claim_step(&r, "look", "another").unwrap().lease;
+    let plan = json!({
+        "summary": "Count",
+        "calls": [{"plugin": "helper", "tool": "count"}],
+        "paths": {"read": ["/data"]}
+    });
+    engine.submit_plan(&r, "look", &lease, plan).unwrap();
+    let approve = Command::Approve {
+        step: "look".into(),
+        by: Actor::Cli,
+    };
+    engine.command(&r, approve).unwrap();
+    let count = call_look(&mut engine, &r, &lease, "count").await.unwrap();
+    assert_eq!(count.outputs["count"], 1);
+
+    // The plugin needs a secret the step has not.
+    let file = w.root.join("plugins/helper/thymbra-plugin.toml");
+    let src = std::fs::read_to_string(&file).unwrap();
+    let with_secret = format!("secrets = [\"key\"]\nsecret_env = {{ key = \"KEY\" }}\n{src}");
+    std::fs::write(&file, with_secret).unwrap();
+    let e = call_look(&mut engine, &r, &lease, "count")
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("needs secret `key`"), "{e}");
+    // A changed plugin is not trusted: a new server would not start. The
+    // one the step keeps still answers.
+    std::fs::write(&file, src).unwrap();
+    std::fs::write(w.root.join("plugins/helper/extra.txt"), "x").unwrap();
+    let count = call_look(&mut engine, &r, &lease, "count").await.unwrap();
+    assert_eq!(count.outputs["count"], 2);
+    w.clock.set(ts("2026-12-17T09:20:00Z"));
+    engine.tick();
+    let lease = engine.claim_step(&r, "look", "third").unwrap().lease;
+    let e = tools_of(&mut engine, &r, &lease, "helper")
+        .await
+        .unwrap_err();
+    assert!(e.contains("not trusted"), "{e}");
+    engine.trust_plugin("helper", Actor::Cli).unwrap();
+    assert!(tools_of(&mut engine, &r, &lease, "helper").await.is_ok());
+    engine
+        .fail_step(&r, "look", &lease, "enough".into())
+        .unwrap();
+
+    let scan = w.scan();
+    let stored = &scan.runs[0];
+    let sidecar = stored.path.with_extension("d");
+    let first = std::fs::read_to_string(sidecar.join("look.1.call-1.log")).unwrap();
+    assert!(first.starts_with("$ "), "{first}");
+    assert!(first.contains("> launch {}"), "{first}");
+    let second = std::fs::read_to_string(sidecar.join("look.1.call-2.log")).unwrap();
+    assert!(!second.contains("$ "), "{second}");
+    assert!(sidecar.join("look.1.tools-helper.log").exists());
+    let called = stored
+        .log
+        .events
+        .iter()
+        .filter(|e| matches!(e.event, Event::ToolCalled { .. }))
+        .count();
+    assert_eq!(called, 9);
+    assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+}

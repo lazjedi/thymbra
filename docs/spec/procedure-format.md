@@ -80,7 +80,7 @@ Optional description in free Markdown.
 | `plugin:http` | `true` for `GET` and `HEAD`, otherwise `false` |
 | `plugin:notify`, `plugin:git` | `false` |
 | External MCP plugin | `true` if the tool's `readOnlyHint` is `true`, otherwise `false` (hints are untrusted, ADR-005) |
-| `agent` | `true` only if every tool in the approved plan is read-only (ADR-018): no built-in tool counts (`http.request` may also send a `POST`), an external tool when its `readOnlyHint` is `true`; a plan without calls reads only. `false` while no plan is approved |
+| `agent` | `true` only if every tool in the approved plan is read-only (ADR-018): no built-in tool counts (`http.request` may also send a `POST`), an external tool when its server listed it with `readOnlyHint: true` during the run (`list_plugin_tools` or a call; kept in memory only, so unknown after a restart); a plan without calls reads only. `false` while no plan is approved |
 | `human` | not applicable: human steps are never retried automatically |
 
 For `executor: agent`, the step's description (the Markdown under the block) is the task text given to the agent. It may use `${{ inputs.… }}` and `${{ steps.… }}`, never secrets.

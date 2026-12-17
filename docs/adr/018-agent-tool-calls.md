@@ -60,3 +60,23 @@ Karar: agent, bir agent adımı sırasında Thymbra plugin'lerini MCP yüzündek
   - Çağrının çıktısı `<step>.<attempt>.call-<n>.log` dosyasına gider. `n`, adımın kaçıncı `tool_called` event'i olduğudur.
 - Çağrının timeout'u `defaults.plugin_timeout`'tur, ama agent adımının bitiş zamanını geçmez.
 - IPC'ye `call_tool` metodu, `StepInfo`'ya `extension` alanı eklendi; `PROTOCOL = 5`. Bir çağrı sürerken daemon diğer istekleri karşılamaya devam eder.
+
+**Uygulama notu (2026-12-17, adım 8d: harici plugin'ler için `call_tool`).**
+
+- Harici bir plugin'in server'ı agent adımı boyunca açık kalır. Adımın ilk çağrısı (ya da `list_plugin_tools`) server'ı başlatır, sonraki çağrılar aynı süreci kullanır. Süreç ağacı şu durumlarda öldürülür:
+  - adımı artık hiçbir agent tutmuyorsa (adım bitti, claim düştü, run bitti);
+  - bir çağrısı timeout'a uğradıysa ya da durdurulduysa;
+  - daemon durduysa.
+- Server, manifest'in `read_args` ve `write_args`'ına onaylı planın `paths.read` ve `paths.write`'ı verilerek başlatılır; capabilities'in yolları verilmez.
+  - Planın yolları değişirse (onaylanan bir genişleme, yeni bir claim'in planı) sonraki çağrı eski server'ı durdurur ve yenisini başlatır.
+  - `hosts_args` capabilities'in `hosts`'unu alır, çünkü planda yalnızca http çağrılarının host'u vardır.
+- Thymbra harici bir plugin'in argümanlarını okumaz. Plan aracı adıyla bildirir; plan dışı bir araç, yerleşik plugin'lerdeki gibi plan genişletmesi ister. Argümanlarda secret yasaktır; secret'lar yalnızca manifest'in `secret_env`'i ile gelir.
+  - Manifest'in `secrets`'i agent adımının `secrets`'inde değilse çağrı `denied` olur.
+- Güven (ADR-014) yalnızca server başlarken denetlenir. Güvenilmeyen bir plugin `denied` olur; mesaj kişiye `thymbra plugin trust <id>` komutunu söyler. Açık kalan bir server, klasörü sonradan değişse de adım bitene kadar cevap vermeye devam eder.
+- Yeni IPC metodu ve MCP aracı `list_plugin_tools(run, step, lease, plugin)`. Agent, planı yazabilmek için bir plugin'in araçlarını, argümanlarının şemasını ve `readOnlyHint`'lerini buradan öğrenir.
+  - Claim'den sonra, plan onaylanmadan önce çalışır.
+  - Yerleşik plugin'lerin araçlarını Thymbra kendisi verir.
+  - Harici bir plugin için server'ı başlatır (onaylı plan yoksa yolsuz) ve açık tutar.
+  - Log'a yazılmaz. `PROTOCOL = 6`.
+- Agent adımının `idempotent` varsayılanı: onaylı plandaki her çağrı, server'ının run sırasında `readOnlyHint: true` ile listelediği harici bir araca gidiyorsa `true` olur. Bu bilgi yalnızca bellekte durur; yeniden başlatmadan sonra bilinmez, adım bir insanı bekler. Yerleşik araçlar hiç sayılmaz. Çağrı başına `readOnlyHint` ayrıca kullanılmaz: çağrılar kendiliğinden tekrar denenmez, agent karar verir.
+- Bir plugin adımının tek seferlik çalışması da aynı `Session` koduyla yapılır: server başlar, araç çağrılır, süreç ağacı öldürülür.

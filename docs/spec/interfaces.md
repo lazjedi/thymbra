@@ -43,7 +43,7 @@ When the daemon is not running (ADR-017):
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step`, `call_tool` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`. For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step`, `list_plugin_tools`, `call_tool` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
@@ -115,18 +115,19 @@ An agent client usually starts it from a folder of its own, so the client's conf
 | `list_agent_steps` | Steps waiting with `needs_agent` |
 | `claim_step` | Claim one step; returns a lease |
 | `heartbeat` | Extend the lease (default every 1 min, lease 5 min) |
+| `list_plugin_tools` | `run`, `step`, `lease`, `plugin`: a plugin's tools, their arguments and `readOnlyHint`, for writing the plan (*`call_tool`*) |
 | `submit_plan` | Submit the plan for approval (ADR-004) |
 | `call_tool` | `run`, `step`, `lease`, `plugin`, `tool`, `args`: call a built-in Thymbra plugin within the approved plan. Checked against the lease, plan and capabilities; secrets injected by the core; logged as `tool_called` (ADR-018; *`call_tool`*) |
 | `report_progress` | Ratio + message (live only) |
 | `complete_step` | Finish with `outputs` |
 | `fail_step` | Finish with a reason (`step_failed`, `reason: agent_failed`) |
 
-`submit_plan`, `call_tool`, `report_progress`, `complete_step` and `fail_step` work only on an agent step that this client has claimed and whose lease is valid. There is no MCP tool for human steps or human decisions.
+`submit_plan`, `list_plugin_tools`, `call_tool`, `report_progress`, `complete_step` and `fail_step` work only on an agent step that this client has claimed and whose lease is valid. There is no MCP tool for human steps or human decisions.
 
 Each tool is the daemon method with the same name, and its arguments are that method's `params`:
 
 - `list_procedures`; `get_procedure`: `id`, answered with the procedure as `list_procedures` gives it and `source`, its file as written. `list_runs`: `procedure`, `status`, both optional. `get_run`: `run`. `start_run`: `procedure`, `inputs` (values as text).
-- `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`, `call_tool` `plugin`, `tool` and `args` (*`call_tool`*).
+- `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`, `list_plugin_tools` `plugin`, `call_tool` `plugin`, `tool` and `args` (*`call_tool`*).
 - An argument that is not in the tool's input schema is refused. `agent` in the log is the name in the client's `clientInfo` (from `initialize`, or from each request in protocol versions without it), `agent` when it gives none; `claim_step` has no argument for it.
 - Results are structured content, always an object: a list comes as `procedures`, `runs` or `steps`, and a call that answers nothing gives `{"ok": true}`. The server's `instructions` describe the flow below.
 - A call that is refused (bad arguments, a lease that ended, a plan that does not fit, a `call_tool` call that is not allowed) is a tool result with `isError: true` and the reason as its text, so the agent can read it and try again. A `call_tool` call that ran but failed is a tool result with `isError: true` too, with its result as structured content. An unknown tool is a protocol error.
@@ -146,7 +147,7 @@ Tools never return secret values. Tool annotations declare `readOnlyHint` accura
 
 ### `call_tool`
 
-The agent's way to a Thymbra plugin during its step (ADR-018). In this version it reaches the built-in plugins only; an external plugin is refused. `args` are those of a step of the plugin (`docs/spec/procedure-format.md`):
+The agent's way to a Thymbra plugin during its step (ADR-018). For a built-in plugin `args` are those of a step of the plugin (`docs/spec/procedure-format.md`):
 
 | `plugin` | `tool` | `args` |
 | --- | --- | --- |
@@ -155,18 +156,24 @@ The agent's way to a Thymbra plugin during its step (ADR-018). In this version i
 | `notify` | `send` | `message`, `title`, `to` |
 | `git` | `commit`, `push` | `with` of a git step without `action`: the tool is the action |
 
-`${{ inputs.… }}`, `${{ steps.… }}` and `${{ run.… }}` are filled in as in a step. `${{ secrets.<name> }}` only for a secret in the agent step's `secrets`, and only where the plugin takes one (ADR-015): shell `env`, git `token`, anywhere in http, nowhere in notify. The agent never sees a value: secrets are read at each call and masked in its answer, the log and the call's output file.
+For an external plugin `args` are the tool's own arguments, as its server lists them; Thymbra does not read them (ADR-018).
+
+`list_plugin_tools` gives a plugin's tools, each with `name`, `description`, `input_schema` (a JSON Schema of its arguments) and `read_only` (its `readOnlyHint`): a built-in plugin's from Thymbra (none of them counts as read-only), an external plugin's from its server. It works once the step is claimed, before the plan: the agent writes the plan with it. It needs a plugin in the step's capabilities and, for an external plugin, what a call needs before its server starts (step 6 below). Nothing is logged.
+
+`${{ inputs.… }}`, `${{ steps.… }}` and `${{ run.… }}` are filled in as in a step. `${{ secrets.<name> }}` only for a secret in the agent step's `secrets`, and only where a built-in plugin takes one (ADR-015): shell `env`, git `token`, anywhere in http, nowhere in notify. An external plugin gets its secrets only through its manifest's `secret_env`, never in `args`. The agent never sees a value: secrets are read at each call and masked in its answer, the log and the call's output file.
 
 A call is checked in this order; the first that fails refuses it:
 
 1. The lease holds the step, its plan is approved, the step is `running` and no other call of the step runs. Otherwise the call is refused and nothing is logged.
 2. The plugin is in the step's capabilities' `plugins`. Otherwise `tool_called` with `status: denied`.
 3. The tool is the plugin's, the arguments have its shape and secrets are only where it takes them. Otherwise `tool_called` with `status: error`.
-4. What the call needs from the plan: for shell its program, the first word of `run` with `${{ … }}` filled in, as `command`; for http the URL's host; for git the repository (`repo` as written, else the workspace folder) in `paths.write`; for notify only the call. That must fit the capabilities, as a plan must (*Plan format*); otherwise `status: denied`.
+4. What the call needs from the plan: for shell its program, the first word of `run` with `${{ … }}` filled in, as `command`; for http the URL's host; for git the repository (`repo` as written, else the workspace folder) in `paths.write`; for notify and an external plugin only the call (its `plugin` and `tool`). That must fit the capabilities, as a plan must (*Plan format*); otherwise `status: denied`.
 5. The approved plan must cover it, as a stored `once` plan covers a new one. Otherwise the call is logged with `status: denied` and the step waits with `what: plan_extension`, its `extension` a plan of what the call needs. A person decides with `approve` or `reject`, which `show` prints and explains as for a plan; either way the step is `running` again. An approved extension is added to the plan; with `plan_approval: once` the extended plan becomes the stored one. A rejected one leaves the plan as it was and is not remembered. The agent calls again: an approved call passes, a rejected one asks again. The lease does not run out while the step waits.
-6. The plugin's own checks, with the plan as its limits: http reaches only the plan's hosts (redirects too); git's repository must lie inside the plan's `paths.write`. Otherwise `status: error`.
+6. The plugin's own checks, with the plan as its limits: http reaches only the plan's hosts (redirects too); git's repository must lie inside the plan's `paths.write`. Otherwise `status: error`. For an external plugin: its manifest can be read (otherwise `error`); each of its manifest's `secrets` is in the agent step's `secrets` (otherwise `denied`); and when its server must start, the plugin is trusted as its folder is now (ADR-014; otherwise `denied`, and the message says to run `thymbra plugin trust <id>`).
 
-Then the call runs as a step of the plugin would, with the agent step's secrets and `defaults.plugin_timeout`, but not past the agent step's timeout. Its output file is `<step>.<attempt>.call-<n>.log` in the run's sidecar folder, `n` its number among the step's `tool_called` events, from 1 (refused calls that were logged count too). While it runs, the lease does not run out (the step's timeout still counts), and another call or `complete_step` is refused; `fail_step`, cancelling the run and the step's timeout stop it. When it ends it is logged as `tool_called` with `args` as the agent sent them (`${{ … }}` not filled in), `status` `ok` or `error`, `duration_ms`, `message` and `output_file`, and the agent gets `status`, `outputs` (the plugin's, masked), `message` and `output_file`.
+An external plugin's server is kept open for the agent step (ADR-018): the step's first call or `list_plugin_tools` starts it, the next ones use it. It is started as for a step of the plugin (`docs/spec/procedure-format.md`, *External plugins*), but the manifest's `read_args` and `write_args` get the approved plan's `paths.read` and `paths.write`, not the capabilities' (`hosts_args` gets the capabilities' `hosts`: a plan has hosts only for http). When the plan's paths have changed since (an approved extension, a new claim's plan), the next call stops it and starts a new one. Its process tree is killed when no agent holds the step any more (the step ended, its claim expired, the run ended), when a call of it times out or is stopped, and when the daemon stops. A call that finds its server gone fails (`plugin_crashed`'s message), and the next call starts a new one. The trust check is made only when a server starts.
+
+Then the call runs as a step of the plugin would, with the agent step's secrets and `defaults.plugin_timeout`, but not past the agent step's timeout. Its output file is `<step>.<attempt>.call-<n>.log` in the run's sidecar folder, `n` its number among the step's `tool_called` events, from 1 (refused calls that were logged count too). For an external plugin it has the server's command line when the call started the server, then the call (`> <tool> <arguments>`), the server's stderr meanwhile and the text of the result. A server that `list_plugin_tools` started writes its command line and stderr to `<step>.<attempt>.tools-<plugin>.log`. While it runs, the lease does not run out (the step's timeout still counts), and another call or `complete_step` is refused; `fail_step`, cancelling the run and the step's timeout stop it. When it ends it is logged as `tool_called` with `args` as the agent sent them (`${{ … }}` not filled in), `status` `ok` or `error`, `duration_ms`, `message` and `output_file`, and the agent gets `status`, `outputs` (the plugin's, masked), `message` and `output_file`.
 
 As for a plan, approving an extension covers only what Thymbra does: a `shell` call runs with the user's permissions, and `read` / `write` are not enforced for it.
 
@@ -189,7 +196,7 @@ paths:
 Each entry must lie inside the procedure's and step's `capabilities` (ADR-004): the step's own block, else the procedure's. `call_tool` checks each call against these entries (ADR-018). Checked when the plan is submitted:
 
 - `summary` is required; unknown fields are refused.
-- `plugin` is in the capabilities' `plugins`. A built-in plugin's `tool` is one of its tools: `shell`: `run`; `http`: `request`; `notify`: `send`; `git`: `commit`, `push`. An external plugin's tool is checked by `call_tool`.
+- `plugin` is in the capabilities' `plugins`. A built-in plugin's `tool` is one of its tools: `shell`: `run`; `http`: `request`; `notify`: `send`; `git`: `commit`, `push`. An external plugin's tool is checked by its server when it is called (`list_plugin_tools` lists them).
 - A `shell` call needs `command`, one program name without arguments; other calls have none. An `http` call needs `hosts`, each in the capabilities' `hosts` (in any case); other calls have none. A `git` call needs `paths.write`.
 - `paths.read` lie inside the capabilities' `read`, `paths.write` inside `write`: the same folder or one below it, compared as written, with `~` as it is. A path with `..` is refused.
 

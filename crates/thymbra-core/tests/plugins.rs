@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use thymbra_core::mask::Masker;
-use thymbra_core::plugins::mcp::{Ended, McpCall, Progress, execute};
+use thymbra_core::plugins::mcp::{Deadline, Ended, McpCall, Progress, Session, execute};
 use thymbra_core::plugins::output::Output;
 use thymbra_core::run::Outcome;
 use thymbra_core::runlog::{FailReason, Values};
@@ -263,4 +263,68 @@ async fn cancel_kills_the_server() {
         .unwrap();
     assert_eq!(failure(&ended.outcome).0, FailReason::Cancelled);
     assert_stops_growing(&ticks);
+}
+
+/// An agent step keeps the server open between its calls (ADR-018): one
+/// process answers them all, until it is gone.
+#[tokio::test]
+async fn a_session_serves_several_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = call("count", json!({}), dir.path());
+    let out = Output::file(dir.path().join("calls.log"));
+    let mut file = out.create().await.unwrap();
+    let (_keep, mut cancel) = oneshot::channel();
+    let masker = Masker::default();
+    let deadline = Deadline::after(Duration::from_secs(20));
+    let session = Session::start(
+        &c,
+        &mut file,
+        &masker,
+        deadline,
+        &mut cancel,
+        Arc::new(|_| {}),
+    )
+    .await
+    .unwrap();
+    let count = session
+        .tools()
+        .into_iter()
+        .find(|t| t.name == "count")
+        .unwrap();
+    assert_eq!(count.read_only, Some(true));
+    assert_eq!(count.input_schema, json!({"type": "object"}));
+
+    let mut session = Some(session);
+    for n in 1..=2 {
+        let s = session.take().unwrap();
+        let args = serde_json::Map::new();
+        let (ended, s) = s
+            .call("count", args, &mut file, &masker, deadline, &mut cancel)
+            .await;
+        assert_eq!(outputs(&ended.outcome)["count"], n);
+        assert_eq!(ended.read_only, Some(true));
+        session = s;
+    }
+    // A tool it does not have: an error, and the server stays.
+    let s = session.take().unwrap();
+    let args = serde_json::Map::new();
+    let (ended, s) = s
+        .call("nope", args, &mut file, &masker, deadline, &mut cancel)
+        .await;
+    let (reason, message) = failure(&ended.outcome);
+    assert_eq!(reason, FailReason::ToolError);
+    assert!(message.contains("no tool `nope`"), "{message}");
+    // A crash ends it.
+    let args = serde_json::Map::new();
+    let s = s.expect("still open");
+    let (ended, s) = s
+        .call("crash", args, &mut file, &masker, deadline, &mut cancel)
+        .await;
+    assert_eq!(failure(&ended.outcome).0, FailReason::PluginCrashed);
+    assert!(s.is_none());
+    drop(file);
+    let text = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+    assert_eq!(text.matches("$ ").count(), 1, "{text}");
+    assert_eq!(text.matches("> count {}").count(), 2, "{text}");
+    assert!(text.contains("dying"), "{text}");
 }

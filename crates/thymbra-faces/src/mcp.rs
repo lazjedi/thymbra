@@ -48,18 +48,20 @@ waits for an agent such as you. To do one:
 `lease` it gives: every later call on that step needs it. Send `heartbeat` \
 every `heartbeat_seconds` until you finish, also while you wait; without it \
 the claim ends.
-2. Do nothing yet. Read the `task` and the `capabilities`, then send \
-`submit_plan` with every Thymbra call you intend to make and the paths you \
-will read and write.
+2. Do nothing yet. Read the `task` and the `capabilities`; \
+`list_plugin_tools` gives the tools of each plugin there and their \
+arguments. Then send `submit_plan` with every Thymbra call you intend to \
+make and the paths you will read and write.
 3. Unless the answer says `approved`, a person decides about the plan: call \
 `get_run` now and then until the step is `running`. A rejected plan shows the \
 step as claimed by you again: you may send another plan.
 4. Do the task, with `report_progress` now and then, and finish with \
 `complete_step` (its `outputs`) or `fail_step` (why).
 Make the plan's Thymbra calls with `call_tool`: `plugin`, `tool` and `args` \
-as in a step of that plugin. Write a secret as `${{ secrets.<name> }}`, only \
-where the plugin takes one (shell `env`, git `token`, anywhere in http); you \
-never see its value. One call at a time; while it runs, your lease holds. A \
+as `list_plugin_tools` describes them. Write a secret as \
+`${{ secrets.<name> }}`, only where a built-in plugin takes one (shell `env`, \
+git `token`, anywhere in http); you never see its value. Other plugins get \
+their secrets from Thymbra. One call at a time; while it runs, your lease holds. A \
 call outside the capabilities is refused. A call the plan does not have \
 makes the step wait for a person to approve it as a plan extension: call \
 `get_run` until the step is `running` again, then call again if it was \
@@ -425,16 +427,25 @@ fn tools() -> Vec<Tool> {
             on_lease(json!({ "message": text("Why it failed") }), &["message"]),
         ),
         tool(
+            "list_plugin_tools",
+            "The tools of a plugin in the claimed step's capabilities, with their arguments (a JSON Schema) and whether they only read. Use it to write the plan",
+            true,
+            on_lease(
+                json!({ "plugin": text("A plugin in the capabilities' `plugins`") }),
+                &["plugin"],
+            ),
+        ),
+        tool(
             "call_tool",
-            "Calls a built-in Thymbra plugin for the claimed step, after its plan was approved. One the plan does not have makes the step wait for a person to approve it as a plan extension; one outside the capabilities is refused. Gives the plugin's outputs, secrets masked",
+            "Calls a plugin's tool for the claimed step, after its plan was approved. One the plan does not have makes the step wait for a person to approve it as a plan extension; one outside the capabilities is refused. Gives the plugin's outputs, secrets masked",
             false,
             on_lease(
                 json!({
-                    "plugin": text("A plugin in the capabilities' `plugins`: `shell`, `http`, `notify` or `git`"),
-                    "tool": text("Its tool: shell `run`, http `request`, notify `send`, git `commit` or `push`"),
+                    "plugin": text("A plugin in the capabilities' `plugins`"),
+                    "tool": text("Its tool, as `list_plugin_tools` names it"),
                     "args": {
                         "type": "object",
-                        "description": "As in a step of the plugin. shell: `run` (the command line, no shell) and `env`. http: `url`, `method`, `headers`, `body`. notify: `message`, `title`, `to`. git commit: `repo`, `message`, `paths`; push: `repo`, `remote`, `branch`, `token`, `username`. A secret as `${{ secrets.<name> }}`",
+                        "description": "The tool's arguments, as `list_plugin_tools` describes them. In a built-in plugin a secret as `${{ secrets.<name> }}`",
                     },
                 }),
                 &["plugin", "tool"],
@@ -508,7 +519,8 @@ mod tests {
                 "get_procedure",
                 "list_runs",
                 "get_run",
-                "list_agent_steps"
+                "list_agent_steps",
+                "list_plugin_tools"
             ]
         );
     }

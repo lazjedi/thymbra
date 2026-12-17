@@ -359,6 +359,16 @@ async fn an_agent_calls_a_plugin_over_mcp() {
         run: run.clone(),
         step: "fetch".into(),
     };
+    // The tools of a plugin, for the plan.
+    let tools = call(&agent, "list_plugin_tools", on(json!({"plugin": "http"})))
+        .await
+        .unwrap();
+    assert_eq!(tools["tools"][0]["name"], "request");
+    assert_eq!(tools["tools"][0]["read_only"], false);
+    let e = call(&agent, "list_plugin_tools", on(json!({"plugin": "git"})))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not in the step's capabilities"), "{e}");
     let plan = json!({"summary": "Look first"});
     call(&agent, "submit_plan", on(json!({"plan": plan})))
         .await

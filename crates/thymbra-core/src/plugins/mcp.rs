@@ -1,5 +1,6 @@
 //! External plugins: each step attempt starts the plugin's MCP server, calls
-//! one tool and stops the server (ADR-005).
+//! one tool and stops the server (ADR-005). An agent step keeps a server
+//! open for all its calls of the plugin ([`Session`], ADR-018).
 //!
 //! Two parts, like `plugin:shell`:
 //!
@@ -17,18 +18,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use std::process::ExitStatus;
+
+use process_wrap::tokio::ChildWrapper;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, JsonObject, NumberOrString, ProgressNotificationParam,
-    ProgressToken, ProtocolVersion, RequestMetaObject,
+    ProgressToken, ProtocolVersion, RequestMetaObject, Tool,
 };
-use rmcp::service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, ServiceError};
+use rmcp::service::{
+    ClientLifecycleMode, ClientServiceExt, NotificationContext, RunningService, ServiceError,
+};
 use rmcp::{ClientHandler, RoleClient};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::manifest::Plugin;
-use super::output::Output;
+use super::output::{Output, OutputFile};
 use super::shell::{PrepareError, STDOUT_OUTPUT_LIMIT};
 use super::{read_lines, spawn_in_group};
 use crate::interp::Reference;
@@ -155,9 +161,45 @@ pub fn prepare(
     })
 }
 
-/// Runs `call`. The output file gets the command line, the tool and its
-/// arguments, the server's stderr and the text of the result, all masked.
-/// `progress` hears the server's progress notifications. Sending on
+/// When a call must be over, from its timeout.
+#[derive(Debug, Clone, Copy)]
+pub struct Deadline {
+    at: tokio::time::Instant,
+    timeout: Duration,
+}
+
+impl Deadline {
+    /// `timeout` from now.
+    pub fn after(timeout: Duration) -> Deadline {
+        Deadline {
+            at: tokio::time::Instant::now() + timeout,
+            timeout,
+        }
+    }
+
+    fn missed(&self) -> String {
+        format!(
+            "no result within {}s; the process tree was killed",
+            self.timeout.as_secs()
+        )
+    }
+}
+
+/// A tool as the server listed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: Option<String>,
+    /// Its `inputSchema`.
+    pub input_schema: Value,
+    /// Its `readOnlyHint`: a hint, not a promise.
+    pub read_only: Option<bool>,
+}
+
+/// Runs `call` as one step attempt: starts the server, calls the tool and
+/// kills the process tree. The output file gets the command line, the tool
+/// and its arguments, the server's stderr and the text of the result, all
+/// masked. `progress` hears the server's progress notifications. Sending on
 /// `cancel`, or dropping its sender, kills the process tree.
 ///
 /// - a result: `succeeded`; `structuredContent` becomes the outputs, else
@@ -175,216 +217,405 @@ pub async fn execute(
     cancel: oneshot::Receiver<()>,
     progress: Arc<dyn Fn(Progress) + Send + Sync>,
 ) -> Ended {
-    let failed = |reason, message: String| Ended {
-        outcome: Outcome::Failed {
-            reason,
-            message: masker.mask_str(&message),
-        },
-        read_only: None,
-    };
     let file_name = output.file_name();
     let mut file = match output.create().await {
         Ok(f) => f,
         Err(e) => {
-            return failed(
-                FailReason::ToolError,
-                format!("cannot create {}: {e}", output.path().display()),
-            );
+            let message = format!("cannot create {}: {e}", output.path().display());
+            return failed(masker, FailReason::ToolError, message, None);
         }
     };
-    let head = format!(
-        "$ {}\n> {} {}\n",
-        call.display(),
-        call.tool,
-        Value::Object(call.arguments.clone())
-    );
-    let _ = file.write_all(masker.mask_str(&head).as_bytes()).await;
-
-    let mut c = tokio::process::Command::new(&call.program);
-    c.args(&call.args)
-        .envs(call.env.iter().map(|(k, v)| (k, v)))
-        .current_dir(&call.cwd)
-        .stdin(std::process::Stdio::piped());
-    let mut child = match spawn_in_group(c) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = file.flush().await;
-            return failed(
-                FailReason::ToolError,
-                format!("cannot start `{}`: {e}", call.program),
-            );
-        }
-    };
-    let (Some(stdin), Some(stdout)) = (child.stdin().take(), child.stdout().take()) else {
-        let _ = child.start_kill();
-        return failed(
-            FailReason::ToolError,
-            "the server's stdio is missing".into(),
-        );
-    };
-    let (tx, mut rx) = mpsc::channel::<((), String)>(256);
-    let reader = child
-        .stderr()
-        .take()
-        .map(|err| tokio::spawn(read_lines(err, (), tx)));
-
-    let handler = Handler {
-        progress,
-        last: Arc::new(Mutex::new(None)),
-    };
-    let talk = talk(handler, stdout, stdin, &call.tool, call.arguments.clone());
-    tokio::pin!(talk);
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
+    let deadline = Deadline::after(timeout);
     let mut cancel = cancel;
-    enum End {
-        Talked(Box<Talked>),
-        TimedOut,
-        Cancelled,
-    }
-    let end = loop {
-        tokio::select! {
-            Some(((), line)) = rx.recv() => {
-                let line = masker.mask_str(&line) + "\n";
-                let _ = file.write_all(line.as_bytes()).await;
+    let started = Session::start(call, &mut file, masker, deadline, &mut cancel, progress).await;
+    let mut ended = match started {
+        Err(ended) => ended,
+        Ok(session) => {
+            let arguments = call.arguments.clone();
+            let (ended, session) = session
+                .call(
+                    &call.tool,
+                    arguments,
+                    &mut file,
+                    masker,
+                    deadline,
+                    &mut cancel,
+                )
+                .await;
+            // The server is not needed any more (ADR-005).
+            if let Some(s) = session {
+                s.stop(&mut file, masker).await;
             }
-            t = &mut talk => break End::Talked(Box::new(t)),
-            _ = &mut deadline => break End::TimedOut,
-            _ = &mut cancel => break End::Cancelled,
+            ended
         }
     };
-
-    // The server is not needed any more: kill it and whatever it started
-    // (ADR-005). First note whether it had already ended by itself.
-    let exited = tokio::time::timeout(Duration::from_millis(200), child.wait())
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-    // The rest of stderr, for a moment at most.
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        while let Some(((), line)) = rx.recv().await {
-            let line = masker.mask_str(&line) + "\n";
-            let _ = file.write_all(line.as_bytes()).await;
-        }
-    })
-    .await;
-    if let Some(r) = reader {
-        r.abort();
-    }
     // tokio writes in the background: make sure the file is complete
-    // before anyone reads it, whichever way this returns.
+    // before anyone reads it.
     let _ = file.flush().await;
+    if let Outcome::Succeeded { output_file, .. } = &mut ended.outcome {
+        *output_file = file_name;
+    }
+    ended
+}
 
-    let gone = |what: &str| match exited.and_then(|s| s.code()) {
-        Some(code) => format!("the server {what} (exit code {code})"),
-        None => format!("the server {what}"),
-    };
-    let talked = match end {
-        End::TimedOut => {
-            return failed(
-                FailReason::Timeout,
-                format!(
-                    "no result within {}s; the process tree was killed",
-                    timeout.as_secs()
-                ),
-            );
-        }
-        End::Cancelled => {
-            return failed(
-                FailReason::Cancelled,
-                "the run was cancelled; the process tree was killed".into(),
-            );
-        }
-        End::Talked(t) => *t,
-    };
-    let read_only = talked.read_only;
-    let with_hint = |e: Ended| Ended { read_only, ..e };
-    let result = match talked.result {
-        Ok(r) => r,
-        Err(Failure::Start(e)) if exited.is_some() => {
-            return failed(
-                FailReason::PluginCrashed,
-                format!("{}: {e}", gone("ended during startup")),
-            );
-        }
-        Err(Failure::Start(e)) => {
-            return failed(FailReason::ToolError, format!("MCP startup failed: {e}"));
-        }
-        Err(Failure::NoTool(tools)) => {
-            return failed(
-                FailReason::ToolError,
-                format!(
-                    "the plugin has no tool `{}`; its tools: {}",
-                    call.tool,
-                    if tools.is_empty() {
-                        "none".into()
-                    } else {
-                        tools.join(", ")
-                    }
-                ),
-            );
-        }
-        Err(Failure::Call(ServiceError::McpError(e))) => {
-            return with_hint(failed(
-                FailReason::ToolError,
-                format!(
-                    "the tool call failed: {} (JSON-RPC error {})",
-                    e.message, e.code.0
-                ),
-            ));
-        }
-        Err(Failure::Call(ServiceError::TransportClosed | ServiceError::TransportSend(_))) => {
-            return with_hint(failed(
-                FailReason::PluginCrashed,
-                gone("ended before it answered"),
-            ));
-        }
-        Err(Failure::Call(e)) => {
-            return with_hint(failed(
-                FailReason::ToolError,
-                format!("the tool call failed: {e}"),
-            ));
-        }
-    };
-
-    let text = result_text(&result);
-    if !text.is_empty() {
-        let shown = format!("--- result\n{}\n", masker.mask_str(&text));
-        let _ = file.write_all(shown.as_bytes()).await;
-    }
-    let _ = file.flush().await;
-    if result.is_error == Some(true) {
-        let message = if text.is_empty() {
-            "the tool reported an error".to_string()
-        } else {
-            format!("the tool reported an error: {}", first_chars(&text, 500))
-        };
-        return with_hint(failed(FailReason::ToolError, message));
-    }
-    let mut outputs = Values::new();
-    match result.structured_content {
-        Some(Value::Object(o)) => outputs.extend(o),
-        Some(other) => {
-            outputs.insert("value".into(), other);
-        }
-        None if !text.is_empty() && text.len() <= STDOUT_OUTPUT_LIMIT => {
-            outputs.insert("text".into(), text.into());
-        }
-        None => {}
-    }
-    let outputs = outputs
-        .into_iter()
-        .map(|(k, v)| (k, masker.mask_value(v)))
-        .collect();
+/// `failed`, with the message masked.
+fn failed(masker: &Masker, reason: FailReason, message: String, read_only: Option<bool>) -> Ended {
     Ended {
-        outcome: Outcome::Succeeded {
-            outputs,
-            output_file: file_name,
+        outcome: Outcome::Failed {
+            reason,
+            message: masker.mask_str(&message),
         },
         read_only,
     }
+}
+
+/// A running server, after the MCP handshake and the list of its tools. An
+/// agent step keeps one open for all its calls of the plugin (ADR-018); a
+/// plugin step uses one for its attempt. Dropping it kills the process tree
+/// (ADR-005).
+pub struct Session {
+    client: RunningService<RoleClient, Handler>,
+    tools: Vec<Tool>,
+    process: Process,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("tools", &self.tools.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The server's process tree and its stderr lines.
+struct Process {
+    child: Box<dyn ChildWrapper>,
+    stderr: mpsc::Receiver<((), String)>,
+    reader: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        if let Some(r) = self.reader.take() {
+            r.abort();
+        }
+    }
+}
+
+impl Process {
+    /// Kills the process tree and writes the rest of its stderr. Gives how
+    /// it had ended by itself, if it had.
+    async fn stop(mut self, file: &mut OutputFile, masker: &Masker) -> Option<ExitStatus> {
+        let exited = tokio::time::timeout(Duration::from_millis(200), self.child.wait())
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+        // The rest of stderr, for a moment at most.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(((), line)) = self.stderr.recv().await {
+                write_line(file, masker, &line).await;
+            }
+        })
+        .await;
+        exited
+    }
+}
+
+/// How the server ended by itself, in words.
+fn gone(exited: Option<ExitStatus>, what: &str) -> String {
+    match exited.and_then(|s| s.code()) {
+        Some(code) => format!("the server {what} (exit code {code})"),
+        None => format!("the server {what}"),
+    }
+}
+
+async fn write_line(file: &mut OutputFile, masker: &Masker, line: &str) {
+    let line = masker.mask_str(line) + "\n";
+    let _ = file.write_all(line.as_bytes()).await;
+}
+
+/// How waiting for something of the server's ended.
+enum Pumped<T> {
+    Done(T),
+    TimedOut,
+    Cancelled,
+}
+
+/// Waits for `work`, and writes the server's stderr lines to `file`
+/// meanwhile.
+async fn pump<T>(
+    work: impl Future<Output = T>,
+    stderr: &mut mpsc::Receiver<((), String)>,
+    file: &mut OutputFile,
+    masker: &Masker,
+    deadline: Deadline,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Pumped<T> {
+    tokio::pin!(work);
+    let sleep = tokio::time::sleep_until(deadline.at);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            Some(((), line)) = stderr.recv() => write_line(file, masker, &line).await,
+            t = &mut work => return Pumped::Done(t),
+            _ = &mut sleep => return Pumped::TimedOut,
+            _ = &mut *cancel => return Pumped::Cancelled,
+        }
+    }
+}
+
+impl Session {
+    /// Starts the server of `call` (its program, arguments, environment and
+    /// folder; not its tool), does the MCP handshake and lists the tools.
+    /// Writes the command line and the server's stderr to `file`.
+    pub async fn start(
+        call: &McpCall,
+        file: &mut OutputFile,
+        masker: &Masker,
+        deadline: Deadline,
+        cancel: &mut oneshot::Receiver<()>,
+        progress: Arc<dyn Fn(Progress) + Send + Sync>,
+    ) -> Result<Session, Ended> {
+        let fail = |reason, message| failed(masker, reason, message, None);
+        write_line(file, masker, &format!("$ {}", call.display())).await;
+        let mut c = tokio::process::Command::new(&call.program);
+        c.args(&call.args)
+            .envs(call.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&call.cwd)
+            .stdin(std::process::Stdio::piped());
+        let mut child = match spawn_in_group(c) {
+            Ok(c) => c,
+            Err(e) => {
+                let message = format!("cannot start `{}`: {e}", call.program);
+                return Err(fail(FailReason::ToolError, message));
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.stdin().take(), child.stdout().take()) else {
+            let _ = child.start_kill();
+            let message = "the server's stdio is missing".to_string();
+            return Err(fail(FailReason::ToolError, message));
+        };
+        let (tx, rx) = mpsc::channel::<((), String)>(256);
+        let reader = child
+            .stderr()
+            .take()
+            .map(|err| tokio::spawn(read_lines(err, (), tx)));
+        let mut process = Process {
+            child,
+            stderr: rx,
+            reader,
+        };
+
+        let handler = Handler {
+            progress,
+            last: Arc::new(Mutex::new(None)),
+        };
+        // Newer servers answer `server/discover`; older ones get `initialize`.
+        let lifecycle = ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::LATEST],
+            legacy_version: None,
+        };
+        let handshake = async move {
+            let client = handler
+                .serve_with_lifecycle((stdout, stdin), lifecycle)
+                .await
+                .map_err(|e| e.to_string())?;
+            let tools = client.list_all_tools().await.map_err(|e| e.to_string())?;
+            Ok::<_, String>((client, tools))
+        };
+        let pumped = pump(
+            handshake,
+            &mut process.stderr,
+            file,
+            masker,
+            deadline,
+            cancel,
+        )
+        .await;
+        let e = match pumped {
+            Pumped::Done(Ok((client, tools))) => {
+                return Ok(Session {
+                    client,
+                    tools,
+                    process,
+                });
+            }
+            Pumped::Done(Err(e)) => e,
+            Pumped::TimedOut => {
+                process.stop(file, masker).await;
+                return Err(fail(FailReason::Timeout, deadline.missed()));
+            }
+            Pumped::Cancelled => {
+                process.stop(file, masker).await;
+                return Err(cancelled(masker));
+            }
+        };
+        Err(match process.stop(file, masker).await {
+            exited @ Some(_) => fail(
+                FailReason::PluginCrashed,
+                format!("{}: {e}", gone(exited, "ended during startup")),
+            ),
+            None => fail(FailReason::ToolError, format!("MCP startup failed: {e}")),
+        })
+    }
+
+    /// The tools the server listed when it started.
+    pub fn tools(&self) -> Vec<ToolInfo> {
+        self.tools
+            .iter()
+            .map(|t| ToolInfo {
+                name: t.name.to_string(),
+                description: t.description.as_ref().map(|d| d.to_string()),
+                input_schema: Value::Object((*t.input_schema).clone()),
+                read_only: t.annotations.as_ref().and_then(|a| a.read_only_hint),
+            })
+            .collect()
+    }
+
+    /// Calls `tool`, writing the call, the server's stderr and the text of
+    /// the result to `file`. Gives the session back unless the server is
+    /// gone or was killed (timeout, cancel). The outcome's `output_file` is
+    /// left out: the caller knows its file.
+    pub async fn call(
+        mut self,
+        tool: &str,
+        arguments: JsonObject,
+        file: &mut OutputFile,
+        masker: &Masker,
+        deadline: Deadline,
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> (Ended, Option<Session>) {
+        // Lines from before this call, then the call.
+        while let Ok(((), line)) = self.process.stderr.try_recv() {
+            write_line(file, masker, &line).await;
+        }
+        let head = format!("> {tool} {}", Value::Object(arguments.clone()));
+        write_line(file, masker, &head).await;
+        let Some(found) = self.tools.iter().find(|t| t.name == tool) else {
+            let names: Vec<&str> = self.tools.iter().map(|t| t.name.as_ref()).collect();
+            let message = format!(
+                "the plugin has no tool `{tool}`; its tools: {}",
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            );
+            return (
+                failed(masker, FailReason::ToolError, message, None),
+                Some(self),
+            );
+        };
+        let read_only = found.annotations.as_ref().and_then(|a| a.read_only_hint);
+        let fail = |reason, message| failed(masker, reason, message, read_only);
+        let mut params = CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
+        params.meta = Some(RequestMetaObject::with_progress_token(ProgressToken(
+            NumberOrString::String("thymbra".into()),
+        )));
+        let pumped = pump(
+            self.client.call_tool(params),
+            &mut self.process.stderr,
+            file,
+            masker,
+            deadline,
+            cancel,
+        )
+        .await;
+        let result = match pumped {
+            Pumped::Done(Ok(r)) => r,
+            Pumped::Done(Err(ServiceError::McpError(e))) => {
+                let message = format!(
+                    "the tool call failed: {} (JSON-RPC error {})",
+                    e.message, e.code.0
+                );
+                return (fail(FailReason::ToolError, message), Some(self));
+            }
+            Pumped::Done(Err(ServiceError::TransportClosed | ServiceError::TransportSend(_))) => {
+                let exited = self.stop(file, masker).await;
+                let message = gone(exited, "ended before it answered");
+                return (fail(FailReason::PluginCrashed, message), None);
+            }
+            Pumped::Done(Err(e)) => {
+                self.stop(file, masker).await;
+                let message = format!("the tool call failed: {e}");
+                return (fail(FailReason::ToolError, message), None);
+            }
+            Pumped::TimedOut => {
+                self.stop(file, masker).await;
+                return (fail(FailReason::Timeout, deadline.missed()), None);
+            }
+            Pumped::Cancelled => {
+                self.stop(file, masker).await;
+                let mut ended = cancelled(masker);
+                ended.read_only = read_only;
+                return (ended, None);
+            }
+        };
+        // Lines the server wrote just before it answered.
+        while let Ok(Some(((), line))) =
+            tokio::time::timeout(Duration::from_millis(20), self.process.stderr.recv()).await
+        {
+            write_line(file, masker, &line).await;
+        }
+
+        let text = result_text(&result);
+        if !text.is_empty() {
+            let shown = format!("--- result\n{}\n", masker.mask_str(&text));
+            let _ = file.write_all(shown.as_bytes()).await;
+        }
+        let _ = file.flush().await;
+        if result.is_error == Some(true) {
+            let message = if text.is_empty() {
+                "the tool reported an error".to_string()
+            } else {
+                format!("the tool reported an error: {}", first_chars(&text, 500))
+            };
+            return (fail(FailReason::ToolError, message), Some(self));
+        }
+        let mut outputs = Values::new();
+        match result.structured_content {
+            Some(Value::Object(o)) => outputs.extend(o),
+            Some(other) => {
+                outputs.insert("value".into(), other);
+            }
+            None if !text.is_empty() && text.len() <= STDOUT_OUTPUT_LIMIT => {
+                outputs.insert("text".into(), text.into());
+            }
+            None => {}
+        }
+        let outputs = outputs
+            .into_iter()
+            .map(|(k, v)| (k, masker.mask_value(v)))
+            .collect();
+        let ended = Ended {
+            outcome: Outcome::Succeeded {
+                outputs,
+                output_file: None,
+            },
+            read_only,
+        };
+        (ended, Some(self))
+    }
+
+    /// Kills the process tree and writes the rest of its stderr to `file`.
+    /// Gives how the server had ended by itself, if it had.
+    pub async fn stop(self, file: &mut OutputFile, masker: &Masker) -> Option<ExitStatus> {
+        let Session {
+            client, process, ..
+        } = self;
+        // The core kills the tree itself; it does not wait for rmcp's
+        // cleanup (ADR-005).
+        drop(client);
+        process.stop(file, masker).await
+    }
+}
+
+fn cancelled(masker: &Masker) -> Ended {
+    let message = "the run was cancelled; the process tree was killed".to_string();
+    failed(masker, FailReason::Cancelled, message, None)
 }
 
 /// The text blocks of a result, one after another.
@@ -402,62 +633,6 @@ fn first_chars(s: &str, n: usize) -> String {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
     }
-}
-
-/// What the conversation with the server gave.
-struct Talked {
-    read_only: Option<bool>,
-    result: Result<CallToolResult, Failure>,
-}
-
-enum Failure {
-    /// The MCP handshake failed.
-    Start(String),
-    /// The server has no such tool; these are the tools it has.
-    NoTool(Vec<String>),
-    Call(ServiceError),
-}
-
-/// Handshake, list the tools (for the tool's annotations), call the tool.
-async fn talk(
-    handler: Handler,
-    stdout: impl tokio::io::AsyncRead + Send + Unpin + 'static,
-    stdin: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
-    tool: &str,
-    arguments: JsonObject,
-) -> Talked {
-    let failed = |f| Talked {
-        read_only: None,
-        result: Err(f),
-    };
-    // Newer servers answer `server/discover`; older ones get `initialize`.
-    let lifecycle = ClientLifecycleMode::Auto {
-        preferred_versions: vec![ProtocolVersion::LATEST],
-        legacy_version: None,
-    };
-    let client = match handler
-        .serve_with_lifecycle((stdout, stdin), lifecycle)
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => return failed(Failure::Start(e.to_string())),
-    };
-    let tools = match client.list_all_tools().await {
-        Ok(t) => t,
-        Err(e) => return failed(Failure::Call(e)),
-    };
-    let Some(found) = tools.iter().find(|t| t.name == tool) else {
-        return failed(Failure::NoTool(
-            tools.iter().map(|t| t.name.to_string()).collect(),
-        ));
-    };
-    let read_only = found.annotations.as_ref().and_then(|a| a.read_only_hint);
-    let mut params = CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
-    params.meta = Some(RequestMetaObject::with_progress_token(ProgressToken(
-        NumberOrString::String("thymbra".into()),
-    )));
-    let result = client.call_tool(params).await.map_err(Failure::Call);
-    Talked { read_only, result }
 }
 
 /// Hears the server's notifications; passes progress on, not too often.

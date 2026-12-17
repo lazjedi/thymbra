@@ -1,4 +1,4 @@
-//! `call_tool` (ADR-018): an agent calls a built-in plugin during its step.
+//! `call_tool` (ADR-018): an agent calls a plugin during its step.
 //!
 //! The engine checks a call in this order, and nothing runs unless all
 //! pass:
@@ -15,14 +15,17 @@
 //! The arguments are those of a step of the plugin: `run` and `env` for
 //! `shell.run`; `with` for the others, without git's `action`, which is
 //! the tool. `shell: true` is not available: its command could not be
-//! checked against the plan.
+//! checked against the plan. Thymbra does not read an external plugin's
+//! arguments: the plan must name its tool, and the server is started with
+//! the plan's paths as its limits (ADR-005).
 
 use indexmap::IndexMap;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use super::mcp::ToolInfo;
 use super::{fill, git, http, notify};
 use crate::interp::{Reference, Template};
-use crate::procedure::{Capabilities, Executor, Step};
+use crate::procedure::{BUILTIN_PLUGINS, Capabilities, Executor, Step};
 use crate::run::{Plan, PlannedCall, PlannedPaths};
 
 /// Step 1: the plugin must be in the capabilities' `plugins`.
@@ -72,9 +75,9 @@ pub fn check(plugin: &str, tool: &str, args: &Map<String, Value>) -> Result<(), 
                 "plugin:{plugin} has the tools {tools}, not `{tool}`"
             )]
         }
-        _ => vec![format!(
-            "plugin `{plugin}` cannot be called through `call_tool` in this version of Thymbra: only the built-in shell, http, notify and git can"
-        )],
+        // An external plugin: its server checks its own arguments.
+        _ if tool.trim().is_empty() => vec!["`tool` is empty".to_string()],
+        _ => Vec::new(),
     };
     if let Some(p) = problems.into_iter().next() {
         return Err(p);
@@ -110,7 +113,8 @@ fn shell_problems(args: &Map<String, Value>) -> Vec<String> {
 }
 
 /// `value`, the argument `key`, holds no secret where `plugin` may not use
-/// one, and its `${{ … }}` can be read.
+/// one, and its `${{ … }}` can be read. An external plugin gets secrets
+/// only through its manifest's `secret_env` (ADR-015).
 fn secrets_in_place(plugin: &str, key: &str, value: &Value) -> Result<(), String> {
     let allowed = match plugin {
         "shell" => key == "env",
@@ -129,7 +133,10 @@ fn secrets_in_place(plugin: &str, key: &str, value: &Value) -> Result<(), String
                 let place = match plugin {
                     "shell" => "a secret goes into `env`, never into `run`",
                     "git" => "in git only `token` may hold a secret",
-                    _ => "a notification never holds a secret",
+                    "notify" => "a notification never holds a secret",
+                    _ => {
+                        "an external plugin gets its secrets from its manifest's `secret_env`, never in its arguments"
+                    }
                 };
                 return Err(format!("`{key}`: `${{{{ secrets.{name} }}}}`: {place}"));
             }
@@ -198,7 +205,10 @@ pub fn needs(
             paths.write = vec![repo];
             summary
         }
-        _ => "send a notification".to_string(),
+        "notify" => "send a notification".to_string(),
+        // Thymbra does not read an external plugin's arguments (ADR-018):
+        // the plan names the tool, its paths limit the server.
+        _ => format!("{plugin}.{tool}"),
     };
     Ok(Plan {
         summary: format!("One more call: {summary}"),
@@ -221,7 +231,8 @@ pub fn outside(needs: &Plan, caps: &Capabilities) -> Option<String> {
 }
 
 /// Step 4: a step of the plugin with the call's arguments, for the
-/// plugin's own preparation. It keeps the agent step's id and `secrets`.
+/// plugin's own preparation. It keeps the agent step's id and `secrets`. An
+/// external plugin's step names the tool.
 pub fn as_step(agent_step: &Step, plugin: &str, tool: &str, args: &Map<String, Value>) -> Step {
     let mut step = agent_step.clone();
     step.executor = Executor::Plugin(plugin.into());
@@ -244,8 +255,96 @@ pub fn as_step(agent_step: &Step, plugin: &str, tool: &str, args: &Map<String, V
         if plugin == "git" {
             step.with.insert("action".into(), tool.into());
         }
+        if !BUILTIN_PLUGINS.contains(&plugin) {
+            step.tool = Some(tool.into());
+        }
     }
     step
+}
+
+/// A built-in plugin's tools, for `list_plugin_tools`: what an agent may
+/// call and the arguments each takes. `None` for an external plugin, whose
+/// server lists its own.
+pub fn builtin_tools(plugin: &str) -> Option<Vec<ToolInfo>> {
+    let text = |d: &str| json!({ "type": "string", "description": d });
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| ToolInfo {
+        name: name.into(),
+        description: Some(description.into()),
+        input_schema: json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+        // None only reads: `http.request` may send a `POST`.
+        read_only: Some(false),
+    };
+    let map = |d: &str| json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": d });
+    let tools = match plugin {
+        "shell" => vec![tool(
+            "run",
+            "Runs one program, without a shell. Its program must be the plan's `command`",
+            json!({
+                "run": text("The command line, split into arguments"),
+                "env": map("Environment variables; the only place for a secret"),
+            }),
+            &["run"],
+        )],
+        "http" => vec![tool(
+            "request",
+            "Sends one HTTP request to a host of the plan. A status other than 2xx is an error",
+            json!({
+                "url": text("The URL"),
+                "method": text("GET (the default), HEAD, POST, PUT, PATCH, DELETE or OPTIONS"),
+                "headers": map("Request headers"),
+                "body": { "description": "Text, or JSON sent as JSON" },
+            }),
+            &["url"],
+        )],
+        "notify" => vec![tool(
+            "send",
+            "Shows a notification to the user, or sends it to the workspace's webhook",
+            json!({
+                "message": text("The message"),
+                "title": text("The title; the procedure's by default"),
+                "to": { "type": "array", "items": { "enum": ["os", "webhook"] } },
+            }),
+            &["message"],
+        )],
+        "git" => {
+            let repo = || {
+                text(
+                    "The repository folder, inside the plan's `paths.write`; the workspace by default",
+                )
+            };
+            vec![
+                tool(
+                    "commit",
+                    "Commits the changes in a repository",
+                    json!({
+                        "repo": repo(),
+                        "message": text("The commit message"),
+                        "paths": { "description": "Only these paths: one path or a list" },
+                    }),
+                    &["message"],
+                ),
+                tool(
+                    "push",
+                    "Pushes a repository's branch",
+                    json!({
+                        "repo": repo(),
+                        "remote": text("The remote; the branch's own, else `origin`, by default"),
+                        "branch": text("The branch; the current one by default"),
+                        "token": text("A token, as `${{ secrets.<name> }}`"),
+                        "username": text("The user name for the token"),
+                    }),
+                    &[],
+                ),
+            ]
+        }
+        _ => return None,
+    };
+    Some(tools)
 }
 
 /// The hosts every `http` call of `plan` may reach: the limit of an http
@@ -310,8 +409,10 @@ mod tests {
         assert!(e.contains("`action` is the tool"), "{e}");
         let e = check("git", "commit", &args(json!({}))).unwrap_err();
         assert!(e.contains("needs `with.message`"), "{e}");
-        let e = check("weather", "today", &args(json!({}))).unwrap_err();
-        assert!(e.contains("only the built-in"), "{e}");
+        // An external plugin's server checks its own arguments.
+        assert!(check("weather", "today", &args(json!({"any": [1]}))).is_ok());
+        let e = check("weather", " ", &args(json!({}))).unwrap_err();
+        assert_eq!(e, "`tool` is empty");
     }
 
     #[test]
@@ -333,6 +434,7 @@ mod tests {
             ("shell", "run", json!({"run": format!("curl {token}")})),
             ("git", "commit", json!({"message": token})),
             ("notify", "send", json!({"message": token})),
+            ("weather", "today", json!({"key": {"deep": token}})),
         ];
         for (p, t, a) in refused {
             let e = check(p, t, &args(a)).unwrap_err();
@@ -370,6 +472,42 @@ mod tests {
             "/ws",
         );
         assert!(e.is_err());
+        // An external plugin's call needs only its tool in the plan.
+        let ext = needs(
+            "weather",
+            "today",
+            &args(json!({"city": "x"})),
+            &values,
+            "/ws",
+        )
+        .unwrap();
+        assert_eq!(ext.summary, "One more call: weather.today");
+        assert_eq!(ext.calls[0].tool, "today");
+        assert!(ext.paths.is_empty());
+    }
+
+    #[test]
+    fn built_in_tools_are_listed() {
+        let names = |p: &str| -> Vec<String> {
+            builtin_tools(p)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(names("shell"), ["run"]);
+        assert_eq!(names("http"), ["request"]);
+        assert_eq!(names("notify"), ["send"]);
+        assert_eq!(names("git"), ["commit", "push"]);
+        assert_eq!(builtin_tools("weather"), None);
+        // Each schema names exactly the arguments `check` takes.
+        let push = &builtin_tools("git").unwrap()[1];
+        let keys: Vec<&String> = push.input_schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(keys, ["repo", "remote", "branch", "token", "username"]);
     }
 
     #[test]
@@ -441,5 +579,9 @@ mod tests {
         let git = as_step(&agent, "git", "push", &args(json!({"remote": "origin"})));
         assert_eq!(git.with["action"], "push");
         assert_eq!(git.with["remote"], "origin");
+        assert_eq!(git.tool, None);
+        let ext = as_step(&agent, "weather", "today", &args(json!({"city": "x"})));
+        assert_eq!(ext.tool.as_deref(), Some("today"));
+        assert_eq!(ext.with["city"], "x");
     }
 }

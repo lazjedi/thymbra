@@ -20,7 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::plugins::http::same_host;
-use crate::procedure::{Capabilities, path_within};
+use crate::procedure::{BUILTIN_PLUGINS, Capabilities, path_within};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,11 +216,12 @@ impl Plan {
 
     /// Whether every planned call only reads, which makes `true` the
     /// step's `idempotent` default (ADR-018). No built-in tool counts:
-    /// `http.request` may also send a `POST`. So in this step only a plan
-    /// without calls reads only; external tools' `readOnlyHint` comes with
-    /// `call_tool`.
-    pub fn read_only(&self) -> bool {
-        self.calls.is_empty()
+    /// `http.request` may also send a `POST`. An external tool counts when
+    /// `reads` says so: its server's `readOnlyHint`, once it was heard.
+    pub fn read_only(&self, reads: impl Fn(&PlannedCall) -> bool) -> bool {
+        self.calls
+            .iter()
+            .all(|c| !BUILTIN_PLUGINS.contains(&c.plugin.as_str()) && reads(c))
     }
 
     /// Whether the plan has a `plugin:shell` call, which approval screens
@@ -277,7 +278,7 @@ mod tests {
     fn the_spec_example_fits_its_capabilities() {
         assert_eq!(example().problems(&caps()), Vec::<String>::new());
         assert!(example().uses_shell());
-        assert!(!example().read_only());
+        assert!(!example().read_only(|_| true));
     }
 
     #[test]
@@ -361,11 +362,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_plan_without_calls_reads_only() {
-        assert!(plan(json!({"summary": "think"})).read_only());
+    fn a_plan_reads_only_without_calls_or_with_reading_external_tools() {
+        assert!(plan(json!({"summary": "think"})).read_only(|_| false));
         let one =
             plan(json!({"summary": "s", "calls": [{"plugin": "weather", "tool": "forecast"}]}));
-        assert!(!one.read_only());
+        assert!(!one.read_only(|_| false));
+        assert!(one.read_only(|c| c.tool == "forecast"));
+        // A built-in tool never counts.
+        let http = plan(
+            json!({"summary": "s", "calls": [{"plugin": "http", "tool": "request", "hosts": ["a.b"]}]}),
+        );
+        assert!(!http.read_only(|_| true));
     }
 
     #[test]
