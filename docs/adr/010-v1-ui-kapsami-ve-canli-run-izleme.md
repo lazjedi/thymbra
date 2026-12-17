@@ -54,3 +54,12 @@ Status: Accepted
 - Geç açılan pencere, adımın çıktı dosyasını `GET /runs/{run}/steps/{step}/output` ile okur.
 - Tarayıcının `EventSource`'u token gönderemez; UI akışı `fetch` ile okur (adım 9).
 - Plugin'lerin `progress` mesajları da artık maskelenir, çünkü server adımın secret'larını bilir.
+
+**Uygulama notu (2026-12-17, adım 9a).** Arayüzün ayrıntılı tasarımı `docs/spec/ui.md` içinde. Görünümün referansı `spikes/ui-m3/` prototipi.
+- Görünüm Material 3 Expressive. Framework kullanılmaz: vanilla JS, JSDoc ve `// @ts-check` ile tip denetimi, derleme adımı yok.
+- Arayüz prosedür dosyalarına hiç yazmaz. Yaptığı iki yazma işi uygulamayla paketlenen CLI'dan geçer:
+  - "Create workspace here", `thymbra init`'i çalıştırır.
+  - "New procedure", `thymbra new`'i çalıştırır. `new` dosyayı bir kez oluşturur (ADR-007'nin istisnası). Dosya sonra kullanıcının varsayılan Markdown editöründe açılır.
+- Uygulama açıldığında daemon çalışmıyorsa onu kendisi başlatır (ADR-017).
+- Tepsi: pencere kapatılınca uygulama tepside kalır. Linux'ta bu varsayılan olarak kapalıdır, çünkü GNOME eklentisiz tepsi simgesi göstermez.
+- OS bildirimlerini yalnızca daemon gönderir, uygulama göndermez.

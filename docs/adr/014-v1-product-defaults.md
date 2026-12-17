@@ -29,6 +29,10 @@ Status: Accepted (2026-12-13)
 - Varsayılan İngilizce, ek olarak Türkçe.
 - UI metinleri dil başına bir dosyada tutulur (ör. `locales/en.json`, `locales/tr.json`); yeni dil eklemek kod değişikliği gerektirmez.
 - CLI çıktısı ve run log'ları v1'de İngilizcedir; log'lar veri olarak dil bağımsız kalır.
+- Uygulama notu (2026-12-17, adım 9a):
+  - v1 yalnızca İngilizce çıkar, Türkçe sonraki sürüme kalır.
+  - UI metinleri `ui/src/locales/en.json` dosyasında durur. Yeni bir dil bir dosya eklemekle gelir ve `settings.toml`'daki `language` ile seçilir; dosyası olmayan bir dil İngilizceye düşer.
+  - Çekirdeğin mesajları (doğrulama hataları, `reason`'lar) İngilizce kalır. Bunları çevirmek gerekirse çekirdeğin onlara sabit kodlar vermesi gerekir; bu ayrı bir karardır.
 
 **Workspace düzeni.** Ekosistemdeki yaygın düzen izlenir:
 

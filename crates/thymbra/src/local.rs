@@ -65,7 +65,12 @@ fn ignore_state_dir(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The text of a new procedure: valid, with one human step to replace.
+/// The text of a new procedure: valid as it is, with one human step to
+/// replace. Like an issue template it shows the common fields: in YAML
+/// comments in the frontmatter, and as example steps inside an HTML comment,
+/// which the parser leaves alone (it is CommonMark). Removing the `# ` before
+/// the frontmatter fields and the comment's two lines gives a valid
+/// procedure too (`the_template_is_valid`).
 pub fn template(id: &str) -> String {
     let title: String = {
         let words = id.replace(['-', '_'], " ");
@@ -75,23 +80,83 @@ pub fn template(id: &str) -> String {
             .unwrap_or_default()
     };
     format!(
-        "---
+        r##"---
 thymbra: 1
 id: {id}
+# To run on a schedule, remove the "# " before the next two lines.
+# Use a 5-field cron or `every <duration>` (e.g. every 6h), and an IANA time zone.
+# schedule: "0 9 * * MON"
+# tz: Europe/Istanbul
+#
+# What plugin and agent steps may use. Steps may narrow it, never widen it.
+# A procedure with capabilities is approved once before its first run.
+# capabilities:
+#   read: [~/Documents]
+#   write: [~/Backups]
+#   hosts: [api.example.com]
+#   plugins: [shell, http, notify]
 ---
 # {title}
 
-What this procedure is for.
+What this procedure is for. Everything outside the step blocks is free
+Markdown: write notes, links and checklists here.
 
 ## First step
 
-What to do in this step.
+What to do in this step. A human step waits until you mark it done.
 
 ```step
 id: first
 executor: human
 ```
-"
+
+<!--
+Steps run from top to bottom. Each one is a `##` heading with one step block
+under it. Copy the examples you need out of this comment. Plugin steps need
+the plugin in `capabilities.plugins`, and HTTP steps their host in `hosts`.
+
+## Check free space
+
+```step
+id: disk
+executor: plugin:shell
+run: df -h
+```
+
+## Fetch the status page
+
+```step
+id: status
+executor: plugin:http
+approval: before
+with:
+  url: https://api.example.com/status
+```
+
+## Summarize
+
+The text under the heading is the task of an agent connected through
+`thymbra mcp`.
+
+```step
+id: summarize
+executor: agent
+```
+
+## Notify
+
+```step
+id: done
+executor: plugin:notify
+with:
+  message: Finished
+```
+
+More fields: `when` (a condition over earlier steps), `on_failure`
+(stop or continue), `timeout`, `retry`, `secrets`. The guide is
+docs/guides/writing-procedures.md in the Thymbra repository.
+-->
+"##
     )
 }
 
@@ -192,7 +257,30 @@ mod tests {
         assert!(!set.has_errors(), "{:?}", set.entries[0].parsed.diagnostics);
         let p = set.get("water-plants").unwrap();
         assert_eq!(p.title, "Water plants");
+        // The examples in comments are not steps, and nothing needs approval.
+        assert_eq!(p.steps.len(), 1);
+        assert!(p.capabilities.is_empty());
         assert!(validate(&ws, None).unwrap());
+
+        // With the comments taken away, the examples are valid too.
+        let uncommented: String = template("everything")
+            .lines()
+            .filter(|l| *l != "<!--" && *l != "-->")
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) if rest.starts_with(|c: char| c.is_ascii_lowercase() || c == ' ') => {
+                    rest
+                }
+                _ => l,
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(ws.procedures_dir().join("everything.md"), &uncommented).unwrap();
+        let set = ws.load_procedures().unwrap();
+        assert!(!set.has_errors(), "{uncommented}\n{:?}", set.entries);
+        let p = set.get("everything").unwrap();
+        let ids: Vec<_> = p.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["first", "disk", "status", "summarize", "done"]);
+        assert!(p.schedule.is_some());
 
         // The same id again, or a bad one, is refused.
         assert!(new_procedure(&ws, "water-plants").is_err());
