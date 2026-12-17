@@ -1,0 +1,15 @@
+{
+  "name": "thymbra-ui",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Thymbra's desktop app: the web files. Node only checks and tests them; the app needs no build step.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p .",
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

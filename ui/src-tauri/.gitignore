@@ -1,0 +1,3 @@
+/target/
+# Written by tauri-build at every build.
+/gen/

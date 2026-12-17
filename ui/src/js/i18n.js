@@ -1,0 +1,97 @@
+// @ts-check
+// UI strings: every one is in locales/<lang>.json (ADR-014). v1 ships `en`;
+// another language falls back to it, string by string.
+
+/** @type {Record<string, string>} */
+let strings = {};
+/** @type {Record<string, string>} */
+let fallback = {};
+/** The language of `strings`, for plural rules. */
+let lang = "en";
+
+/**
+ * Fills `{name}` in `template` from `vars`. A name `vars` lacks stays as it
+ * is, so a missing value shows instead of vanishing.
+ * @param {string} template
+ * @param {Record<string, string | number>} [vars]
+ */
+export function format(template, vars = {}) {
+  return template.replace(/\{(\w+)\}/g, (whole, name) =>
+    Object.hasOwn(vars, name) ? String(vars[name]) : whole,
+  );
+}
+
+/**
+ * The string for `key`, in the chosen language, else in English, else the
+ * key itself.
+ * @param {string} key
+ * @param {Record<string, string | number>} [vars]
+ */
+export function t(key, vars) {
+  return format(strings[key] ?? fallback[key] ?? key, vars);
+}
+
+/**
+ * A string that depends on a number: `<key>.one`, `<key>.other`, … as the
+ * language's plural rules pick, with `{count}` filled in.
+ * @param {string} key
+ * @param {number} count
+ * @param {Record<string, string | number>} [vars]
+ */
+export function tn(key, count, vars = {}) {
+  const exact = `${key}.${new Intl.PluralRules(lang).select(count)}`;
+  const known = Object.hasOwn(strings, exact) || Object.hasOwn(fallback, exact);
+  return t(known ? exact : `${key}.other`, { count, ...vars });
+}
+
+/**
+ * A moment as the UI shows it, e.g. "Fri, Dec 18, 09:00": names in the UI's
+ * language, with the 12- or 24-hour clock the OS uses.
+ * @param {string} at RFC 3339
+ */
+export function formatTime(at) {
+  const { hourCycle } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+  return new Intl.DateTimeFormat(lang, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle,
+  }).format(new Date(at));
+}
+
+/**
+ * Sets the strings, for the app and for tests.
+ * @param {string} language
+ * @param {Record<string, string>} chosen
+ * @param {Record<string, string>} [english]
+ */
+export function setStrings(language, chosen, english = chosen) {
+  lang = language;
+  strings = chosen;
+  fallback = english;
+}
+
+/**
+ * Loads `locales/en.json` and, if `language` is another, its own file. A
+ * locale that is missing or broken leaves English.
+ * @param {string} language
+ */
+export async function loadStrings(language) {
+  const english = await readLocale("en");
+  if (language === "en") return setStrings("en", english);
+  try {
+    setStrings(language, await readLocale(language), english);
+  } catch {
+    setStrings("en", english);
+  }
+}
+
+/** @param {string} language @returns {Promise<Record<string, string>>} */
+async function readLocale(language) {
+  if (!/^[a-z]{2,3}(-[A-Za-z0-9]+)?$/.test(language)) throw new Error(`not a language: ${language}`);
+  const res = await fetch(`locales/${language}.json`);
+  if (!res.ok) throw new Error(`locales/${language}.json: ${res.status}`);
+  return res.json();
+}

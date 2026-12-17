@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window. The app's own commands need no permission; the dialog and opener plugins are used from Rust only, so JavaScript gets none of their permissions.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

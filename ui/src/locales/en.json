@@ -1,0 +1,72 @@
+{
+  "action.cancel": "Cancel",
+  "action.create": "Create",
+  "action.create_workspace": "Create workspace here",
+  "action.dismiss": "Dismiss",
+  "action.open_folder": "Open folder…",
+  "action.open_in_editor": "Open in editor",
+  "action.open_other": "Open another folder…",
+  "action.retry_now": "Retry now",
+  "action.start_daemon": "Start daemon",
+
+  "bar.cannot_connect": "Cannot reach the daemon: {message}. Trying again in {seconds} s.",
+  "bar.reconnecting": "Reconnecting… {message}. Trying again in {seconds} s.",
+  "bar.silent": "the daemon sent nothing for 45 s",
+  "bar.starting": "Starting the daemon…",
+  "bar.version": "The daemon is {daemon}, this app is {app}.",
+
+  "create.config": "the workspace settings",
+  "create.gitignore": "gets a {line} line, so the daemon's own files stay out of Git",
+  "create.nothing_changed": "Nothing that exists is changed.",
+  "create.plugins": "for external plugins",
+  "create.procedures": "for your procedure files",
+  "create.runs": "for the run logs",
+  "create.text": "Thymbra makes these in {folder}:",
+  "create.title": "Create a workspace here?",
+
+  "daemon.connecting": "Connecting…",
+  "daemon.not_connected": "Not connected",
+  "daemon.running": "Daemon running",
+  "daemon.starting": "Starting the daemon…",
+  "daemon.title": "Daemon {version}, local HTTP on {http}",
+
+  "detail.choose": "Choose a procedure on the left.",
+  "detail.invalid": "This procedure has errors",
+  "detail.manual": "Manual only",
+  "detail.next": "Next run {when}",
+  "detail.paused": "Its schedule is paused until the errors are fixed.",
+  "detail.warnings": "Warnings",
+
+  "menu.recent": "Recent workspaces",
+
+  "missing.text": "It may have been moved or deleted. Open the workspace where it is now.",
+  "missing.title": "This folder is not there",
+
+  "not_workspace.text": "A workspace is a folder with a thymbra.toml file. Thymbra can create one here, or you can open another folder.",
+  "not_workspace.title": "This folder is not a Thymbra workspace",
+
+  "procedures.heading": "Procedures",
+  "procedures.invalid.one": "1 error · schedule paused",
+  "procedures.invalid.other": "{count} errors · schedule paused",
+  "procedures.loading": "Loading…",
+  "procedures.manual": "Manual only",
+  "procedures.needs_approval": "Needs your approval",
+  "procedures.next": "Next run {when}",
+  "procedures.none": "No procedures yet",
+  "procedures.scheduled": "Scheduled",
+
+  "screen.recent": "Recent workspaces",
+  "screen.recent_gone": "Not found: {path}",
+
+  "theme.change": "Theme: {theme}. Change theme",
+  "theme.current": "Theme: {theme}",
+  "theme.dark": "dark",
+  "theme.light": "light",
+  "theme.system": "system",
+
+  "top.open_sidebar": "Open the sidebar",
+  "top.workspace": "Workspace: {path}",
+
+  "welcome.text": "Thymbra runs procedures written in Markdown, on a schedule or when you start them. Open the folder of a workspace to begin.",
+  "welcome.title": "Open a workspace"
+}
