@@ -1,0 +1,182 @@
+# Desktop UI — v1
+
+Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-014 (language), ADR-016 (layout, CI), ADR-017 (daemon), ADR-004 (local HTTP). The look is the prototype in `spikes/ui-m3/`.
+
+## Scope
+
+- The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
+- It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
+- It writes files in two cases only, both through the bundled CLI: `thymbra init` (*Workspace*) and `thymbra new` (*New procedure*).
+- Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
+
+## Code layout
+
+- `ui/` holds the Tauri v2 app, outside the Cargo workspace (the root `Cargo.toml` excludes it, ADR-016):
+  - `ui/src/`: the web files: HTML, CSS and JavaScript modules;
+  - `ui/src-tauri/`: the Rust side.
+- The Rust side does not depend on `thymbra-core`. It reads two small files, starts programs and opens files.
+- `thymbra` and `thymbra-daemon` are bundled with the app as sidecars (Tauri `externalBin`).
+- JavaScript, with no framework and no build step:
+  - ES modules, imported with their `.js` extension;
+  - `// @ts-check` in every file, with types from JSDoc comments;
+  - the daemon's JSON types in `.d.ts` files;
+  - `ui/tsconfig.json` sets `strict`, `checkJs` and `noEmit`. TypeScript only checks the code; the browser runs the files as they are.
+  - Moving to `.ts` files later stays mechanical: the checker and its rules are the same.
+- Text:
+  - every UI string is in `ui/src/locales/en.json` (ADR-014);
+  - the UI uses `language` from `settings.toml` (`docs/spec/workspace.md`) and falls back to `en` when that locale is missing;
+  - v1 ships English only;
+  - messages from the core (validation errors, `reason`s, output) are English and are shown as they are.
+
+## Look
+
+- **Design system.** Material 3 Expressive, with its own token layer of CSS variables under the M3 names: `--md-sys-color-*`, the corner sizes `--md-sys-shape-corner-*`, and the springs `--spring-<speed>-<spatial|effects>` turned into CSS `linear()` easings.
+- **Custom colors.** `--tb-color-success` (green) and `--tb-color-attention` (yellow), each with a container and an on-container color. ADR-010 asks for green, yellow and red; M3 has `error` for red only.
+- **Fonts and icons.** Roboto Flex, Roboto Mono and Material Symbols Rounded, bundled with the app as a subset of the icons it uses. The app loads nothing from the network.
+- **Theme.** The theme follows the OS. A toggle in the top bar cycles system → light → dark; the app keeps the choice (*App settings*).
+- **Reduced motion.** With "reduce motion" on, only colors and icons change (ADR-010).
+- **No replayed animations.** A view drawn from the current state, for example a run opened later, starts without transitions (ADR-010).
+
+| State | Look |
+| --- | --- |
+| `pending` | Outlined circle, faded row |
+| `running` | Rotating "cookie" shape in `primary`. A wavy bar fills when the step reports progress; without progress, a wave moves. Also shows elapsed time and the last output line. |
+| `waiting` | Yellow badge with a pulse, the row on `attention-container`, the buttons inside the row |
+| `succeeded` | Check on `success-container`, one short "pop", then still |
+| `failed` | Cross on `error-container`, a red row, open, with the message and `reason`; no motion |
+| `skipped` | Faded, not struck through, with the reason: "condition not met" or "you rejected it" |
+| `cancelled`, not run | Faded, with the reason |
+
+## Window
+
+- **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state and the theme toggle.
+- **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
+  - **Needs you:** every step that waits for a person, in every run, as a yellow card. A click opens the run at that step.
+  - **Procedures:** title and schedule in words; an invalid one shows its error count and "schedule paused".
+  - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
+- **Run view.**
+  - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress.
+  - Overall progress is the finished steps out of the steps on the path the run took; skipped steps leave the count (ADR-010).
+  - Actions: "Open in editor" and, while the run is open, "Cancel run".
+- **Steps.** A vertical list joined by a line that fills as steps finish.
+  - Running, waiting and failed steps are open.
+  - A finished step closes on its own, unless the user opened or closed it.
+  - Live output stays open by default and keeps the last 200 lines on screen; the whole output is in the output file (ADR-010).
+- **Agent steps.** These show:
+  - the plan;
+  - one sub-row per `tool_called`;
+  - the progress from `report_progress`, labelled with the agent's name.
+
+  The agent's own tools do not appear (ADR-018).
+- **Procedure view.** It shows:
+  - the file path, schedule (words, the expression and `tz`), next run and "Open in editor";
+  - the validation errors, each with its line and message, in a red banner that says the schedule is paused;
+  - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`);
+  - the procedure's runs.
+- **Procedure approval.** A procedure that needs approval (`needs_approval`) shows its `capabilities` and an "Approve" button. With a shell step, the screen also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them (ADR-004).
+- **Empty procedure list.** It shows a card:
+
+  > **No procedures yet**
+  > A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.
+
+  With three buttons: "Open procedures folder", "How to write a procedure" (opens the guide) and "New procedure".
+
+### What a waiting step offers
+
+| The step waits with | Buttons | Call |
+| --- | --- | --- |
+| `needs_input` (human step) | One per `choice`, else "Mark done" | `POST …/steps/{step}/complete` |
+| `needs_approval`, `what: plan` | "Approve plan", "Reject". The plan's summary, calls and paths, and what approving does not cover (`docs/spec/interfaces.md`, *Plan format*). | `…/approve`, `…/reject` |
+| `needs_approval`, `what: plan_extension` | "Approve", "Reject", with the `extension` | `…/approve`, `…/reject` |
+| `needs_approval`, `what: before` | "Approve", "Reject", with what will run. A secret shows its name, never its value. | `…/approve`, `…/reject` |
+| `needs_approval`, `what: after` | "Approve", "Reject", with the outputs under review | `…/approve`, `…/reject` |
+| `needs_approval`, `what: plugin` | "Allow once", "Reject", and how to trust the plugin (`thymbra plugin trust <id>`) | `…/approve`, `…/reject` |
+| `needs_approval`, `what: procedure` | "Review procedure" opens the procedure approval | `POST /procedures/{id}/approve` |
+| `interrupted` | "Retry", "Mark done", "Cancel run" | `POST …/steps/{step}/resolve` |
+| `needs_agent` | None; a hint that an agent connected through `thymbra mcp` can claim it | — |
+
+Every wait except `needs_agent` is in *Needs you*. A button turns off while its call runs; a refusal (`409`: the step no longer waits) reloads the run.
+
+## Data
+
+- **Connection.**
+  - The Rust side gives JavaScript the address and the token through a Tauri command: `http` from `.thymbra/daemon.json`, and the token from `http-token` in the user config folder (`docs/spec/workspace.md`).
+  - It reads both again at every reconnect, because a restarted daemon has a new port and the token may have changed.
+  - The token stays in memory; the app never stores it.
+- **Requests.** JavaScript calls the daemon with `fetch` and `Authorization: Bearer <token>`. The UI's origin is Tauri's, which the daemon's `Origin` check allows.
+- **Live view.**
+  - `GET /events` is read with `fetch` and a stream reader, because `EventSource` cannot send the token.
+  - After connecting, after reconnecting, and after `lagged`, the UI reads `GET /runs` and `GET /runs/{run}` and then applies the events from then on.
+  - A run opened later reads its output files with `GET /runs/{run}/steps/{step}/output`.
+- **Truth.** The screen never contradicts the run log. Progress comes only from steps and `progress` events; there are no timed progress bars (ADR-010).
+
+## Daemon
+
+- **On open.**
+  - If the workspace's daemon does not answer, the app starts the bundled `thymbra-daemon` for it in the background, as the CLI does (ADR-017), and waits up to 10 s for `daemon.json`.
+  - A daemon started at login (`thymbra daemon install`) is used as it is.
+- **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore starts the daemon with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails.
+- **Lost connection.**
+  - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
+  - If `daemon.json` is gone, the daemon stopped, and the app starts it once.
+  - If that fails too, the bar shows the error and a "Start daemon" button.
+- **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"). The app still connects.
+
+## Workspace
+
+- One workspace at a time.
+- **First launch.** A screen asks to "Open workspace folder". Later launches open the last workspace.
+- **Start argument.** The app also takes a folder as its argument, which wins over the last workspace.
+- **Not a workspace.** A folder without `thymbra.toml` shows "This folder is not a Thymbra workspace" and a "Create workspace here" button.
+  1. A dialog lists what `thymbra init` makes: `thymbra.toml`, `procedures/`, `runs/`, `plugins/`, and the `.thymbra/` line in `.gitignore`. Nothing that exists is changed.
+  2. "Create" runs the sidecar `thymbra init <folder>` and opens the workspace.
+
+## New procedure
+
+1. "New procedure" asks for a name, for example "Weekly backup".
+2. It suggests an `id`, here `weekly-backup`. The user may change it; it is checked with the CLI's rule as it is typed.
+3. The app runs the sidecar `thymbra --workspace <folder> new <id>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`), and the daemon reloads its procedures.
+4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`).
+
+The file exists before the user writes in it. A template left as it is stays a valid, manual-only procedure; it never runs on its own.
+
+"Open in editor" also uses the default app for `.md`.
+
+## Tray
+
+- **Closing the window.** With "Keep running in the tray" on, closing the window keeps the app in the tray. The first time, the app says "Thymbra keeps running in the tray". The setting is on by default on macOS and Windows and off on Linux, where GNOME shows no tray icon without an extension. With it off, closing quits.
+- **The icon.**
+  - It shows the number of running runs: as text next to the icon in the macOS menu bar, and as pre-drawn badge icons (1–9, "9+") on Windows and Linux.
+  - A yellow dot shows that something waits for you.
+- **The menu.** "Open Thymbra", then up to five waiting steps (a click opens the step), then "Quit Thymbra (the daemon keeps running)".
+- **Notifications.** The app sends no notifications; the daemon sends them, also when the app is closed (`docs/spec/interfaces.md`, *OS notifications*). Opening the app from a notification is not in v1.
+- **Start at login.** The app does not start at login in v1; the daemon does when installed.
+
+## App settings
+
+The app keeps its own settings in `ui.toml` in the user config folder (`docs/spec/workspace.md`):
+
+```toml
+recent = ["/home/me/ops-notes"]     # newest first, at most 10
+theme = "system"                   # "system" | "light" | "dark"
+close_to_tray = true               # default: true on macOS and Windows, false on Linux
+tray_hint_shown = true
+```
+
+An invalid file is replaced by the defaults, and a bar says so.
+
+## Security
+
+- The webview loads only the app's own files, under a strict CSP (Tauri `security.csp`):
+  - scripts, styles and fonts from the app;
+  - connections only to `http://127.0.0.1:*`;
+  - no remote content.
+- The token: see *Data*. Masking of secrets is the core's work (ADR-008): the UI shows what it is given.
+
+## Tests
+
+- `tsc --noEmit` for the types.
+- `node --test` for the modules without DOM: event folding, overall progress, the wait table, id suggestion.
+- `cargo test` and `cargo clippy` for `ui/src-tauri/`.
+- CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
+- By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.

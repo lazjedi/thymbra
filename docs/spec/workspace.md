@@ -133,6 +133,7 @@ The same folder holds files that must not live in the workspace, so that whoever
 
   A file that cannot be read gives no secrets and is never overwritten.
 - `plugin-hashes/<key>.json` — a cache of each plugin file's hash with its size and modification time, so that only changed files are read again; `<key>` is the workspace key as in `approvals.toml`. It is here, not in `.thymbra/`, so that whoever can change the workspace cannot also make the cache hide a change. A cached hash is used only if the file was last changed at least 2 seconds before it was hashed. Deleting the file is safe: the hashes are computed again.
+- `ui.toml` — the desktop app's own settings: recent workspaces, theme, closing to the tray (`docs/spec/ui.md`, *App settings*). Only the app reads and writes it.
 
 ## Plugin folder
 

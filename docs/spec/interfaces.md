@@ -9,7 +9,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | Command | Purpose |
 | --- | --- |
 | `init [dir]` | Create a workspace layout |
-| `new <id>` | Create a procedure file (the only engine write to `procedures/`) |
+| `new <id>` | Create a procedure file (the only engine write to `procedures/`). The template is valid as it is: one human step, the common frontmatter fields as YAML comments, and example steps inside an HTML comment (`docs/guides/writing-procedures.md`) |
 | `validate [path]` | Validate procedures; exit non-zero on errors |
 | `list` | List procedures with state (`ok`, `invalid` — schedule paused, `needs_approval`) and next run |
 | `run <procedure> [--input k=v]` | Start a manual run |

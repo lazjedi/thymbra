@@ -34,3 +34,8 @@ thymbra/
 - Windows CI ilk günden çalıştığı için yol, satır sonu ve süreç farkları erken yakalanır.
 
 **Uygulama notu (2026-12-17, adım 9).** CI'a ARM64 runner'ları eklendi: `ubuntu-24.04-arm` ve `windows-11-arm`. `macos-latest` zaten ARM64'tür. Intel macOS (`macos-15-intel`) test edilmez. Repo private olduğu için dakikalar hesabın aylık hakkından düşer; iki runner her PR'a yaklaşık 0,13 $ ekler.
+
+**Uygulama notu (2026-12-17, adım 9a).** Masaüstü uygulaması (Tauri v2) `ui/` klasöründe, Cargo workspace'inin dışında durur. Kök `Cargo.toml` onu `exclude` eder (adım 9b).
+- Uygulamanın Rust tarafı `thymbra-core`'a bağlı değildir. Böylece çekirdeğin `cargo test --workspace`'i Tauri'yi derlemez.
+- Arayüzün CI işi beş platformun hepsinde çalışır: `tsc --noEmit`, `node --test`, ve `ui/src-tauri` için `cargo clippy` ile `cargo test`.
+- Node yalnızca bu denetimler için kullanılır; uygulamayı derlemek Node gerektirmez.
