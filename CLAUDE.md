@@ -33,7 +33,7 @@ Read `docs/adr/README.md` first; it has the index and the implementation order.
 - `when:` is CEL via the `cel` crate, stdlib only. Missing value → `false` + warning; other evaluation errors → step `failed`, `reason: condition_error` (ADR-011, `spikes/cel/`).
 - IPC uses `interprocess` 2.4; the workspace lock is `std::fs::File::try_lock`. `.thymbra/` is `0700`; the daemon checks the peer euid; Windows pipe DACL is owner-only (ADR-017, `spikes/ipc/`).
 - `plugin:shell` steps are `idempotent: false` by default; per-executor defaults are in `docs/spec/procedure-format.md`.
-- Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows (ADR-016).
+- Repo: Cargo workspace with `thymbra-core`, `thymbra-faces`, `thymbra` (bin); CI on Linux, macOS, Windows; Linux and Windows also on ARM64 (`ubuntu-24.04-arm`, `windows-11-arm`); macOS only on ARM64 (ADR-016).
 - License: Apache-2.0 (`LICENSE`, `NOTICE`). Set `license = "Apache-2.0"` once in the workspace `Cargo.toml` and inherit it with `license.workspace = true` (ADR-016).
 - Secrets: OS keychain; files reference secrets by name only; values are never returned over MCP/HTTP and are masked in logs and live output (ADR-008).
 - Git: optional history/backup layer, `git.auto_commit` off by default (ADR-009).
@@ -54,7 +54,7 @@ See the end of `docs/adr/README.md`.
 ## Open items
 
 - Step 8 is done; next is step 9: the Tauri UI (read-only: procedure list, validation errors, live run monitor over SSE; ADR-010). Its design goes slowly, decided with Laz step by step.
-- Also in step 9: ARM64 CI runners for Linux and Windows (`ubuntu-24.04-arm`, `windows-11-arm`); no Intel macOS. Release builds later: Linux and Windows x64 + ARM64, macOS ARM64.
+- Release builds later: Linux and Windows x64 + ARM64, macOS ARM64.
 - To check by hand on macOS and Linux: `cargo test -p thymbra-core --test http -- --ignored` makes one real HTTPS request (to `example.com`) to check TLS against the OS's certificates; it passed on Windows. The CI tests only use plain HTTP on `127.0.0.1`.
 - To check by hand on macOS and Linux: `cargo test -p thymbra-core secrets::tests::the_os_keychain -- --ignored` uses the real OS keychain (it writes and removes one `thymbra-test-…` entry); it passed on Windows. On macOS also check that a daemon reading a secret gets no Keychain prompt, also after the program was rebuilt: the engine reads secrets synchronously and would wait for the prompt.
 - To check by hand on every OS: `cargo test -p thymbra-core --test git -- --ignored` pushes one commit over HTTPS with a token (`plugin:git`'s `with.token`), with no credential helper, to the repository in `THYMBRA_TEST_PUSH_URL` (e.g. `https://github.com/<you>/<repo>.git`), the token in `THYMBRA_TEST_PUSH_TOKEN` (allowed to write contents). It makes a new branch `thymbra-test-<time>`; delete it afterwards. The CI tests push only to a local bare repository.
