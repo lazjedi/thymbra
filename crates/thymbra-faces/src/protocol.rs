@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -140,6 +140,18 @@ pub enum Call {
         step: String,
         lease: String,
         message: String,
+    },
+    /// A tool of a built-in plugin, for the agent's step (ADR-018): `args`
+    /// are those of a step of the plugin (`docs/spec/interfaces.md`).
+    /// Answer: [`ToolResult`]; a refused call is an error.
+    CallTool {
+        run: String,
+        step: String,
+        lease: String,
+        plugin: String,
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Map<String, Value>,
     },
 }
 
@@ -321,6 +333,21 @@ pub struct PlanInfo {
     pub approved: bool,
 }
 
+/// The answer to `call_tool`: the call ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    /// `ok`: the plugin did its work. `error`: it did not; `message` says
+    /// why.
+    pub status: String,
+    /// The plugin's outputs, secrets masked.
+    pub outputs: Values,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The call's output file, relative to the run's sidecar folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
+}
+
 /// The answer to `start_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
@@ -406,6 +433,10 @@ pub struct StepInfo {
     pub plan: Option<Value>,
     #[serde(default)]
     pub plan_approved: bool,
+    /// The calls and paths its agent asks to add to the approved plan,
+    /// while the step waits for a person (`what: plan_extension`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<Value>,
 }
 
 /// An event of the log, as written there.

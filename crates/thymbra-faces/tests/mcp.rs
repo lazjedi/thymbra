@@ -2,9 +2,13 @@
 //! ADR-018): an rmcp client plays the agent, over an in-memory pipe for MCP
 //! and the real socket or pipe for IPC.
 
+#[path = "../../thymbra-core/tests/support/http_server.rs"]
+mod http_server;
+
 use std::sync::Arc;
 use std::time::Duration;
 
+use http_server::Server;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
     ProtocolVersion,
@@ -24,6 +28,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const THINK: &str = "---\nthymbra: 1\nid: think\n---\n# Think\n\n## Ponder\n\nThink it over.\n\n```step\nid: ponder\nexecutor: agent\n```\n";
+
+/// An agent step that may make http requests to `127.0.0.1`.
+const WEB: &str = "---\nthymbra: 1\nid: web\ncapabilities:\n  hosts: [127.0.0.1]\n  plugins: [http]\n---\n# Web\n\n## Fetch\n\nFetch the page.\n\n```step\nid: fetch\nexecutor: agent\n```\n";
 
 struct Silent;
 
@@ -48,6 +55,7 @@ impl World {
         std::fs::create_dir_all(root.join("procedures")).unwrap();
         std::fs::write(root.join("thymbra.toml"), "").unwrap();
         std::fs::write(root.join("procedures/think.md"), THINK).unwrap();
+        std::fs::write(root.join("procedures/web.md"), WEB).unwrap();
         let ws = Workspace::open(&root).unwrap();
         let services = daemon::Services {
             clock: Arc::new(FakeClock::new("2026-12-16T09:00:00Z".parse().unwrap())),
@@ -320,4 +328,88 @@ async fn a_broken_connection_is_opened_again() {
     agent.cancel().await.unwrap();
     let _ = tx.send(());
     again.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_calls_a_plugin_over_mcp() {
+    let server = Server::start().await;
+    let w = World::new().await;
+    let mut person = w.client().await;
+    let () = person
+        .call(Call::ApproveProcedure { id: "web".into() })
+        .await
+        .unwrap();
+    let agent = w.agent("test-agent", Lifecycle::Initialize).await;
+    let started = call(&agent, "start_run", json!({"procedure": "web"}))
+        .await
+        .unwrap();
+    let run = started["run_id"].as_str().unwrap().to_string();
+    let claim = call(&agent, "claim_step", json!({"run": run, "step": "fetch"}))
+        .await
+        .unwrap();
+    let lease = claim["lease"].as_str().unwrap().to_string();
+    let on = |more: Value| {
+        let mut args = json!({"run": run, "step": "fetch", "lease": lease});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    let approve = Call::Approve {
+        run: run.clone(),
+        step: "fetch".into(),
+    };
+    let plan = json!({"summary": "Look first"});
+    call(&agent, "submit_plan", on(json!({"plan": plan})))
+        .await
+        .unwrap();
+    let () = person.call(approve.clone()).await.unwrap();
+
+    // A request the plan does not have: a person extends the plan.
+    let echo =
+        on(json!({"plugin": "http", "tool": "request", "args": {"url": server.url("/echo")}}));
+    let e = call(&agent, "call_tool", echo.clone()).await.unwrap_err();
+    assert!(e.contains("plan extension"), "{e}");
+    let info: RunInfo = person
+        .call(Call::GetRun { run: run.clone() })
+        .await
+        .unwrap();
+    let step = &info.steps[0];
+    assert_eq!(step.status, "waiting (needs_approval: plan_extension)");
+    assert_eq!(
+        step.extension.as_ref().unwrap()["calls"][0]["hosts"],
+        json!(["127.0.0.1"])
+    );
+    let () = person.call(approve).await.unwrap();
+
+    let got = call(&agent, "call_tool", echo).await.unwrap();
+    assert_eq!(got["status"], "ok");
+    assert_eq!(got["outputs"]["status"], 200);
+    assert_eq!(got["output_file"], "fetch.1.call-2.log");
+    // A request that ran and failed is a tool error, with its result.
+    let missing =
+        on(json!({"plugin": "http", "tool": "request", "args": {"url": server.url("/missing")}}));
+    let e = call(&agent, "call_tool", missing).await.unwrap_err();
+    let failed: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(failed["status"], "error");
+    assert!(failed["message"].as_str().unwrap().contains("404"), "{e}");
+    // A plugin outside the capabilities: refused.
+    let notify = on(json!({"plugin": "notify", "tool": "send", "args": {"message": "hi"}}));
+    let e = call(&agent, "call_tool", notify).await.unwrap_err();
+    assert!(e.contains("not in the step's capabilities"), "{e}");
+
+    call(&agent, "complete_step", on(json!({}))).await.unwrap();
+    let done = call(&agent, "get_run", json!({"run": run})).await.unwrap();
+    assert_eq!(done["status"], "succeeded");
+    let calls: Vec<&str> = done["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"]["type"] == "tool_called")
+        .map(|e| e["event"]["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(calls, ["denied", "ok", "error", "denied"]);
+
+    agent.cancel().await.unwrap();
+    w.stop().await;
 }

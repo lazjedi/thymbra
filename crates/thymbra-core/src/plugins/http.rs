@@ -69,6 +69,16 @@ impl std::fmt::Debug for HttpRequest {
 /// What is wrong with an http step's `with`, as far as it can be known
 /// before the run. `hosts` are the step's capabilities' hosts.
 pub fn check_with(with: &IndexMap<String, Value>, hosts: &[String]) -> Vec<WithProblem> {
+    problems(with, Some(hosts))
+}
+
+/// [`check_with`] without the hosts: the arguments' shape, for an agent's
+/// call, whose host is checked against its plan (ADR-018).
+pub fn check_shape(with: &IndexMap<String, Value>) -> Vec<WithProblem> {
+    problems(with, None)
+}
+
+fn problems(with: &IndexMap<String, Value>, hosts: Option<&[String]>) -> Vec<WithProblem> {
     let mut out = Vec::new();
     let mut add = |key: Option<&str>, message: String| out.push(WithProblem::new(key, message));
     for k in with.keys().filter(|k| !KEYS.contains(&k.as_str())) {
@@ -79,7 +89,7 @@ pub fn check_with(with: &IndexMap<String, Value>, hosts: &[String]) -> Vec<WithP
             ),
         );
     }
-    if hosts.is_empty() {
+    if hosts.is_some_and(|h| h.is_empty()) {
         add(
             None,
             "plugin:http reaches only the hosts in the capabilities' `hosts`, and there are none"
@@ -89,10 +99,14 @@ pub fn check_with(with: &IndexMap<String, Value>, hosts: &[String]) -> Vec<WithP
     match with.get("url") {
         None => add(None, "a plugin:http step needs `with.url`".into()),
         Some(Value::String(u)) => {
-            if is_literal(u)
-                && !hosts.is_empty()
-                && let Err(e) = parse_url(u, hosts)
-            {
+            // With no hosts at all, that is the one problem to name.
+            let checked = match hosts {
+                _ if !is_literal(u) => Ok(()),
+                Some([]) => Ok(()),
+                Some(h) => parse_url(u, h).map(|_| ()),
+                None => parse_url_shape(u).map(|_| ()),
+            };
+            if let Err(e) = checked {
                 add(Some("url"), e);
             }
         }
@@ -191,14 +205,21 @@ fn parse_method(m: &str) -> Result<Method, String> {
     Method::from_bytes(upper.as_bytes()).map_err(|e| e.to_string())
 }
 
-fn parse_url(u: &str, hosts: &[String]) -> Result<Url, String> {
+/// `u` as an http(s) URL with a host, whatever the host.
+pub fn parse_url_shape(u: &str) -> Result<Url, String> {
     let url = Url::parse(u.trim()).map_err(|e| format!("`{u}` is not a URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("`{u}`: use an http:// or https:// URL"));
     }
-    let Some(host) = url.host_str() else {
+    if url.host_str().is_none() {
         return Err(format!("`{u}` has no host"));
-    };
+    }
+    Ok(url)
+}
+
+fn parse_url(u: &str, hosts: &[String]) -> Result<Url, String> {
+    let url = parse_url_shape(u)?;
+    let host = url.host_str().unwrap_or_default();
     if !host_allowed(&url, hosts) {
         return Err(format!(
             "host `{host}` is not in the capabilities' `hosts`; add it there to allow it"

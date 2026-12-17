@@ -4,8 +4,10 @@
 //! External plugins are MCP servers in `plugins/<id>/` with a manifest
 //! ([`manifest`]); [`mcp`] runs their steps, once a person trusted the plugin
 //! ([`trust`]). Every plugin step writes its output through [`output`]: to
-//! its file and, line by line, to the live view.
+//! its file and, line by line, to the live view. An agent calls built-in
+//! plugins during its step through `call_tool` ([`call`], ADR-018).
 
+pub mod call;
 pub mod git;
 pub mod http;
 pub mod manifest;

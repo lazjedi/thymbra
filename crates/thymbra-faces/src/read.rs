@@ -107,6 +107,7 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
                         agent: s.agent.clone(),
                         plan: s.plan.clone(),
                         plan_approved: s.plan_approved,
+                        extension: s.extension.clone(),
                     })
                 })
                 .collect();

@@ -650,11 +650,13 @@ fn fields_that_do_not_apply() {
         "steps.a.shell",
         "plugin:http",
     );
+    // An agent step may have secrets for its calls (ADR-018), within the
+    // ceiling.
     assert_error(
         &one_step("", "id: a\nexecutor: agent\nsecrets: [x]\n"),
         10,
         "steps.a.secrets",
-        "agent",
+        "not in the capabilities' `secrets`",
     );
     assert_error(
         &one_step("", "id: a\nidempotent: true\n"),

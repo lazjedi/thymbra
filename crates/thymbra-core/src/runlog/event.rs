@@ -77,6 +77,11 @@ pub enum Event {
         outputs: Option<Values>,
         #[serde(skip_serializing_if = "Option::is_none")]
         output_file: Option<String>,
+        /// With `what: plan_extension`: what the agent's call needs beyond
+        /// its plan, in the plan format (ADR-018). Approved, it joins the
+        /// plan.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extension: Option<serde_json::Value>,
     },
     StepClaimed {
         step: String,
@@ -109,10 +114,17 @@ pub enum Event {
         step: String,
         plugin: String,
         tool: String,
-        /// Secrets are masked before writing.
+        /// As the agent sent them, `${{ … }}` not filled in. Secrets are
+        /// masked before writing.
         args: serde_json::Value,
         status: ToolCallStatus,
         duration_ms: u64,
+        /// Why it failed or was denied.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// The call's output, in the sidecar folder.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
     },
     HumanInput {
         step: String,
@@ -228,6 +240,11 @@ impl Event {
                 && *what != Some(ApprovalSubject::After) =>
             {
                 Err("`outputs` and `output_file` belong to `what: after` only".into())
+            }
+            Event::StepWaiting {
+                what, extension, ..
+            } if extension.is_some() != (*what == Some(ApprovalSubject::PlanExtension)) => {
+                Err("`what: plan_extension` needs `extension`, and only it has one".into())
             }
             Event::StepWaiting {
                 step, reason, what, ..

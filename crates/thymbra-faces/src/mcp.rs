@@ -9,7 +9,9 @@
 //!
 //! The tool list is all an agent can reach. A person's decisions (`approve`,
 //! `reject`, `resolve`, `complete` for human steps, `cancel`, ...) have no
-//! tool.
+//! tool. `call_tool` is the only way to a Thymbra plugin (ADR-018): the
+//! daemon checks each call against the lease, the plan and the
+//! capabilities.
 
 use std::fmt;
 use std::future::Future;
@@ -54,6 +56,14 @@ will read and write.
 step as claimed by you again: you may send another plan.
 4. Do the task, with `report_progress` now and then, and finish with \
 `complete_step` (its `outputs`) or `fail_step` (why).
+Make the plan's Thymbra calls with `call_tool`: `plugin`, `tool` and `args` \
+as in a step of that plugin. Write a secret as `${{ secrets.<name> }}`, only \
+where the plugin takes one (shell `env`, git `token`, anywhere in http); you \
+never see its value. One call at a time; while it runs, your lease holds. A \
+call outside the capabilities is refused. A call the plan does not have \
+makes the step wait for a person to approve it as a plan extension: call \
+`get_run` until the step is `running` again, then call again if it was \
+approved (the step's `plan` has it then).
 Thymbra controls only the calls made through it. Your own tools are outside \
 its control: keep to the plan with them too. A person's decisions (approving \
 a plan, finishing a human step, cancelling a run) are not available here.";
@@ -160,7 +170,7 @@ impl ServerHandler for Server {
             Err(e) => Err(e),
         };
         Ok(match result {
-            Ok(answer) => CallToolResult::structured(shape(&tool.name, answer)),
+            Ok(answer) => to_result(&tool.name, answer),
             // An error the agent should read and act on: a tool error, not
             // a protocol error, which clients do not show.
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
@@ -190,6 +200,18 @@ fn to_call(tool: &Tool, mut args: JsonObject, agent: &str) -> Result<Call, Strin
         call["params"] = Value::Object(args);
     }
     serde_json::from_value(call).map_err(|e| e.to_string())
+}
+
+/// The tool result for the daemon's `answer`. A plugin call that ran but
+/// did not do its work (`status: error`) is a tool error too, with its
+/// result.
+fn to_result(tool: &str, answer: Value) -> CallToolResult {
+    let value = shape(tool, answer);
+    if tool == "call_tool" && value["status"] == "error" {
+        CallToolResult::structured_error(value)
+    } else {
+        CallToolResult::structured(value)
+    }
 }
 
 /// A tool's result must be a JSON object: a list gets a name, a call that
@@ -402,6 +424,22 @@ fn tools() -> Vec<Tool> {
             false,
             on_lease(json!({ "message": text("Why it failed") }), &["message"]),
         ),
+        tool(
+            "call_tool",
+            "Calls a built-in Thymbra plugin for the claimed step, after its plan was approved. One the plan does not have makes the step wait for a person to approve it as a plan extension; one outside the capabilities is refused. Gives the plugin's outputs, secrets masked",
+            false,
+            on_lease(
+                json!({
+                    "plugin": text("A plugin in the capabilities' `plugins`: `shell`, `http`, `notify` or `git`"),
+                    "tool": text("Its tool: shell `run`, http `request`, notify `send`, git `commit` or `push`"),
+                    "args": {
+                        "type": "object",
+                        "description": "As in a step of the plugin. shell: `run` (the command line, no shell) and `env`. http: `url`, `method`, `headers`, `body`. notify: `message`, `title`, `to`. git commit: `repo`, `message`, `paths`; push: `repo`, `remote`, `branch`, `token`, `username`. A secret as `${{ secrets.<name> }}`",
+                    },
+                }),
+                &["plugin", "tool"],
+            ),
+        ),
     ]
 }
 
@@ -526,5 +564,32 @@ mod tests {
         assert_eq!(shape("list_runs", json!([1, 2])), json!({ "runs": [1, 2] }));
         assert_eq!(shape("list_agent_steps", json!([])), json!({ "steps": [] }));
         assert_eq!(shape("get_run", json!({ "a": 1 })), json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn a_plugin_call_that_failed_is_a_tool_error() {
+        let ok = json!({ "status": "ok", "outputs": {} });
+        assert_eq!(to_result("call_tool", ok).is_error, Some(false));
+        let failed = json!({ "status": "error", "outputs": {}, "message": "exit 1" });
+        let r = to_result("call_tool", failed.clone());
+        assert_eq!(r.is_error, Some(true));
+        assert_eq!(r.structured_content, Some(failed));
+    }
+
+    #[test]
+    fn a_call_gets_its_arguments_as_given() {
+        let a = args(json!({
+            "run": "r", "step": "s", "lease": "l", "plugin": "shell", "tool": "run",
+            "args": { "run": "restic backup", "env": { "T": "${{ secrets.t }}" } },
+        }));
+        let call = to_call(&find("call_tool"), a, "a").unwrap();
+        let Call::CallTool {
+            plugin, tool, args, ..
+        } = call
+        else {
+            panic!("{call:?}")
+        };
+        assert_eq!((plugin.as_str(), tool.as_str()), ("shell", "run"));
+        assert_eq!(args["env"]["T"], "${{ secrets.t }}");
     }
 }

@@ -190,6 +190,30 @@ impl Plan {
             && within(&self.paths.write, &approved.paths.write)
     }
 
+    /// This plan with the calls and paths of `extension` added, those it
+    /// does not have yet (ADR-018: an approved plan extension). The summary
+    /// stays.
+    pub fn extended(&self, extension: &Plan) -> Plan {
+        let mut out = self.clone();
+        for c in &extension.calls {
+            if !out.calls.contains(c) {
+                out.calls.push(c.clone());
+            }
+        }
+        let lists = [
+            (&mut out.paths.read, &extension.paths.read),
+            (&mut out.paths.write, &extension.paths.write),
+        ];
+        for (mine, theirs) in lists {
+            for p in theirs {
+                if !mine.contains(p) {
+                    mine.push(p.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Whether every planned call only reads, which makes `true` the
     /// step's `idempotent` default (ADR-018). No built-in tool counts:
     /// `http.request` may also send a `POST`. So in this step only a plan
