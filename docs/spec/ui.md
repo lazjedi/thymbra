@@ -55,7 +55,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state and the theme toggle.
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
-  - **Needs you:** every step that waits for a person, in every run, as a yellow card. A click opens the run at that step.
+  - **Needs you:** every step that waits for a person, in every run, as a yellow card: the runs' `waiting` from `GET /runs`. A click opens the run at that step.
   - **Procedures:** title and schedule in words; an invalid one shows its error count and "schedule paused".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
 - **Run view.**
@@ -110,7 +110,10 @@ Every wait except `needs_agent` is in *Needs you*. A button turns off while its 
 - **Requests.** JavaScript calls the daemon with `fetch` and `Authorization: Bearer <token>`. The UI's origin is Tauri's, which the daemon's `Origin` check allows.
 - **Live view.**
   - `GET /events` is read with `fetch` and a stream reader, because `EventSource` cannot send the token.
-  - After connecting, after reconnecting, and after `lagged`, the UI reads `GET /runs` and `GET /runs/{run}` and then applies the events from then on.
+  - After connecting, after reconnecting, and after `lagged`, the UI reads `GET /runs`, and `GET /runs/{run}` for the run on screen.
+  - The UI does not work out a run's state from events; the daemon does that, as the CLI's `show` does. After an `appended` event it reads that run again with `GET /runs/{run}`, which also updates the run in *Needs you* and *Recent runs*. Each run has at most one such request at a time; events that arrive during it lead to one more read after it.
+  - `procedures` reads `GET /procedures` again; so does the window getting focus, for an editor that just saved a file.
+  - `output` lines are added to the step's live output and `progress` to its progress as they come: neither is in the run's state.
   - A run opened later reads its output files with `GET /runs/{run}/steps/{step}/output`.
 - **Truth.** The screen never contradicts the run log. Progress comes only from steps and `progress` events; there are no timed progress bars (ADR-010).
 
@@ -182,7 +185,7 @@ An invalid file is replaced by the defaults, and a bar says so.
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs, and from step 9c event folding, overall progress, the wait table, id suggestion.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), overall progress, the wait table and the schedule in words; from step 9e id suggestion.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.

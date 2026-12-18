@@ -126,7 +126,7 @@ An agent client usually starts it from a folder of its own, so the client's conf
 
 Each tool is the daemon method with the same name, and its arguments are that method's `params`:
 
-- `list_procedures`; `get_procedure`: `id`, answered with the procedure as `list_procedures` gives it and `source`, its file as written. `list_runs`: `procedure`, `status`, both optional. `get_run`: `run`. `start_run`: `procedure`, `inputs` (values as text).
+- `list_procedures`; `get_procedure`: `id`, answered with the procedure as `list_procedures` gives it, `source`, its file as written, and `outline`, what a valid file says (*Local HTTP*, *What the answers hold*). `list_runs`: `procedure`, `status`, both optional. `get_run`: `run`. `start_run`: `procedure`, `inputs` (values as text).
 - `list_agent_steps`; `claim_step`: `run`, `step`. The calls on a claimed step take `run`, `step` and `lease`, and: `submit_plan` `plan` (*Plan format*), `report_progress` `progress` (0 to 1) and `message`, both optional, `complete_step` `outputs`, `fail_step` `message`, `list_plugin_tools` `plugin`, `call_tool` `plugin`, `tool` and `args` (*`call_tool`*).
 - An argument that is not in the tool's input schema is refused. `agent` in the log is the name in the client's `clientInfo` (from `initialize`, or from each request in protocol versions without it), `agent` when it gives none; `claim_step` has no argument for it.
 - Results are structured content, always an object: a list comes as `procedures`, `runs` or `steps`, and a call that answers nothing gives `{"ok": true}`. The server's `instructions` describe the flow below.
@@ -222,6 +222,7 @@ They mirror the CLI and answer what the daemon answers over IPC, as JSON (`docs/
 | --- | --- | --- |
 | `GET /status` | — | The daemon's status (`thymbra daemon status`) |
 | `GET /procedures` | — | Procedures with state and next run (`thymbra list`) |
+| `GET /procedures/{id}` | — | One procedure, valid or not, with its file as written and, when valid, its outline |
 | `POST /procedures/{id}/approve` | — | `204`; approves the procedure's `capabilities` (`approve-procedure`) |
 | `GET /runs?procedure=&status=` | — | Runs, oldest first (`thymbra runs`) |
 | `POST /runs` | `{"procedure": "…", "inputs": {"k": "v"}}` | `run_id`, `awaiting_procedure_approval` (`thymbra run`) |
@@ -234,6 +235,21 @@ They mirror the CLI and answer what the daemon answers over IPC, as JSON (`docs/
 | `GET /secrets` | — | `[{"name", "place": "keychain" \| "file", "set_at"}]`: names only, never a value |
 | `GET /events` | — | The live view, below |
 
+### What the answers hold
+
+The UI reads these fields as they are; it never parses text or replays events (`docs/spec/ui.md`, *Data*). New fields may appear; a client ignores the ones it does not know.
+
+- **A procedure** (`GET /procedures`): `id`, `title`, `path`, `state` (`ok`, `invalid`, `needs_approval`), `schedule`, `tz`, `next_run` and `diagnostics`: `[{"severity": "error" | "warning", "line", "field", "message", "hint"}]`, in the order the validator found them. `GET /procedures/{id}` adds `source` and `outline`, `null` for an invalid file: `missed`, `overlap`, `plan_approval`, `capabilities` (what approving the procedure approves) and `steps`, each with `id`, `title`, `executor` and its *block*.
+- **A step's block**: `description`, `approval`, `when`, `on_failure`, `choice`, `secrets`, `run`, `shell`, `tool`, `with`, `env`, as written: `${{ … }}` is not filled in, so a secret shows by its name, never its value.
+- **A run** (`GET /runs`): `run_id`, `procedure_id`, `title`, `trigger`, `scheduled_for`, `created`, `started_at`, `ended_at`, `status`, `path` and `waiting`: what waits for a person, in run order, `[{"step", "title", "reason", "what", "since"}]`. `step: null` is the run itself, waiting for its procedure's approval. A step that waits for an agent is not listed: no person can do that work.
+- **One run** (`GET /runs/{run}`): the same fields and `steps`, `warnings`, `end_reason`, `state_error`, `skipped_occurrences` and `events`. Each step has:
+  - `state`: `pending`, `running`, `waiting`, `claimed`, `retry_scheduled`, `succeeded`, `failed` or `skipped`; `reason` (why it waits, failed or was skipped, as in the log), `what` (what a `needs_approval` wait is for), `since`, `retry_at`;
+  - `attempt`, `outputs`, `message`, `output_file`;
+  - for agent steps `agent`, `plan`, `plan_approved`, `extension` and `calls`, one per `tool_called` event: `at`, `plugin`, `tool`, `args`, `status`, `duration_ms`, `message`, `output_file`;
+  - `review`: the `outputs` and `output_file` an `approval: after` gate waits on;
+  - `definition`: its block in the run's procedure snapshot, which is what the run uses;
+  - `status`: the state in words, for the CLI (`waiting (needs_approval: plan)`).
+
 An error is `{"error": "<why>"}` with `400` (a bad body, query, input or ambiguous run id), `401` (no or wrong token), `403` (`Host` or `Origin`), `404` (no such resource, run, procedure or step output), `405` (another method), `409` (it does not fit the run's state: a step that does not wait, a run that has ended), `500` (the daemon failed, e.g. a file it cannot write) or `503` (the daemon is stopping).
 
 ### Live view
@@ -245,8 +261,10 @@ An error is `{"error": "<why>"}` with `400` (a bad body, query, input or ambiguo
 | `appended` | `run_id`, `procedure_id`, `seq`, `at`, `event`: an event just written to a run log, masked as in the log (the same as in `GET /runs/{run}`'s `events`) |
 | `progress` | `run_id`, `procedure_id`, `step`, `ratio` (0–1 or `null`), `message` (masked): an external plugin's progress, never written to the log |
 | `output` | `run_id`, `procedure_id`, `step`, `attempt`, `line`: one line of a step's output file, masked like it, as it is written; at most 4096 bytes, a longer line is cut and ends with `…` |
+| `procedures` | `{}`: the procedure list may have changed (a file was added, changed or removed, or a procedure was approved); read `GET /procedures` again |
 | `lagged` | `stream` (`events` or `output`), `missed`: the client fell behind and missed that many; read the runs (and output files) again |
 
 - A comment line every 15 seconds keeps the connection open. The stream ends when the daemon stops.
-- There is no replay (`Last-Event-ID` is ignored): after connecting, and after reconnecting, the client reads `GET /runs` and `GET /runs/{run}` and applies the events from then on. The stream sends nothing for events written before it connected.
+- There is no replay (`Last-Event-ID` is ignored): the stream sends nothing for events written before it connected. After connecting, and after reconnecting, the client reads `GET /runs` and the runs it shows; after an `appended` event it reads that run again with `GET /runs/{run}`, which also has the run's fields for `GET /runs`. The events say that a run changed; the answers say how.
+- The daemon reads the procedure files again every 10 seconds and on `thymbra reload`; `procedures` follows a change it finds.
 - A browser's `EventSource` cannot send the token; the UI reads the stream with `fetch`.
