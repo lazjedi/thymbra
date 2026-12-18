@@ -65,6 +65,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - A run that waits for its procedure's approval says so under the header, with "Review procedure".
 - **Steps.** A vertical list joined by a line that fills as steps finish.
   - Running, waiting and failed steps are open.
+  - A step's description shows with the values known so far filled in (`filled`, ADR-015).
   - A finished step closes on its own, unless the user opened or closed it.
   - A step that an ended run never finished, such as one that waited when the run was cancelled, shows as *Not run*.
   - A step's row ends with how long it has run or waited, or how long it took (`started_at` to `since`).
@@ -116,7 +117,7 @@ Other shapes show the expression: a month field, both day fields (cron's "either
 | `needs_input` (human step) | One per `choice` (the first filled), else "Mark done" | `POST …/steps/{step}/complete` |
 | `needs_approval`, `what: plan` | "Approve plan", "Reject". The plan's summary, calls and paths, and what approving does not cover (`docs/spec/interfaces.md`, *Plan format*). | `…/approve`, `…/reject` |
 | `needs_approval`, `what: plan_extension` | "Approve", "Reject", with the `extension` | `…/approve`, `…/reject` |
-| `needs_approval`, `what: before` | "Approve", "Reject", with what will run. A secret shows its name, never its value. | `…/approve`, `…/reject` |
+| `needs_approval`, `what: before` | "Approve", "Reject", with what will run: the values filled in (`filled`), and under a value that came from `${{ … }}`, faded, the text as written. A secret shows its name, never its value. | `…/approve`, `…/reject` |
 | `needs_approval`, `what: after` | "Approve", "Reject", with the outputs under review | `…/approve`, `…/reject` |
 | `needs_approval`, `what: plugin` | "Allow once", "Reject", and how to trust the plugin (`thymbra plugin trust <id>`) | `…/approve`, `…/reject` |
 | `needs_approval`, `what: procedure` | "Review procedure" opens the procedure approval | `POST /procedures/{id}/approve` |

@@ -30,7 +30,7 @@ fn version() -> String {
         .expect("run by cargo")
         .replace('\\', "/");
     format!(
-        "---\nthymbra: 1\nid: version\ninputs:\n  who:\n    type: string\n  times:\n    type: number\n    default: 2\ncapabilities:\n  plugins: [shell]\n---\n# Version\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:shell\nrun: '\"{cargo}\" --version'\n```\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"
+        "---\nthymbra: 1\nid: version\ninputs:\n  who:\n    type: string\n  times:\n    type: number\n    default: 2\ncapabilities:\n  plugins: [shell]\n---\n# Version\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:shell\nrun: '\"{cargo}\" --version'\n```\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n\nLook for ${{{{ inputs.who }}}} at ${{{{ steps.ask.outputs.x }}}}, ${{{{ inputs.times }}}} times.\n"
     )
 }
 
@@ -604,6 +604,20 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
     let info = http.get(&format!("/runs/{run}")).await.json();
     assert_eq!(info["status"], "cancelled");
     assert_eq!(info["waiting"], json!([]));
+    // What a person reads: the values known, the others as written.
+    let look = &info["steps"][1];
+    assert_eq!(
+        look["definition"]["description"],
+        "Look for ${{ inputs.who }} at ${{ steps.ask.outputs.x }}, ${{ inputs.times }} times."
+    );
+    assert_eq!(
+        look["filled"]["description"],
+        "Look for me at ${{ steps.ask.outputs.x }}, 2 times."
+    );
+    assert_eq!(
+        info["steps"][0]["filled"]["run"],
+        info["steps"][0]["definition"]["run"]
+    );
 
     // A human step: its state, why it waits, since when, its choices.
     let a = http.post("/runs", r#"{"procedure": "wait"}"#).await;

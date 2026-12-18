@@ -399,6 +399,7 @@ mod tests {
             review: None,
             calls: Vec::new(),
             definition: Default::default(),
+            filled: Default::default(),
         }
     }
 

@@ -1000,6 +1000,36 @@ fn agent_task_text() {
 }
 
 #[test]
+fn every_description_is_checked_like_a_template() {
+    let ok = one_step(
+        "inputs:\n  v: {type: string, default: x}\n",
+        "id: a\nexecutor: human\n",
+    );
+    let ok = ok.replace("```\n", "```\n\nCheck ${{ inputs.v }} for ${{ run.id }}.\n");
+    let p = valid(&ok);
+    assert_eq!(
+        p.steps[0].description,
+        "Check ${{ inputs.v }} for ${{ run.id }}."
+    );
+    // `$${{` stays text.
+    valid(&ok.replace("${{ run.id }}", "$${{ not a ref }}"));
+    for (bad, says) in [
+        ("${{ secrets.tok }}", "shown on screen"),
+        ("${{ inputs.nope }}", "unknown input"),
+        ("${{ steps.a.outputs.x }}", ""),
+        ("${{ oops }}", "not a valid reference"),
+    ] {
+        let errs = errors(&ok.replace("${{ inputs.v }}", bad));
+        assert!(
+            errs.iter()
+                .any(|d| d.field.as_deref() == Some("steps.a.description")
+                    && d.message.contains(says)),
+            "{bad}: {errs:?}"
+        );
+    }
+}
+
+#[test]
 fn step_outputs_from_earlier_steps() {
     let body = "## A\n\n```step\nid: a\nexecutor: plugin:shell\nrun: ls\n```\n\n## B\n\n```step\nid: b\nexecutor: plugin:shell\nrun: echo ${{ steps.a.outputs.x }} ${{ steps.c.outputs.y }}\n```\n\n## C\n\n```step\nid: c\n```\n";
     let src = doc("capabilities:\n  plugins: [shell]\n", body);

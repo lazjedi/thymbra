@@ -203,6 +203,7 @@
   "wait.before": "Approve before it runs",
   "wait.before.secrets": "It reads the secrets {names}; their values are never shown.",
   "wait.before.title": "What will run",
+  "wait.before.written": "As written in the procedure file",
   "wait.interrupted": "Interrupted · you decide",
   "wait.interrupted.hint": "The daemon stopped while this step ran, and the step is not safe to run twice. Retry it, mark it done or cancel the run.",
   "wait.needs_agent": "Waiting for an agent",

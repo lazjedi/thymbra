@@ -271,8 +271,13 @@ interface StepInfo {
   review?: { outputs: Record<string, unknown>; output_file: string | null };
   /** Its agent's `call_tool` calls, in order. */
   calls: CallInfo[];
-  /** Its block in the run's procedure snapshot. */
+  /** Its block in the run's procedure snapshot, as written. */
   definition: StepDefinition;
+  /**
+   * `definition` with the values known so far in its `${{ … }}`; secrets
+   * and values not known yet stay as written.
+   */
+  filled: StepDefinition;
 }
 
 interface MissedInfo {

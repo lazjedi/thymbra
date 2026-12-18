@@ -32,7 +32,7 @@ Nereye girebilir:
 | `env` | Evet | Evet |
 | `with` (yerleşik plugin'ler: `http`, `notify`, `git`) | Evet | Evet; çekirdek kendisi kullanır ve log'da maskeler |
 | `with` (harici MCP plugin'leri) | Evet | Hayır; harici plugin secret'ı yalnızca manifest'teki `secret_env` ile alır (ADR-005, ADR-008) |
-| Agent adımının açıklaması (görev metni) | Evet | Hayır |
+| Bir adımın açıklaması (agent'ın görev metni; UI'da kişiye gösterilen metin) | Evet | Hayır |
 
 Kurallar:
 
@@ -50,5 +50,7 @@ Kurallar:
 - Sözdizimi GitHub Actions'a benzer; birçok kullanıcı tanır. Fark: içinde ifade yoktur, yalnızca yol vardır.
 
 **Uygulama notu (2026-12-15, adım 6b).** `plugin:notify` için `with` içinde secret yasaktır; bu, yukarıdaki tablonun yerleşik plugin'ler satırını daraltır. Bir bildirim ekranda gösterilir, webhook'a gider ve daemon log'una yazılır; secret'ın orada işe yaradığı bir durum yoktur. `plugin:http` için secret'lar `with` içinde kullanılabilir (örneğin `Authorization` başlığında); çekirdek onları kendisi kullanır ve log'da maskeler.
+
+**Uygulama notu (2026-12-18, adım 9d-3).** Tablonun son satırı agent adımından her adıma genişledi. UI bir adımın açıklamasını ve `approval: before` kapısında çalışacak olanı (`run`, `tool`, `with`, `env`) değerleri yerleştirilmiş olarak gösterir; onaylayan kişi gerçekte çalışacak komutu görür. Bilinmeyen değerler (henüz çalışmamış bir adımın çıktısı) ve secret'lar yazıldığı gibi kalır. Açıklama ekranda gösterildiği için secret içeremez; doğrulayıcı her adımın açıklamasını bu tabloya göre denetler.
 
 **Uygulama notu (2026-12-16, adım 6c).** `plugin:git` için `with` içinde secret yalnızca `token` alanında kullanılabilir. Diğer alanlar (commit mesajı, yollar, uzak depo, dal) depoya, geçmişine veya çıktı dosyasına gider. `plugin:git` adımında `env` de yoktur: git'i çekirdek kendisi, kendi ortamıyla başlatır.

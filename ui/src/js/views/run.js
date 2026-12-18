@@ -565,7 +565,8 @@ function meta(s, look, wait, live) {
 function top(s, look, wait) {
   /** @type {(Node | null)[]} */
   const out = [];
-  const desc = s.definition.description.trim();
+  // What a person reads has the values in it.
+  const desc = s.filled.description.trim();
   if (desc && (look === "running" || look === "waiting" || look === "pending")) {
     out.push(h("p", { class: "desc" }, inlineCode(desc)));
   }
@@ -703,21 +704,40 @@ function planCard(plan, heading, notes) {
   return card;
 }
 
-/** What a step waiting with `before` will run; secrets by name only. @param {StepInfo} s */
+/**
+ * What a step waiting with `before` will run, with the values in it; under
+ * a value that came from `${{ … }}`, faded, the text as written. Secrets
+ * stay by name.
+ * @param {StepInfo} s
+ */
 function willRun(s) {
-  const d = s.definition;
-  /** @type {[string, unknown][]} */
+  const d = s.filled;
+  const w = s.definition;
+  /** @type {[string, unknown, unknown][]} name, value, as written */
   const rows = [];
-  if (d.run !== undefined) rows.push(["run", d.run]);
-  if (d.shell) rows.push(["shell", "true"]);
-  if (d.tool !== undefined) rows.push(["tool", d.tool]);
-  for (const [k, v] of Object.entries(d.with)) rows.push([`with.${k}`, v]);
-  for (const [k, v] of Object.entries(d.env)) rows.push([`env.${k}`, v]);
+  if (d.run !== undefined) rows.push(["run", d.run, w.run]);
+  if (d.shell) rows.push(["shell", "true", "true"]);
+  if (d.tool !== undefined) rows.push(["tool", d.tool, w.tool]);
+  for (const [k, v] of Object.entries(d.with)) rows.push([`with.${k}`, v, w.with[k]]);
+  for (const [k, v] of Object.entries(d.env)) rows.push([`env.${k}`, v, w.env[k]]);
+  /** @param {unknown} v */
+  const text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
+  const list = h(
+    "dl",
+    { class: "kv mono" },
+    rows.map(([k, v, written]) => [
+      h("dt", {}, k),
+      h("dd", {}, text(v)),
+      written !== undefined && text(written) !== text(v)
+        ? [h("dt", { class: "written" }), h("dd", { class: "written", title: t("wait.before.written") }, text(written))]
+        : null,
+    ]),
+  );
   const card = h(
     "div",
     { class: "card" },
     h("div", { class: "card-h" }, icon(execIcon(s.executor)), h("span", {}, t("wait.before.title"))),
-    values(rows),
+    list,
   );
   if (d.secrets.length) card.append(hint("key", t("wait.before.secrets", { names: d.secrets.join(", ") })));
   return card;

@@ -115,6 +115,23 @@ impl Template {
         }
         Ok(out)
     }
+
+    /// Puts in the values `lookup` knows and leaves the other references as
+    /// written, for showing a step to a person: a value of a step that has
+    /// not run yet, or a secret, stays `${{ … }}`. Nothing is made up.
+    pub fn render_known(&self, lookup: impl Fn(&Reference) -> Option<String>) -> String {
+        let mut out = String::new();
+        for segment in &self.segments {
+            match segment {
+                Segment::Literal(s) => out.push_str(s),
+                Segment::Ref(r) => match lookup(r) {
+                    Some(v) => out.push_str(&v),
+                    None => out.push_str(&format!("${{{{ {r} }}}}")),
+                },
+            }
+        }
+        out
+    }
 }
 
 /// Every string inside a JSON value, map keys excluded: where `${{ … }}` can
@@ -169,6 +186,16 @@ mod tests {
 
     fn lit(s: &str) -> Segment {
         Segment::Literal(s.into())
+    }
+
+    #[test]
+    fn render_known_keeps_what_it_does_not_know() {
+        let t = Template::parse("ping -n ${{inputs.n}} ${{ secrets.tok }} $${{ x }}").unwrap();
+        let known = t.render_known(|r| match r {
+            Reference::Input(n) if n == "n" => Some("2".into()),
+            _ => None,
+        });
+        assert_eq!(known, "ping -n 2 ${{ secrets.tok }} ${{ x }}");
     }
 
     #[test]
