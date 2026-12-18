@@ -18,9 +18,9 @@ use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
 use thymbra_core::workspace::{Workspace, WorkspaceError};
 
 use crate::protocol::{
-    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, MissedInfo, ProcedureDetail,
-    ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, StepDefinition, StepInfo,
-    StepOutline, WaitingInfo,
+    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, MissedInfo,
+    ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary,
+    StepDefinition, StepInfo, StepOutline, WaitingInfo,
 };
 
 /// Every procedure file with its state and next scheduled run.
@@ -225,6 +225,15 @@ fn outline(p: &Procedure) -> ProcedureOutline {
         missed: snake(&p.missed),
         overlap: snake(&p.overlap),
         plan_approval: snake(&p.plan_approval),
+        inputs: p
+            .inputs
+            .iter()
+            .map(|(name, def)| InputOutline {
+                name: name.clone(),
+                ty: def.ty.to_string(),
+                default: def.default.clone(),
+            })
+            .collect(),
         capabilities: CapabilitiesInfo {
             read: c.read.clone(),
             write: c.write.clone(),

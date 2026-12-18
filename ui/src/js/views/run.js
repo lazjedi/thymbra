@@ -4,14 +4,16 @@
 // its plan, its calls and its output. It draws a `RunInfo` as the daemon
 // gives it; the shell reads the run again after its events and calls
 // `update`, which changes only what changed, so open panels and the
-// output's scroll position stay. Step 9d-1 only shows; the buttons come
-// with 9d-2.
+// output's scroll position stay. A waiting step has the buttons of its wait
+// (docs/spec/ui.md, What a waiting step offers); the header has "Cancel run".
 
 import { $, cookie, h, icon, inlineCode } from "../dom.js";
 import { formatTime, t, tn } from "../i18n.js";
-import { clock, duration, isOpen, overall, stepLook, waitKey } from "../runs.js";
+import { answersFor, clock, duration, isOpen, overall, stepLook, waitKey } from "../runs.js";
+import { confirmDialog } from "./dialogs.js";
 
 /** @typedef {import("../output.js").LiveLog} LiveLog */
+/** @typedef {import("../http.js").StepAnswer} StepAnswer */
 /** @typedef {{ ratio: number | null, message: string | null }} Progress */
 
 /**
@@ -22,6 +24,10 @@ import { clock, duration, isOpen, overall, stepLook, waitKey } from "../runs.js"
  * @property {(step: string) => boolean | undefined} toggled whether the user opened (`true`) or closed (`false`) the step
  * @property {(step: string, open: boolean) => void} toggle the user opened or closed the step
  * @property {(() => void) | null} openEditor opens the procedure file; `null` when it is not known
+ * @property {() => void} openProcedure shows the run's procedure, for its approval
+ * @property {(step: string, answer: StepAnswer) => Promise<void>} answer answers a waiting
+ *   step; rejects when the daemon refused, after saying why
+ * @property {() => Promise<void>} cancel cancels the run; rejects as `answer` does
  */
 
 /** Material Symbols for executors; an external plugin gets `extension`. */
@@ -110,6 +116,10 @@ export class RunView {
      */
     this.pin = null;
     this.pinTimer = 0;
+    /** @type {Set<string>} steps whose answer is on its way */
+    this.busy = new Set();
+    /** "Cancel run" is on its way. */
+    this.cancelling = false;
   }
 
   /**
@@ -195,6 +205,67 @@ export class RunView {
     }
   }
 
+  /**
+   * The buttons of a waiting step, by what it waits for; `null` for an
+   * agent's wait, which no person answers.
+   * @param {StepInfo} s
+   * @param {string} wait
+   */
+  buttons(s, wait) {
+    const list = answersFor(wait, s.definition.choice ?? []);
+    if (!list.length) return null;
+    const row = h("div", { class: "btn-row" });
+    for (const { label, answer, style, sym } of list) {
+      row.append(
+        h(
+          "button",
+          {
+            class: `btn ${style}`,
+            disabled: this.busy.has(s.id),
+            onclick: () => (answer === "procedure" ? this.host.openProcedure() : this.act(s.id, answer, row)),
+          },
+          sym ? icon(sym) : null,
+          label,
+        ),
+      );
+    }
+    return row;
+  }
+
+  /**
+   * Sends a person's answer. The buttons stay off when it went through:
+   * the run, read again, no longer waits there.
+   * @param {string} step
+   * @param {StepAnswer} answer
+   * @param {HTMLElement} row
+   */
+  async act(step, answer, row) {
+    if (answer.kind === "resolve" && answer.resolution === "cancel_run" && !(await askCancel())) return;
+    this.busy.add(step);
+    setButtons(row, true);
+    try {
+      await this.host.answer(step, answer);
+    } catch {
+      setButtons(row, false);
+    } finally {
+      this.busy.delete(step);
+    }
+  }
+
+  async cancelRun() {
+    if (this.cancelling || !(await askCancel())) return;
+    this.cancelling = true;
+    this.paintHeader();
+    try {
+      await this.host.cancel();
+    } catch {
+      // The host said why.
+    } finally {
+      this.cancelling = false;
+      if (this.run) this.paintHeader();
+    }
+  }
+
   paintHeader() {
     const run = /** @type {RunInfo} */ (this.run);
     const header = /** @type {HTMLElement} */ (this.header);
@@ -220,6 +291,16 @@ export class RunView {
         )
       : null;
     const editor = this.host.openEditor;
+    const open = isOpen(run);
+    const cancel = open
+      ? h(
+          "button",
+          { class: "btn outlined danger", disabled: this.cancelling, onclick: () => this.cancelRun() },
+          icon("stop"),
+          t("action.cancel_run"),
+        )
+      : null;
+    const forProcedure = open && run.waiting.some((w) => w.step === null);
     const parts = [
       h("div", { class: "crumb" }, icon("history"), h("span", {}, t("run.crumb")), h("code", { title: run.run_id }, run.run_id)),
       h("h1", {}, run.title ?? run.procedure_id),
@@ -228,11 +309,32 @@ export class RunView {
         ? h("p", { class: "muted end-reason" }, inlineCode(run.end_reason))
         : null,
       bar,
-      editor
+      editor || cancel
         ? h(
             "div",
             { class: "actions" },
-            h("button", { class: "btn tonal", onclick: editor }, icon("open_in_new"), t("action.open_in_editor")),
+            editor
+              ? h("button", { class: "btn tonal", onclick: editor }, icon("open_in_new"), t("action.open_in_editor"))
+              : null,
+            cancel,
+          )
+        : null,
+      forProcedure
+        ? h(
+            "div",
+            { class: "note-card wait" },
+            icon("pending", "fill"),
+            h(
+              "div",
+              {},
+              h("b", {}, t("run.awaits_procedure")),
+              h("p", {}, t("run.awaits_procedure.text")),
+              h(
+                "div",
+                { class: "btn-row" },
+                h("button", { class: "btn filled", onclick: () => this.host.openProcedure() }, t("action.review_procedure")),
+              ),
+            ),
           )
         : null,
       run.state_error
@@ -245,7 +347,7 @@ export class RunView {
         : null,
       run.missed ? missedNote(run) : null,
       run.skipped_occurrences && !run.missed
-        ? h("p", { class: "hint" }, icon("skip_next"), h("span", {}, tn("run.overlap_skipped", run.skipped_occurrences)))
+        ? h("p", { class: "hint" }, icon("skip_next"), h("span", {}, inlineCode(tn("run.overlap_skipped", run.skipped_occurrences))))
         : null,
       run.warnings.length
         ? h(
@@ -279,7 +381,8 @@ export class RunView {
 
     const sig = JSON.stringify([look, s.reason, s.what, s.message, s.plan, s.plan_approved, s.extension, s.review, s.outputs, s.agent]);
     if (els.sig !== sig) {
-      els.top.replaceChildren(...top(s, look, wait));
+      const buttons = look === "waiting" ? this.buttons(s, wait) : null;
+      els.top.replaceChildren(...top(s, look, wait), ...(buttons ? [buttons] : []));
       els.bottom.replaceChildren(...bottom(s, look, wait));
       els.sig = sig;
     }
@@ -292,6 +395,11 @@ export class RunView {
     els.head.setAttribute("aria-expanded", String(open));
     els.panel.inert = !open;
   }
+}
+
+/** @param {ParentNode} row @param {boolean} off */
+function setButtons(row, off) {
+  for (const b of row.querySelectorAll("button")) b.disabled = off;
 }
 
 const TRIGGER_ICON = /** @type {Record<string, string>} */ ({
@@ -465,9 +573,6 @@ function top(s, look, wait) {
     switch (wait) {
       case "needs_agent":
         out.push(hint("info", t("wait.needs_agent.hint")));
-        break;
-      case "needs_input":
-        if (s.definition.choice?.length) out.push(hint("front_hand", t("wait.needs_input.choices", { choices: s.definition.choice.join(" · ") })));
         break;
       case "plan":
         out.push(planCard(s.plan, t("plan.from", { agent: s.agent ?? t("step.an_agent") }), true));
@@ -725,4 +830,14 @@ function paintLog(els, s, live) {
 function line(text, fresh) {
   const cls = ["ln", text.startsWith("$ ") ? "cmd" : "", fresh ? "new" : ""].filter(Boolean).join(" ");
   return h("div", { class: cls }, text);
+}
+
+/** "Cancel run" cannot be undone: ask first. */
+function askCancel() {
+  return confirmDialog({
+    title: t("cancel.title"),
+    text: t("cancel.text"),
+    ok: t("action.cancel_run"),
+    cancel: t("cancel.keep"),
+  });
 }

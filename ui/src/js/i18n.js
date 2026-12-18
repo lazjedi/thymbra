@@ -37,11 +37,28 @@ export function t(key, vars) {
  * @param {string} key
  * @param {number} count
  * @param {Record<string, string | number>} [vars]
+ * @param {Intl.PluralRuleType} [type] `ordinal` for "1st", "2nd"
  */
-export function tn(key, count, vars = {}) {
-  const exact = `${key}.${new Intl.PluralRules(lang).select(count)}`;
+export function tn(key, count, vars = {}, type = "cardinal") {
+  const exact = `${key}.${new Intl.PluralRules(lang, { type }).select(count)}`;
   const known = Object.hasOwn(strings, exact) || Object.hasOwn(fallback, exact);
   return t(known ? exact : `${key}.other`, { count, ...vars });
+}
+
+/** The language of the strings in use, e.g. `en`. */
+export const language = () => lang;
+
+/**
+ * A time of day as the UI shows it, e.g. "9:05 AM" or "09:05": with the
+ * 12- or 24-hour clock the OS uses. It is a wall-clock time, in no zone.
+ * @param {number} hour 0 to 23
+ * @param {number} minute 0 to 59
+ */
+export function formatClock(hour, minute) {
+  const { hourCycle } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+  return new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit", hourCycle, timeZone: "UTC" }).format(
+    new Date(Date.UTC(2000, 0, 1, hour, minute)),
+  );
 }
 
 /**

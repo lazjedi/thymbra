@@ -15,6 +15,12 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * What a person does with a waiting step.
+ * @typedef {{kind: "approve"} | {kind: "reject"} | {kind: "complete", choice?: string}
+ *   | {kind: "resolve", resolution: "retry" | "mark_done" | "cancel_run"}} StepAnswer
+ */
+
 export class Daemon {
   /** @param {Connection} conn */
   constructor(conn) {
@@ -121,6 +127,49 @@ export class Daemon {
     const q = attempt ? `?attempt=${attempt}` : "";
     const path = `/runs/${encodeURIComponent(run)}/steps/${encodeURIComponent(step)}/output${q}`;
     return (await this.request(path)).text();
+  }
+
+  // ---------- Changes (docs/spec/ui.md, What a waiting step offers) ----------
+
+  /**
+   * Starts a manual run; `inputs` as text, as `thymbra run --input` takes them.
+   * @param {string} procedure
+   * @param {Record<string, string>} inputs
+   * @returns {Promise<StartedRun>}
+   */
+  async startRun(procedure, inputs) {
+    return /** @type {StartedRun} */ (await this.post("/runs", { procedure, inputs }));
+  }
+
+  /** @param {string} id */
+  async approveProcedure(id) {
+    await this.post(`/procedures/${encodeURIComponent(id)}/approve`);
+  }
+
+  /** @param {string} run */
+  async cancel(run) {
+    await this.post(`/runs/${encodeURIComponent(run)}/cancel`);
+  }
+
+  /**
+   * Answers a waiting step: `approve`, `reject`, `complete` (with the
+   * person's `choice`, if the step has choices) or `resolve` (with a
+   * `resolution` after an interruption).
+   * @param {string} run
+   * @param {string} step
+   * @param {StepAnswer} answer
+   */
+  async answer(run, step, answer) {
+    const path = `/runs/${encodeURIComponent(run)}/steps/${encodeURIComponent(step)}/${answer.kind}`;
+    const body =
+      answer.kind === "complete"
+        ? answer.choice === undefined
+          ? {}
+          : { choice: answer.choice }
+        : answer.kind === "resolve"
+          ? { resolution: answer.resolution }
+          : {};
+    await this.post(path, body);
   }
 
   /**

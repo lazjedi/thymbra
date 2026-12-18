@@ -5,6 +5,7 @@ import { setStrings } from "../src/js/i18n.js";
 import { LiveLog, KEEP, lines, merge } from "../src/js/output.js";
 import {
   Refresher,
+  answersFor,
   clock,
   duration,
   isOpen,
@@ -172,4 +173,27 @@ test("output: the file's lines, then the live ones without repeats", () => {
   assert.equal(log.lines.length, KEEP);
   assert.equal(log.lines[0], "line 0");
   assert.equal(log.total, KEEP + 4);
+});
+
+test("the buttons of each wait", () => {
+  const look = (/** @type {string} */ wait, choices = []) =>
+    answersFor(wait, choices).map((a) => [a.label, a.answer === "procedure" ? a.answer : a.answer.kind, a.style]);
+  assert.deepEqual(look("needs_input", ["OK", "Not OK"]), [
+    ["OK", "complete", "filled"],
+    ["Not OK", "complete", "outlined"],
+  ]);
+  assert.deepEqual(answersFor("needs_input", ["OK"])[0].answer, { kind: "complete", choice: "OK" });
+  assert.deepEqual(look("needs_input"), [["Mark done", "complete", "filled"]]);
+  assert.deepEqual(answersFor("needs_input", [])[0].answer, { kind: "complete" });
+  assert.deepEqual(look("plan"), [["Approve plan", "approve", "filled"], ["Reject", "reject", "outlined"]]);
+  for (const w of ["plan_extension", "before", "after", "approval"]) {
+    assert.deepEqual(look(w), [["Approve", "approve", "filled"], ["Reject", "reject", "outlined"]], w);
+  }
+  assert.deepEqual(look("plugin"), [["Allow once", "approve", "filled"], ["Reject", "reject", "outlined"]]);
+  assert.deepEqual(
+    answersFor("interrupted", []).map((a) => a.answer),
+    ["retry", "mark_done", "cancel_run"].map((resolution) => ({ kind: "resolve", resolution })),
+  );
+  assert.deepEqual(look("procedure"), [["Review procedure", "procedure", "filled"]]);
+  assert.deepEqual(look("needs_agent"), []);
 });
