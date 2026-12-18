@@ -1,8 +1,8 @@
 //! The Tauri commands JavaScript calls (`window.__TAURI__.core.invoke`).
 //!
-//! The app's Rust side does four things: it keeps `ui.toml`, says where the
-//! daemon is, runs the CLI and opens files. Everything else goes from
-//! JavaScript to the daemon's local HTTP (`docs/spec/ui.md`).
+//! The app's Rust side does five things: it keeps `ui.toml`, says where the
+//! daemon is, runs the CLI, opens files and draws the tray. Everything else
+//! goes from JavaScript to the daemon's local HTTP (`docs/spec/ui.md`).
 //!
 //! The commands are `async`, so they run off the main thread; blocking work
 //! (files, the CLI, the folder dialog) goes to `spawn_blocking`.
@@ -12,14 +12,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::cli;
 use crate::config::{self, Settings, Theme};
 use crate::daemon::{self, Connection, Problem};
+use crate::tray::{self, Close, TrayView};
 use crate::workspace::{self, WorkspaceInfo};
+
+/// "How to write a procedure" (`docs/spec/ui.md`, *Window*).
+const GUIDE_URL: &str =
+    "https://github.com/lazjedi/thymbra/blob/main/docs/guides/writing-procedures.md";
 
 /// What the commands share.
 #[derive(Debug)]
@@ -39,6 +44,10 @@ struct Inner {
     /// The open folder. Kept here, not in JavaScript, so that `connection`
     /// and `open_path` work on the workspace the user chose.
     workspace: Option<PathBuf>,
+    /// The tray icon was made: the desktop has a tray.
+    tray: bool,
+    /// JavaScript gave the tray its menu, with "Quit".
+    tray_menu: bool,
 }
 
 impl AppState {
@@ -60,6 +69,8 @@ impl AppState {
                 settings,
                 settings_problem,
                 workspace: None,
+                tray: false,
+                tray_menu: false,
             }),
         }
     }
@@ -95,6 +106,21 @@ impl AppState {
         }
     }
 
+    /// Notes that the tray icon was made (`main.rs`, at setup).
+    pub fn tray_made(&self) {
+        self.lock().tray = true;
+    }
+
+    /// What closing the window does now.
+    pub fn on_close(&self) -> Close {
+        let inner = self.lock();
+        tray::on_close(
+            inner.settings.close_to_tray,
+            inner.tray && inner.tray_menu,
+            inner.settings.tray_hint_shown,
+        )
+    }
+
     fn save(&self, settings: &Settings) -> Result<(), String> {
         let Some(dir) = &self.config_dir else {
             return Ok(());
@@ -128,6 +154,10 @@ pub struct Startup {
     workspace: Option<WorkspaceInfo>,
     recent: Vec<WorkspaceInfo>,
     theme: Theme,
+    /// "Keep running in the tray".
+    close_to_tray: bool,
+    /// The desktop has a tray; without one, closing the window quits.
+    tray: bool,
     language: String,
     app_version: String,
     /// A note for the bar, such as an invalid `ui.toml`.
@@ -136,7 +166,7 @@ pub struct Startup {
 
 #[tauri::command]
 pub async fn startup(app: AppHandle, state: State<'_, AppState>) -> Result<Startup, String> {
-    let (first, theme, mut problem) = {
+    let (first, theme, close_to_tray, tray, mut problem) = {
         let mut inner = state.lock();
         // A reload of the page keeps the folder the user opened since.
         let first = inner
@@ -144,7 +174,13 @@ pub async fn startup(app: AppHandle, state: State<'_, AppState>) -> Result<Start
             .clone()
             .or_else(|| state.start_arg.clone())
             .or_else(|| inner.settings.recent.first().cloned());
-        (first, inner.settings.theme, inner.settings_problem.take())
+        (
+            first,
+            inner.settings.theme,
+            inner.settings.close_to_tray,
+            inner.tray,
+            inner.settings_problem.take(),
+        )
     };
     let (workspace, recent) = match first {
         Some(dir) => {
@@ -162,6 +198,8 @@ pub async fn startup(app: AppHandle, state: State<'_, AppState>) -> Result<Start
         workspace,
         recent,
         theme,
+        close_to_tray,
+        tray,
         language,
         app_version: app.package_info().version.to_string(),
         problem,
@@ -268,4 +306,79 @@ pub async fn set_theme(theme: Theme, state: State<'_, AppState>) -> Result<(), S
     let mut inner = state.lock();
     inner.settings.theme = theme;
     state.save(&inner.settings)
+}
+
+/// `thymbra --workspace <folder> new <id> --title <title>`. The daemon,
+/// told by the CLI, reloads its procedures. Returns the new file's path
+/// relative to the workspace, as the daemon gives procedure paths.
+#[tauri::command]
+pub async fn new_procedure(
+    id: String,
+    title: String,
+    state: State<'_, AppState>,
+) -> Result<PathBuf, String> {
+    let ws = state.workspace()?;
+    blocking(move || {
+        let cli = cli::find()?;
+        let args = [
+            OsStr::new("--workspace"),
+            ws.as_os_str(),
+            OsStr::new("new"),
+            OsStr::new(&id),
+            OsStr::new("--title"),
+            OsStr::new(&title),
+        ];
+        let out =
+            cli::run(&cli, &args).map_err(|e| format!("cannot run {}: {e}", cli.display()))?;
+        if !out.ok {
+            return Err(out.error());
+        }
+        Ok(Path::new("procedures").join(format!("{id}.md")))
+    })
+    .await
+}
+
+/// Opens the guide to writing procedures in the browser.
+#[tauri::command]
+pub async fn open_guide(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(GUIDE_URL, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// What the tray shows. Once it has a menu, with "Quit", closing the window
+/// may keep the app in the tray.
+#[tauri::command]
+pub async fn set_tray(
+    view: TrayView,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if !state.lock().tray {
+        return Ok(());
+    }
+    tray::apply(&app, &view).map_err(|e| e.to_string())?;
+    state.lock().tray_menu = true;
+    Ok(())
+}
+
+/// "Keep running in the tray".
+#[tauri::command]
+pub async fn set_close_to_tray(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    let mut inner = state.lock();
+    inner.settings.close_to_tray = on;
+    state.save(&inner.settings)
+}
+
+/// After the first close's note: it is not shown again, and the window
+/// goes to the tray.
+#[tauri::command]
+pub async fn hide_to_tray(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    let saved = {
+        let mut inner = state.lock();
+        inner.settings.tray_hint_shown = true;
+        state.save(&inner.settings)
+    };
+    window.hide().map_err(|e| e.to_string())?;
+    saved
 }

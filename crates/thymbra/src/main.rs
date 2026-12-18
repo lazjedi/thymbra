@@ -59,7 +59,12 @@ enum Cmd {
         dir: Option<PathBuf>,
     },
     /// Create the procedure file procedures/<ID>.md
-    New { id: String },
+    New {
+        id: String,
+        /// The procedure's title, its `# ` heading. Default: from the id
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// Check procedure files; exit non-zero if any has errors
     Validate {
         /// A procedure file or folder. Default: every procedure
@@ -247,8 +252,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let ws = open_workspace(cli.workspace)?;
     match cli.command {
         Cmd::Init { .. } | Cmd::Secret { .. } => unreachable!("handled above"),
-        Cmd::New { id } => {
-            let path = local::new_procedure(&ws, &id)?;
+        Cmd::New { id, title } => {
+            let path = local::new_procedure(&ws, &id, title.as_deref())?;
             println!("Created {}", path.display());
             notify_reload(&ws).await;
         }

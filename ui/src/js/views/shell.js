@@ -4,16 +4,18 @@
 // reads procedures and runs from the daemon, and again when the live view
 // says they changed (docs/spec/ui.md, Data).
 
-import { $, brand, h, icon, mount, snack } from "../dom.js";
+import { $, brand, h, icon, inlineCode, mount, snack } from "../dom.js";
 import { t } from "../i18n.js";
 import { Daemon, HttpError } from "../http.js";
 import { Link, messageOf } from "../connection.js";
+import { takenIds } from "../ids.js";
 import { LiveLog } from "../output.js";
 import { Refresher, isOpen, summaryOf, upsert } from "../runs.js";
 import { readEvents } from "../sse.js";
 import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
-import { runDialog } from "./dialogs.js";
+import { parseTrayKey } from "../tray.js";
+import { newProcedureDialog, runDialog } from "./dialogs.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar } from "./sidebar.js";
@@ -32,12 +34,20 @@ export class Shell {
    * @param {object} o
    * @param {string} o.appVersion
    * @param {Theme} o.theme
+   * @param {boolean} o.closeToTray "Keep running in the tray"
+   * @param {boolean} o.tray the desktop has a tray
+   * @param {import("../tray.js").TrayFeed} o.feed what the tray shows
    * @param {string | null} o.note a note for the bar, such as an invalid `ui.toml`
    * @param {ShellActions} o.act
    */
-  constructor({ appVersion, theme, note, act }) {
+  constructor({ appVersion, theme, closeToTray, tray, feed, note, act }) {
     this.appVersion = appVersion;
     this.theme = theme;
+    this.closeToTray = closeToTray;
+    this.tray = tray;
+    this.feed = feed;
+    /** @type {string | null} a procedure just made, to open when the list has it */
+    this.created = null;
     /** @type {string[]} */
     this.notes = note ? [note] : [];
     this.act = act;
@@ -112,6 +122,7 @@ export class Shell {
     this.refresher = null;
     this.detailRefresher = null;
     this.detail = null;
+    this.created = null;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -157,6 +168,7 @@ export class Shell {
   hide() {
     this.link?.stop();
     this.link = null;
+    this.feed.update(null);
   }
 
   /**
@@ -473,6 +485,12 @@ export class Shell {
       const list = await daemon.procedures();
       if (daemon !== this.daemon) return;
       this.procedures = list;
+      const made = this.created && list.find((p) => p.path === this.created);
+      if (made) {
+        this.created = null;
+        this.openProcedure(made.path);
+        return;
+      }
       this.paintSidebar();
       if (this.selected?.kind !== "run") {
         this.paintDetail();
@@ -482,6 +500,31 @@ export class Shell {
     } catch {
       // The link notices a daemon that is gone; nothing to add here.
     }
+  }
+
+  /** "New procedure" (docs/spec/ui.md, New procedure). */
+  newProcedure() {
+    newProcedureDialog(takenIds(this.procedures ?? []), async (id, title) => {
+      const path = await rust.newProcedure(id, title);
+      // The CLI told the daemon, which reads the file again; the list opens it.
+      this.created = path;
+      rust.openPath(path).catch((e) => snack(messageOf(e)));
+      this.loadProcedures();
+    });
+  }
+
+  /**
+   * A waiting step chosen in the tray's menu: its run at that step, or for
+   * a procedure approval, the procedure.
+   * @param {string} key from `trayKey`
+   */
+  openFromTray(key) {
+    const { run, step } = parseTrayKey(key);
+    if (step) return this.openRun(run, step);
+    const id = this.runs?.find((r) => r.run_id === run)?.procedure_id;
+    const path = this.procedures?.find((p) => p.id === id)?.path;
+    if (path) this.openProcedure(path);
+    else this.openRun(run, null);
   }
 
   // ---------- Top bar ----------
@@ -503,6 +546,17 @@ export class Shell {
       icon("expand_more"),
     );
     const theme = h("button", { class: "icon-btn", id: "theme", onclick: () => this.toggleTheme() });
+    const settings = h(
+      "button",
+      {
+        class: "icon-btn",
+        "aria-label": t("settings.open"),
+        title: t("settings.open"),
+        "aria-haspopup": "menu",
+        onclick: () => this.settingsMenu(settings),
+      },
+      icon("settings"),
+    );
     $("#topbar").replaceChildren(
       h(
         "button",
@@ -520,6 +574,7 @@ export class Shell {
       h("span", { class: "spacer" }),
       h("span", { class: "daemon", id: "daemon" }),
       theme,
+      settings,
     );
     this.paintTheme();
     this.paintDaemon();
@@ -592,23 +647,64 @@ export class Shell {
         ),
       ),
     );
-    const r = anchor.getBoundingClientRect();
-    list.style.top = `${r.bottom + 4}px`;
-    list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 268))}px`;
-    document.body.append(list);
-    anchor.setAttribute("aria-expanded", "true");
-    const first = list.querySelector("button:not(:disabled)");
-    if (first instanceof HTMLElement) first.focus();
-    setTimeout(() => document.addEventListener("click", outside, true));
-    /** @param {MouseEvent} e */
-    function outside(e) {
-      const target = e.target instanceof Node ? e.target : null;
-      // An item closes the menu itself.
-      if (target && list.isConnected && list.contains(target)) return;
-      document.removeEventListener("click", outside, true);
-      // A click on the chip closes it through the chip's own handler.
-      if (target && anchor.contains(target)) return;
-      closeMenu();
+    popup(anchor, list);
+  }
+
+  /**
+   * The settings menu (docs/spec/ui.md, App settings): "Keep running in
+   * the tray", off on a desktop without a tray.
+   * @param {HTMLElement} anchor
+   */
+  settingsMenu(anchor) {
+    if (closeMenu()) return;
+    const on = this.closeToTray && this.tray;
+    const sw = h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" });
+    const item = h(
+      "button",
+      {
+        class: "menu-item",
+        role: "menuitemcheckbox",
+        "aria-checked": String(on),
+        disabled: !this.tray,
+        // It stays open: the switch shows the change.
+        onclick: () => this.setCloseToTray(!this.closeToTray, item, sw),
+      },
+      h(
+        "span",
+        { class: "txt" },
+        h("span", { class: "l1" }, t("settings.tray")),
+        h("span", { class: "l2" }, t(this.tray ? "settings.tray_hint" : "settings.no_tray")),
+      ),
+      sw,
+    );
+    popup(
+      anchor,
+      h(
+        "ul",
+        { class: "menu", id: "menu", role: "menu" },
+        h("li", { class: "menu-h", role: "presentation" }, t("settings.heading")),
+        h("li", { role: "none" }, item),
+      ),
+    );
+  }
+
+  /**
+   * @param {boolean} on
+   * @param {HTMLElement} item
+   * @param {HTMLElement} sw
+   */
+  async setCloseToTray(on, item, sw) {
+    const show = (/** @type {boolean} */ v) => {
+      item.setAttribute("aria-checked", String(v));
+      sw.classList.toggle("on", v);
+    };
+    show(on);
+    try {
+      await rust.setCloseToTray(on);
+      this.closeToTray = on;
+    } catch (e) {
+      show(this.closeToTray);
+      snack(messageOf(e));
     }
   }
 
@@ -676,7 +772,9 @@ export class Shell {
       selected: this.selected,
       openProcedure: (path) => this.openProcedure(path),
       openRun: (id, step) => this.openRun(id, step),
+      newProcedure: () => this.newProcedure(),
     });
+    this.feed.update(this.runs);
   }
 
   // ---------- Detail ----------
@@ -687,7 +785,9 @@ export class Shell {
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
-        h("div", { class: "placeholder" }, icon("description"), h("p", {}, t("detail.choose"))),
+        this.procedures?.length === 0
+          ? this.emptyCard()
+          : h("div", { class: "placeholder" }, icon("description"), h("p", {}, t("detail.choose"))),
       );
       return;
     }
@@ -703,6 +803,62 @@ export class Shell {
       approve: () => this.approveProcedure(),
       openRun: (run) => this.openRun(run, null),
     });
+  }
+
+  /** The detail while the workspace has no procedures (docs/spec/ui.md, Window). */
+  emptyCard() {
+    return h(
+      "div",
+      { class: "placeholder empty-list" },
+      icon("description"),
+      h("h2", {}, t("empty.title")),
+      h("p", {}, ...inlineCode(t("empty.text"))),
+      h(
+        "div",
+        { class: "btn-row" },
+        h("button", { class: "btn filled", onclick: () => this.newProcedure() }, icon("note_add"), t("action.new_procedure")),
+        h(
+          "button",
+          { class: "btn outlined", onclick: () => rust.openPath("procedures").catch((e) => snack(messageOf(e))) },
+          icon("folder_open"),
+          t("action.open_procedures"),
+        ),
+        h(
+          "button",
+          { class: "btn text", onclick: () => rust.openGuide().catch((e) => snack(messageOf(e))) },
+          icon("open_in_new"),
+          t("action.guide"),
+        ),
+      ),
+    );
+  }
+}
+
+/**
+ * Shows the menu `list` under `anchor`, until a click outside it, Escape or
+ * one of its items closes it.
+ * @param {HTMLElement} anchor
+ * @param {HTMLElement} list
+ */
+function popup(anchor, list) {
+  const r = anchor.getBoundingClientRect();
+  list.style.top = `${r.bottom + 4}px`;
+  document.body.append(list);
+  // Under the button, moved left as far as the window's edge asks.
+  list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - list.offsetWidth - 8))}px`;
+  anchor.setAttribute("aria-expanded", "true");
+  const first = list.querySelector("button:not(:disabled)");
+  if (first instanceof HTMLElement) first.focus();
+  setTimeout(() => document.addEventListener("click", outside, true));
+  /** @param {MouseEvent} e */
+  function outside(e) {
+    const target = e.target instanceof Node ? e.target : null;
+    // An item closes the menu itself, or keeps it open.
+    if (target && list.isConnected && list.contains(target)) return;
+    document.removeEventListener("click", outside, true);
+    // A click on the button closes it through the button's own handler.
+    if (target && anchor.contains(target)) return;
+    closeMenu();
   }
 }
 
@@ -721,6 +877,8 @@ function closeMenu() {
   const menu = document.getElementById("menu");
   if (!menu) return false;
   menu.remove();
-  document.querySelector(".ws")?.setAttribute("aria-expanded", "false");
+  for (const b of document.querySelectorAll('[aria-haspopup="menu"][aria-expanded="true"]')) {
+    b.setAttribute("aria-expanded", "false");
+  }
   return true;
 }

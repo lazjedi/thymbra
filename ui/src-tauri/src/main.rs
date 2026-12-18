@@ -9,7 +9,14 @@ mod cli;
 mod commands;
 mod config;
 mod daemon;
+mod tray;
 mod workspace;
+
+use tauri::{Emitter, Manager, WindowEvent};
+
+/// Sent to the window at its first close to the tray, which explains it and
+/// then calls `hide_to_tray`.
+const CLOSE_HINT_EVENT: &str = "close-hint";
 
 fn main() {
     // `thymbra-ui [FOLDER]`: a folder to open instead of the last workspace.
@@ -19,10 +26,33 @@ fn main() {
         .find(|a| !a.to_string_lossy().starts_with('-'))
         .map(std::path::PathBuf::from);
     let state = commands::AppState::new(config::config_dir(), start_arg);
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .setup(|app| {
+            // A desktop without a tray still gets the window; closing it quits.
+            match tray::create(app.handle()) {
+                Ok(()) => app.state::<commands::AppState>().tray_made(),
+                Err(e) => eprintln!("no tray icon: {e}"),
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                match window.state::<commands::AppState>().on_close() {
+                    tray::Close::Quit => {}
+                    tray::Close::Hide => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    tray::Close::Explain => {
+                        api.prevent_close();
+                        let _ = window.emit(CLOSE_HINT_EVENT, ());
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::startup,
             commands::open_workspace,
@@ -32,7 +62,20 @@ fn main() {
             commands::start_daemon,
             commands::open_path,
             commands::set_theme,
+            commands::new_procedure,
+            commands::open_guide,
+            commands::set_tray,
+            commands::set_close_to_tray,
+            commands::hide_to_tray,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("the app could not start");
+    app.run(|app, event| {
+        // macOS: a click on the Dock icon brings back a window in the tray.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            tray::show_window(app);
+        }
+        let _ = (app, event);
+    });
 }

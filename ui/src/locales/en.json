@@ -7,10 +7,14 @@
   "action.create": "Create",
   "action.create_workspace": "Create workspace here",
   "action.dismiss": "Dismiss",
+  "action.guide": "How to write a procedure",
   "action.mark_done": "Mark done",
+  "action.new_procedure": "New procedure",
+  "action.ok": "OK",
   "action.open_folder": "Open folder…",
   "action.open_in_editor": "Open in editor",
   "action.open_other": "Open another folder…",
+  "action.open_procedures": "Open procedures folder",
   "action.reject": "Reject",
   "action.retry": "Retry",
   "action.retry_now": "Retry now",
@@ -74,6 +78,9 @@
   "duration.minutes": "{m} min {s} s",
   "duration.seconds": "{s} s",
 
+  "empty.text": "A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.",
+  "empty.title": "No procedures yet",
+
   "menu.recent": "Recent workspaces",
 
   "missing.text": "It may have been moved or deleted. Open the workspace where it is now.",
@@ -81,6 +88,14 @@
 
   "needs.heading": "Needs you",
   "needs.none": "Nothing is waiting for you.",
+
+  "new.file": "The file: `{path}`",
+  "new.id": "Id",
+  "new.id_invalid": "Use lowercase letters, digits and -, starting with a letter or digit.",
+  "new.id_taken": "A procedure already has this id.",
+  "new.name": "Name",
+  "new.text": "Thymbra makes the file from a template and opens it in your Markdown editor.",
+  "new.title": "New procedure",
 
   "not_workspace.text": "A workspace is a folder with a thymbra.toml file. Thymbra can create one here, or you can open another folder.",
   "not_workspace.title": "This folder is not a Thymbra workspace",
@@ -164,6 +179,12 @@
   "screen.recent": "Recent workspaces",
   "screen.recent_gone": "Not found: {path}",
 
+  "settings.heading": "Settings",
+  "settings.no_tray": "This desktop has no tray",
+  "settings.open": "Settings",
+  "settings.tray": "Keep running in the tray",
+  "settings.tray_hint": "Closing the window keeps Thymbra in the tray",
+
   "start.not_a_number": "Not a number",
   "start.required": "Required",
   "start.title": "Run “{title}”",
@@ -195,6 +216,21 @@
 
   "top.open_sidebar": "Open the sidebar",
   "top.workspace": "Workspace: {path}",
+
+  "tray.approval": "procedure approval",
+  "tray.failed.one": "1 run failed",
+  "tray.failed.other": "{count} runs failed",
+  "tray.idle": "Thymbra",
+  "tray.open": "Open Thymbra",
+  "tray.quit": "Quit Thymbra (the daemon keeps running)",
+  "tray.running.one": "1 running",
+  "tray.running.other": "{count} running",
+  "tray.tooltip": "Thymbra: {state}",
+  "tray.waiting.one": "1 waits for you",
+  "tray.waiting.other": "{count} wait for you",
+
+  "tray_note.text": "Open it again from the tray icon. To quit when you close the window, turn off “Keep running in the tray” in Settings.",
+  "tray_note.title": "Thymbra keeps running in the tray",
 
   "wait.after": "Review the result",
   "wait.after.no_outputs": "The step gave no outputs.",

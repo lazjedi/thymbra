@@ -53,10 +53,10 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 ## Window
 
-- **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state and the theme toggle.
+- **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state, the theme toggle and the settings menu (*App settings*).
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
-  - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused".
+  - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
 - **Run view.**
   - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress.
@@ -88,12 +88,12 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - The values go to `POST /runs` as text. The core's refusal shows in the dialog.
   - The new run opens. A run of a procedure that needs approval starts waiting for it.
 - **Procedure approval.** A procedure that needs approval (`needs_approval`) shows a yellow card with its `capabilities` (the kinds that list something) and an "Approve" button. It says that runs wait until it is approved, and that changed `capabilities` ask again. With a shell step, the card also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them; with an agent step, that the agent's own tools are outside Thymbra's control (ADR-004, ADR-018).
-- **Empty procedure list.** It shows a card:
+- **Empty procedure list.** The sidebar says "No procedures yet", and the detail shows a card:
 
   > **No procedures yet**
   > A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.
 
-  With three buttons: "Open procedures folder", "How to write a procedure" (opens the guide) and "New procedure".
+  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide (`docs/guides/writing-procedures.md`) on GitHub in the browser; a documentation site will take its place later.
 
 ### Schedule in words
 
@@ -169,9 +169,9 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 ## New procedure
 
 1. "New procedure" asks for a name, for example "Weekly backup".
-2. It suggests an `id`, here `weekly-backup`. The user may change it; it is checked with the CLI's rule as it is typed.
-3. The app runs `thymbra --workspace <folder> new <id>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`), and the daemon reloads its procedures.
-4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`).
+2. It suggests an `id`, here `weekly-backup`: the name's letters without accents, in lowercase, with `-` for the rest ("Günlük yedek" gives `gunluk-yedek`). The id follows the name until the user writes one of their own. It is checked as it is typed, with the CLI's rule and against the ids and file names of the procedures; "Create" stays off while the name is empty or the id cannot be used.
+3. The app runs `thymbra --workspace <folder> new <id> --title <name>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`) with the name as its `# ` heading, and the daemon reloads its procedures. The CLI's refusal shows in the dialog.
+4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`), and shows the new procedure.
 
 The file exists before the user writes in it. A template left as it is stays a valid, manual-only procedure; it never runs on its own.
 
@@ -179,11 +179,22 @@ The file exists before the user writes in it. A template left as it is stays a v
 
 ## Tray
 
-- **Closing the window.** With "Keep running in the tray" on, closing the window keeps the app in the tray. The first time, the app says "Thymbra keeps running in the tray". The setting is on by default on macOS and Windows and off on Linux, where GNOME shows no tray icon without an extension. With it off, closing quits.
-- **The icon.**
-  - It shows the number of running runs: as text next to the icon in the macOS menu bar, and as pre-drawn badge icons (1–9, "9+") on Windows and Linux.
-  - A yellow dot shows that something waits for you.
-- **The menu.** "Open Thymbra", then up to five waiting steps (a click opens the step), then "Quit Thymbra (the daemon keeps running)".
+- **Closing the window.** With "Keep running in the tray" on, closing the window keeps the app in the tray.
+  - The first time, a dialog says "Thymbra keeps running in the tray" and where the setting is; its "OK" hides the window.
+  - The setting is on by default on macOS and Windows and off on Linux, where GNOME shows no tray icon without an extension. With it off, closing quits.
+  - Closing also quits on a desktop without a tray, and before the tray has its menu: without "Quit" in the tray, a hidden app could not be brought back or quit.
+- **The icon.** The app icon without its margin, the same on every OS. It shows no numbers; a dot at its bottom right says what goes on:
+
+  | Dot | When |
+  | --- | --- |
+  | Red | A run failed since the window was last in front. It goes when the window comes to the front. A cancelled run is not red: a person cancelled it. |
+  | Yellow | Something waits for you (*Needs you*). |
+  | Green | A run is running. A run that waits for a person counts as yellow. |
+  | None | Nothing of the above. |
+
+  Red comes before yellow, yellow before green. The four icons are pre-drawn PNGs (`ui/src-tauri/icons/`, made by `tray.py`). The tooltip counts them, for example "Thymbra: 1 run failed, 2 wait for you, 1 running".
+- **Who decides.** JavaScript has the runs, so it works out what the tray shows and gives it to the Rust side (`set_tray`), with the labels from `locales/en.json`, whenever that changes. It keeps doing so while the window is hidden.
+- **The menu.** "Open Thymbra", then up to five waiting steps, the longest wait first ("Confirm · Daily backup"; a click opens the step, or a procedure approval's procedure), then "Quit Thymbra (the daemon keeps running)". A left click on the icon opens the window on Windows and Linux; on macOS any click shows the menu, as menu bar items do, and the Dock icon also opens the window.
 - **Notifications.** The app sends no notifications; the daemon sends them, also when the app is closed (`docs/spec/interfaces.md`, *OS notifications*). Opening the app from a notification is not in v1.
 - **Start at login.** The app does not start at login in v1; the daemon does when installed.
 
@@ -199,6 +210,8 @@ tray_hint_shown = true
 ```
 
 An invalid file is replaced by the defaults, and a bar says so.
+
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. `theme` has its own toggle in the top bar.
 
 ## Security
 

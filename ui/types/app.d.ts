@@ -20,6 +20,10 @@ interface Startup {
   workspace: WorkspaceInfo | null;
   recent: WorkspaceInfo[];
   theme: Theme;
+  /** "Keep running in the tray". */
+  close_to_tray: boolean;
+  /** The desktop has a tray; without one, closing the window quits. */
+  tray: boolean;
   language: string;
   app_version: string;
   /** A note for the bar, such as an invalid `ui.toml`. */
@@ -52,6 +56,9 @@ interface Window {
   __TAURI__: {
     core: {
       invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+    };
+    event: {
+      listen<T>(name: string, handler: (event: { payload: T }) => void): Promise<() => void>;
     };
   };
 }
