@@ -96,6 +96,29 @@ export function brand() {
   return h("div", { class: "brand" }, svg, h("span", {}, "Thymbra"));
 }
 
+/** The turning "cookie" of M3 Expressive's shapes: something runs. */
+export function cookie() {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "spin");
+  svg.setAttribute("viewBox", "0 0 34 34");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", blob(17, 17, 13.2, 1.6, 9));
+  path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * Text with its `code` spans as `<code>`, the rest as text: messages and
+ * step descriptions write names that way.
+ * @param {string} text
+ * @returns {(Node | string)[]}
+ */
+export function inlineCode(text) {
+  return text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
+}
+
 /**
  * Draws `el` without its transitions, for a view built from the current
  * state (ADR-010): the class comes off after two frames.

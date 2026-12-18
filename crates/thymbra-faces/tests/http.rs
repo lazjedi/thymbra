@@ -607,6 +607,8 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
     assert_eq!(look["reason"], "needs_input");
     assert_eq!(look.get("what"), None);
     assert_eq!(look["since"], "2026-12-16T09:00:00Z");
+    assert_eq!(look["started_at"], "2026-12-16T09:00:00Z");
+    assert_eq!(info["missed"], Value::Null);
     assert_eq!(look["definition"]["choice"], json!(["OK", "Not OK"]));
     assert_eq!(look["calls"], json!([]));
     assert_eq!(

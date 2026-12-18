@@ -13,14 +13,14 @@ use thymbra_core::diagnostics::Diagnostic;
 use thymbra_core::procedure::{Procedure, Step};
 use thymbra_core::run::{RunStatus, StepState, StepStatus};
 use thymbra_core::runlog::store::{self, RunScan};
-use thymbra_core::runlog::{Event, EventRecord, sidecar_dir};
+use thymbra_core::runlog::{Event, EventRecord, OccurrenceSkipReason, sidecar_dir};
 use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
 use thymbra_core::workspace::{Workspace, WorkspaceError};
 
 use crate::protocol::{
-    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, ProcedureDetail, ProcedureInfo,
-    ProcedureOutline, ReviewInfo, RunInfo, RunSummary, StepDefinition, StepInfo, StepOutline,
-    WaitingInfo,
+    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, MissedInfo, ProcedureDetail,
+    ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, StepDefinition, StepInfo,
+    StepOutline, WaitingInfo,
 };
 
 /// Every procedure file with its state and next scheduled run.
@@ -90,6 +90,7 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
         end_reason: None,
         state_error: None,
         skipped_occurrences: 0,
+        missed: missed(&detail.events),
         events: detail
             .events
             .iter()
@@ -303,6 +304,7 @@ fn step_info(step: &Step, s: &StepState, events: &[EventRecord]) -> StepInfo {
         reason,
         what,
         since: s.since,
+        started_at: s.started_at,
         retry_at: match s.status {
             StepStatus::RetryScheduled { at } => Some(at),
             _ => None,
@@ -322,6 +324,32 @@ fn step_info(step: &Step, s: &StepState, events: &[EventRecord]) -> StepInfo {
         calls: calls(&step.id, events),
         definition: definition(step),
     }
+}
+
+/// The missed occurrences a run notes: a `run_skipped` record's, or those
+/// before a late run.
+fn missed(events: &[EventRecord]) -> Option<MissedInfo> {
+    events.iter().find_map(|e| match &e.event {
+        Event::RunSkipped {
+            count, first, last, ..
+        } => Some(MissedInfo {
+            count: *count,
+            first: *first,
+            last: *last,
+        }),
+        Event::OccurrenceSkipped {
+            reason: OccurrenceSkipReason::Missed,
+            count: Some(count),
+            first: Some(first),
+            last: Some(last),
+            ..
+        } => Some(MissedInfo {
+            count: *count,
+            first: *first,
+            last: *last,
+        }),
+        _ => None,
+    })
 }
 
 /// The `tool_called` events of a step, in order.
@@ -398,6 +426,66 @@ fn snake(v: &impl Serialize) -> String {
 mod tests {
     use super::*;
     use thymbra_core::runlog::{FailReason, WaitReason};
+
+    fn record(seq: u64, event: Event) -> EventRecord {
+        EventRecord {
+            seq,
+            at: "2026-12-18T09:00:00Z".parse().unwrap(),
+            event,
+            line: 1,
+        }
+    }
+
+    #[test]
+    fn missed_occurrences_from_either_record() {
+        let (first, last) = (
+            "2026-12-15T09:00:00Z".parse().unwrap(),
+            "2026-12-17T09:00:00Z".parse().unwrap(),
+        );
+        let want = Some(MissedInfo {
+            count: 3,
+            first,
+            last,
+        });
+        // `missed: skip`: a record of its own.
+        let skipped = [record(
+            1,
+            Event::RunSkipped {
+                reason: thymbra_core::runlog::MissedReason::Missed,
+                count: 3,
+                first,
+                last,
+            },
+        )];
+        assert_eq!(missed(&skipped), want);
+        // `missed: once`: the late run notes the ones before it.
+        let late = [
+            record(1, Event::RunStarted),
+            record(
+                2,
+                Event::OccurrenceSkipped {
+                    reason: OccurrenceSkipReason::Missed,
+                    scheduled_for: None,
+                    count: Some(3),
+                    first: Some(first),
+                    last: Some(last),
+                },
+            ),
+        ];
+        assert_eq!(missed(&late), want);
+        // An overlap skip is not a missed occurrence.
+        let overlap = [record(
+            1,
+            Event::OccurrenceSkipped {
+                reason: OccurrenceSkipReason::Overlap,
+                scheduled_for: Some(first),
+                count: None,
+                first: None,
+                last: None,
+            },
+        )];
+        assert_eq!(missed(&overlap), None);
+    }
 
     #[test]
     fn statuses_by_name() {

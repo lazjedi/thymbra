@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -549,6 +549,11 @@ pub struct RunInfo {
     /// Occurrences skipped while this run was open (`overlap: skip`).
     #[serde(default)]
     pub skipped_occurrences: u64,
+    /// Occurrences missed while the daemon did not run: those a
+    /// `run_skipped` record notes (`missed: skip`), or those before a late
+    /// run (`missed: once`).
+    #[serde(default)]
+    pub missed: Option<MissedInfo>,
     pub events: Vec<EventInfo>,
 }
 
@@ -574,6 +579,9 @@ pub struct StepInfo {
     /// When the status last changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
+    /// When its latest attempt started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Timestamp>,
     /// When a scheduled retry starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<Timestamp>,
@@ -605,6 +613,14 @@ pub struct StepInfo {
     /// The step's block in the run's procedure snapshot.
     #[serde(default)]
     pub definition: StepDefinition,
+}
+
+/// Missed occurrences (ADR-001).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedInfo {
+    pub count: u64,
+    pub first: Timestamp,
+    pub last: Timestamp,
 }
 
 /// A result that waits for review (`approval: after`).

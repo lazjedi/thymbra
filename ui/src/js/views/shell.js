@@ -1,15 +1,20 @@
 // @ts-check
 // The app frame for an open workspace (docs/spec/ui.md, Window): the top bar,
-// the bars under it, the sidebar and the detail. Step 9b draws the procedure
-// list and a short procedure view; runs and steps come in step 9d.
+// the bars under it, the sidebar and the detail, and the data they show. It
+// reads procedures and runs from the daemon, and again when the live view
+// says they changed (docs/spec/ui.md, Data).
 
-import { $, brand, h, icon, mount, snack } from "../dom.js";
-import { formatTime, t, tn } from "../i18n.js";
-import { Daemon } from "../http.js";
+import { $, brand, h, icon, inlineCode, mount, snack } from "../dom.js";
+import { formatTime, t } from "../i18n.js";
+import { Daemon, HttpError } from "../http.js";
 import { Link, messageOf } from "../connection.js";
+import { LiveLog } from "../output.js";
+import { Refresher, isOpen, summaryOf, upsert } from "../runs.js";
 import { readEvents } from "../sse.js";
 import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
+import { RunView } from "./run.js";
+import { paintSidebar } from "./sidebar.js";
 
 /** No bytes at all, keep-alive comments included, for this long: the stream is dead. */
 const SILENCE_MS = 45_000;
@@ -42,8 +47,22 @@ export class Shell {
     this.daemon = null;
     /** @type {ProcedureInfo[] | null} `null` until the first answer */
     this.procedures = null;
-    /** @type {string | null} the selected procedure's path */
+    /** @type {RunSummary[] | null} `null` until the first answer */
+    this.runs = null;
+    /** @type {import("./sidebar.js").Selection | null} */
     this.selected = null;
+    /** @type {RunView | null} the selected run's view */
+    this.runView = null;
+    /** @type {string | null} a step to open when the selected run arrives */
+    this.focusStep = null;
+    /** @type {Refresher<RunInfo> | null} reads a run again after its events */
+    this.refresher = null;
+    /** @type {Map<string, LiveLog>} outputs of the selected run, by `<step>/<attempt>` */
+    this.logs = new Map();
+    /** @type {Map<string, import("./run.js").Progress>} the selected run's last progress, by step */
+    this.progress = new Map();
+    /** @type {Map<string, boolean>} steps the user opened or closed, by `<run>/<step>` */
+    this.toggles = new Map();
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
@@ -60,6 +79,11 @@ export class Shell {
       }
     });
     $("#scrim").addEventListener("click", () => this.drawer(false));
+    // Running times move on their own.
+    setInterval(() => {
+      const run = this.runView?.run;
+      if (run && isOpen(run)) this.runView?.tick();
+    }, 1000);
   }
 
   /**
@@ -71,7 +95,13 @@ export class Shell {
     this.ws = opened.workspace;
     this.recent = opened.recent;
     this.procedures = null;
+    this.runs = null;
     this.selected = null;
+    this.runView = null;
+    this.focusStep = null;
+    this.refresher = null;
+    this.logs.clear();
+    this.progress.clear();
     this.daemon = null;
     $("#screen").hidden = true;
     const app = $("#app");
@@ -90,8 +120,14 @@ export class Shell {
         if (this.link !== link) return;
         this.view = view;
         if (view.state === "connected") {
-          this.daemon = new Daemon(view.conn);
-          this.loadProcedures();
+          const daemon = new Daemon(view.conn);
+          this.daemon = daemon;
+          this.refresher = new Refresher(
+            (id) => daemon.run(id),
+            (_, run) => this.gotRun(daemon, run),
+            (id, e) => this.runFailed(daemon, id, e),
+          );
+          this.loadAll();
         }
         this.paintDaemon();
         this.paintBars();
@@ -135,20 +171,189 @@ export class Shell {
     }
   }
 
-  /** @param {import("../sse.js").SseMessage} m */
+  /**
+   * One event of the live view. They say what changed; the answers to
+   * reading it again say how.
+   * @param {import("../sse.js").SseMessage} m
+   */
   onEvent(m) {
-    // A procedure file changed or was approved.
-    if (m.event === "procedures") {
-      this.loadProcedures();
+    /** @type {any} */
+    let d;
+    try {
+      d = JSON.parse(m.data);
+    } catch {
+      return; // not JSON: the daemon's bug; the next read fixes the view
+    }
+    switch (m.event) {
+      case "procedures":
+        this.loadProcedures();
+        break;
+      case "appended":
+        this.refresher?.changed(d.run_id);
+        // A run that starts moves its procedure's next run.
+        if (d.event?.type === "run_started") this.loadProcedures();
+        break;
+      case "output":
+        this.onOutput(d);
+        break;
+      case "progress":
+        this.onProgress(d);
+        break;
+      case "lagged":
+        this.loadAll();
+        break;
+    }
+  }
+
+  /** Reads everything again: after connecting, and after missed events. */
+  loadAll() {
+    this.loadProcedures();
+    this.loadRuns();
+    if (this.selected?.kind === "run") {
+      this.logs.clear();
+      this.refresher?.changed(this.selected.id);
+    }
+  }
+
+  async loadRuns() {
+    const daemon = this.daemon;
+    if (!daemon || this.view.state !== "connected") return;
+    try {
+      const runs = await daemon.runs();
+      if (daemon !== this.daemon) return;
+      this.runs = runs;
+      this.paintSidebar();
+    } catch {
+      // As in `loadProcedures`.
+    }
+  }
+
+  /**
+   * A run read again after its events.
+   * @param {Daemon} daemon
+   * @param {RunInfo} run
+   */
+  gotRun(daemon, run) {
+    if (daemon !== this.daemon) return;
+    this.runs = upsert(this.runs ?? [], summaryOf(run));
+    this.paintSidebar();
+    if (this.selected?.kind !== "run" || this.selected.id !== run.run_id || !this.runView) return;
+    if (this.runView.run?.run_id === run.run_id) {
+      this.runView.update(run);
+    } else {
+      mount($("#detail"));
+      this.runView.show(run, this.focusStep);
+      this.focusStep = null;
+    }
+  }
+
+  /**
+   * @param {Daemon} daemon
+   * @param {string} id
+   * @param {unknown} e
+   */
+  runFailed(daemon, id, e) {
+    if (daemon !== this.daemon) return;
+    // The link notices a daemon that is gone; a run that is gone is worth saying.
+    if (e instanceof HttpError && e.status === 404 && this.selected?.kind === "run" && this.selected.id === id) {
+      snack(messageOf(e));
+    }
+  }
+
+  /**
+   * Shows run `id`, at `step` if given.
+   * @param {string} id
+   * @param {string | null} step
+   */
+  openRun(id, step) {
+    this.drawer(false);
+    if (this.selected?.kind === "run" && this.selected.id === id && this.runView?.run) {
+      if (step) this.runView.focus(step);
       return;
     }
-    if (m.event !== "appended") return;
-    // A run that starts moves its procedure's next run.
-    try {
-      if (JSON.parse(m.data).event?.type === "run_started") this.loadProcedures();
-    } catch {
-      // A line that is not JSON is the daemon's bug; the next reload fixes the view.
-    }
+    this.selected = { kind: "run", id };
+    this.focusStep = step;
+    this.logs.clear();
+    this.progress.clear();
+    this.runView = new RunView($("#detail"), this.runHost(id));
+    $("#detail").replaceChildren(h("div", { class: "placeholder" }, icon("history"), h("p", {}, t("run.loading"))));
+    this.paintSidebar();
+    this.refresher?.changed(id);
+  }
+
+  /** @param {string} path */
+  openProcedure(path) {
+    this.drawer(false);
+    this.selected = { kind: "procedure", path };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+  }
+
+  /**
+   * What the run view of run `id` asks for.
+   * @param {string} id
+   * @returns {import("./run.js").RunViewHost}
+   */
+  runHost(id) {
+    const procedurePath = () => {
+      const run = this.runView?.run;
+      return run ? this.procedures?.find((p) => p.id === run.procedure_id)?.path : undefined;
+    };
+    return {
+      // Plugin steps write an output file; `notify` writes none.
+      log: (s) =>
+        s.executor.startsWith("plugin:") && s.executor !== "plugin:notify" && s.attempt > 0
+          ? this.logFor(id, s.id, s.attempt)
+          : null,
+      progress: (step) => this.progress.get(step),
+      toggled: (step) => this.toggles.get(`${id}/${step}`),
+      toggle: (step, open) => this.toggles.set(`${id}/${step}`, open),
+      openEditor: () => {
+        const path = procedurePath();
+        if (path) rust.openPath(path).catch((e) => snack(messageOf(e)));
+        else snack(t("run.no_procedure_file"));
+      },
+    };
+  }
+
+  /**
+   * The output of an attempt of the selected run's step: made on first use,
+   * from its output file, then live.
+   * @param {string} run
+   * @param {string} step
+   * @param {number} attempt
+   */
+  logFor(run, step, attempt) {
+    const key = `${step}/${attempt}`;
+    const known = this.logs.get(key);
+    if (known) return known;
+    const log = new LiveLog();
+    this.logs.set(key, log);
+    log.reading();
+    const daemon = this.daemon;
+    daemon
+      ?.output(run, step, attempt)
+      .catch(() => "") // no file yet, or the daemon is gone: the live lines still come
+      .then((text) => {
+        if (this.logs.get(key) !== log) return;
+        log.filled(text);
+        this.runView?.paintLive(step);
+      });
+    return log;
+  }
+
+  /** @param {{run_id: string, step: string, attempt: number, line: string}} d */
+  onOutput(d) {
+    if (this.selected?.kind !== "run" || this.selected.id !== d.run_id) return;
+    if (this.logFor(d.run_id, d.step, d.attempt).add(d.line)) this.runView?.paintLive(d.step);
+  }
+
+  /** @param {{run_id: string, step: string | null, ratio: number | null, message: string | null}} d */
+  onProgress(d) {
+    if (this.selected?.kind !== "run" || this.selected.id !== d.run_id || !d.step) return;
+    this.progress.set(d.step, { ratio: d.ratio, message: d.message });
+    this.runView?.paintLive(d.step);
   }
 
   async loadProcedures() {
@@ -159,7 +364,7 @@ export class Shell {
       if (daemon !== this.daemon) return;
       this.procedures = list;
       this.paintSidebar();
-      this.paintDetail();
+      if (this.selected?.kind !== "run") this.paintDetail();
     } catch {
       // The link notices a daemon that is gone; nothing to add here.
     }
@@ -351,51 +556,22 @@ export class Shell {
   // ---------- Sidebar ----------
 
   paintSidebar() {
-    const list = this.procedures;
-    const body =
-      list === null
-        ? h("p", { class: "empty" }, t("procedures.loading"))
-        : list.length === 0
-          ? h("p", { class: "empty" }, icon("description"), t("procedures.none"))
-          : list.map((p) => this.procedureItem(p));
-    $("#sidebar").replaceChildren(
-      h("section", { class: "nav-sec" }, h("h2", { class: "nav-h" }, t("procedures.heading")), body),
-    );
-  }
-
-  /** @param {ProcedureInfo} p */
-  procedureItem(p) {
-    const errors = p.diagnostics.filter((d) => d.severity === "error").length;
-    const [cls, sym, line2] =
-      p.state === "invalid"
-        ? ["invalid", "error", tn("procedures.invalid", errors)]
-        : p.state === "needs_approval"
-          ? ["waiting", "front_hand", t("procedures.needs_approval")]
-          : p.next_run
-            ? ["file", "schedule", t("procedures.next", { when: formatTime(p.next_run) })]
-            : ["file", "description", t(p.schedule ? "procedures.scheduled" : "procedures.manual")];
-    return h(
-      "button",
-      {
-        class: "nav-item",
-        "aria-current": String(p.path === this.selected),
-        onclick: () => {
-          this.selected = p.path;
-          this.drawer(false);
-          this.paintSidebar();
-          this.paintDetail();
-        },
-      },
-      h("span", { class: `si ${cls}` }, icon(sym, cls === "invalid" || cls === "waiting" ? "fill" : "")),
-      h("span", { class: "txt" }, h("span", { class: "l1" }, p.title ?? p.id ?? p.path), h("span", { class: "l2" }, line2)),
-    );
+    paintSidebar($("#sidebar"), {
+      procedures: this.procedures,
+      runs: this.runs,
+      selected: this.selected,
+      openProcedure: (path) => this.openProcedure(path),
+      openRun: (id, step) => this.openRun(id, step),
+    });
   }
 
   // ---------- Detail ----------
 
+  /** The detail of a procedure, or the placeholder; a run draws its own. */
   paintDetail() {
     const detail = $("#detail");
-    const p = this.procedures?.find((x) => x.path === this.selected);
+    const sel = this.selected;
+    const p = sel?.kind === "procedure" ? this.procedures?.find((x) => x.path === sel.path) : undefined;
     if (!p) {
       detail.replaceChildren(
         h("div", { class: "placeholder" }, icon("description"), h("p", {}, t("detail.choose"))),
@@ -457,8 +633,8 @@ function diagnostic(d) {
     "li",
     { class: d.severity },
     h("span", { class: "loc" }, d.line === null ? "" : t("detail.line", { line: d.line })),
-    h("span", {}, d.field ? h("span", { class: "mono" }, `${d.field}: `) : null, d.message),
-    d.hint ? h("span", { class: "hint muted" }, d.hint) : null,
+    h("span", {}, d.field ? h("span", { class: "mono" }, `${d.field}: `) : null, inlineCode(d.message)),
+    d.hint ? h("span", { class: "hint muted" }, inlineCode(d.hint)) : null,
   );
 }
 
