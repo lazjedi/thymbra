@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::duration::Duration;
 use crate::schedule::Schedule;
@@ -77,7 +77,7 @@ impl fmt::Display for InputType {
 }
 
 /// What to do with occurrences missed while the computer was off (ADR-001).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missed {
     Skip,
@@ -87,7 +87,7 @@ pub enum Missed {
 }
 
 /// What to do when an occurrence is due while a run is still open (ADR-001).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Overlap {
     #[default]
@@ -97,7 +97,7 @@ pub enum Overlap {
 }
 
 /// How often an agent plan must be approved (ADR-004).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanApproval {
     #[default]
@@ -262,7 +262,7 @@ impl<'de> Deserialize<'de> for Executor {
 }
 
 /// A human gate around a step (ADR-003).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Approval {
     #[default]
@@ -271,7 +271,7 @@ pub enum Approval {
     After,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnFailure {
     #[default]

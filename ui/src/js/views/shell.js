@@ -1,7 +1,7 @@
 // @ts-check
 // The app frame for an open workspace (docs/spec/ui.md, Window): the top bar,
 // the bars under it, the sidebar and the detail. Step 9b draws the procedure
-// list and a short procedure view; runs and steps come in step 9c.
+// list and a short procedure view; runs and steps come in step 9d.
 
 import { $, brand, h, icon, mount, snack } from "../dom.js";
 import { formatTime, t, tn } from "../i18n.js";
@@ -137,6 +137,11 @@ export class Shell {
 
   /** @param {import("../sse.js").SseMessage} m */
   onEvent(m) {
+    // A procedure file changed or was approved.
+    if (m.event === "procedures") {
+      this.loadProcedures();
+      return;
+    }
     if (m.event !== "appended") return;
     // A run that starts moves its procedure's next run.
     try {
@@ -360,7 +365,7 @@ export class Shell {
 
   /** @param {ProcedureInfo} p */
   procedureItem(p) {
-    const errors = p.diagnostics.filter((d) => d.includes(": error: ")).length;
+    const errors = p.diagnostics.filter((d) => d.severity === "error").length;
     const [cls, sym, line2] =
       p.state === "invalid"
         ? ["invalid", "error", tn("procedures.invalid", errors)]
@@ -415,7 +420,7 @@ export class Shell {
               p.state === "invalid" ? h("p", {}, t("detail.paused")) : null,
             ),
           ),
-          h("ul", { class: "errs" }, p.diagnostics.map((d) => h("li", {}, h("span", { class: "mono" }, d)))),
+          h("ul", { class: "errs" }, p.diagnostics.map(diagnostic)),
         ]
       : [];
     const inner = h(
@@ -441,6 +446,20 @@ export class Shell {
     );
     detail.replaceChildren(inner);
   }
+}
+
+/**
+ * One error or warning: its line, then what is wrong and how to fix it.
+ * @param {DiagnosticInfo} d
+ */
+function diagnostic(d) {
+  return h(
+    "li",
+    { class: d.severity },
+    h("span", { class: "loc" }, d.line === null ? "" : t("detail.line", { line: d.line })),
+    h("span", {}, d.field ? h("span", { class: "mono" }, `${d.field}: `) : null, d.message),
+    d.hint ? h("span", { class: "hint muted" }, d.hint) : null,
+  );
 }
 
 /**

@@ -82,7 +82,192 @@ interface ProcedureInfo {
   path: string;
   state: "ok" | "invalid" | "needs_approval";
   schedule: string | null;
+  /** The schedule's time zone, e.g. `Europe/Istanbul`. */
+  tz: string | null;
   next_run: Timestamp | null;
-  /** One line each: `file:line: error: field: …` */
-  diagnostics: string[];
+  /** In the order the validator found them. */
+  diagnostics: DiagnosticInfo[];
+}
+
+/** An error or warning in a procedure file. */
+interface DiagnosticInfo {
+  severity: "error" | "warning";
+  /** 1-based, when the problem has a place in the file. */
+  line: number | null;
+  /** E.g. `steps.backup.timeout`. */
+  field: string | null;
+  message: string;
+  /** How to fix it, when the validator knows. */
+  hint: string | null;
+}
+
+/** `GET /procedures/{id}` */
+interface ProcedureDetail extends ProcedureInfo {
+  /** The file as written. */
+  source: string;
+  /** What the file says; `null` when it is not valid. */
+  outline: ProcedureOutline | null;
+}
+
+interface ProcedureOutline {
+  missed: "skip" | "once" | "all";
+  overlap: "skip" | "queue" | "allow";
+  plan_approval: "per_run" | "once";
+  /** The ceiling that approving the procedure approves (ADR-004). */
+  capabilities: Capabilities;
+  steps: StepOutline[];
+}
+
+interface Capabilities {
+  read: string[];
+  write: string[];
+  hosts: string[];
+  plugins: string[];
+  /** Names only. */
+  secrets: string[];
+}
+
+interface StepOutline extends StepDefinition {
+  id: string;
+  title: string;
+  /** `human`, `agent` or `plugin:<id>`. */
+  executor: string;
+}
+
+/**
+ * A step's block as written: `${{ … }}` is not filled in, so a secret shows
+ * as its name, never its value.
+ */
+interface StepDefinition {
+  /** The Markdown around the block: a person's instructions, an agent's task. */
+  description: string;
+  approval: "none" | "before" | "after";
+  when?: string;
+  on_failure: "stop" | "continue";
+  /** A human step's answers; none: the step is marked done. */
+  choice?: string[];
+  secrets: string[];
+  /** A `plugin:shell` step's command. */
+  run?: string;
+  shell: boolean;
+  /** An external plugin step's tool. */
+  tool?: string;
+  with: Record<string, unknown>;
+  env: Record<string, string>;
+}
+
+type RunStatus = "pending" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "skipped";
+
+/** One of `GET /runs`, oldest first. */
+interface RunSummary {
+  run_id: string;
+  procedure_id: string;
+  /** `schedule`, `manual`, … */
+  trigger: string;
+  scheduled_for: Timestamp;
+  created: Timestamp | null;
+  /** `null` if the log or its procedure snapshot cannot be read. */
+  status: RunStatus | null;
+  path: string;
+  /** The procedure's title when the run started. */
+  title: string | null;
+  started_at: Timestamp | null;
+  ended_at: Timestamp | null;
+  /** What waits for a person, in run order: *Needs you*. */
+  waiting: WaitingInfo[];
+}
+
+type WaitReason = "needs_input" | "needs_approval" | "needs_agent" | "interrupted";
+type ApprovalSubject = "procedure" | "plan" | "plan_extension" | "before" | "after" | "plugin";
+
+/** Never a step that waits for an agent: no person can do that work. */
+interface WaitingInfo {
+  /** `null`: the run waits for its procedure's approval. */
+  step: string | null;
+  /** The step's title, or the procedure's. */
+  title: string;
+  reason: Exclude<WaitReason, "needs_agent">;
+  what: ApprovalSubject | null;
+  /** `null` for a procedure approval. */
+  since: Timestamp | null;
+}
+
+/** `GET /runs/{run}`: read again after each `appended` event of the run. */
+interface RunInfo extends RunSummary {
+  /** Empty if `state_error` is set. */
+  steps: StepInfo[];
+  warnings: string[];
+  end_reason: string | null;
+  /** Why the state could not be computed; the events are there anyway. */
+  state_error: string | null;
+  /** Occurrences skipped while this run was open (`overlap: skip`). */
+  skipped_occurrences: number;
+  events: EventInfo[];
+}
+
+type StepState =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "claimed"
+  | "retry_scheduled"
+  | "succeeded"
+  | "failed"
+  | "skipped";
+
+interface StepInfo {
+  id: string;
+  title: string;
+  executor: string;
+  /** In words for the CLI, e.g. `failed (tool_error)`; the UI reads `state`. */
+  status: string;
+  state: StepState;
+  /** Why it waits, failed or was skipped, e.g. `needs_approval`, `tool_error`, `condition`. */
+  reason?: string;
+  /** What a `needs_approval` wait is for. */
+  what?: ApprovalSubject;
+  /** When the state last changed. */
+  since?: Timestamp;
+  retry_at?: Timestamp;
+  /** The latest attempt (0: none yet). */
+  attempt: number;
+  outputs: Record<string, unknown>;
+  /** The latest failure message. */
+  message: string | null;
+  /** Relative to the run's sidecar folder. */
+  output_file: string | null;
+  /** The agent that holds the step. */
+  agent?: string;
+  /** The plan its agent submitted (`docs/spec/interfaces.md`, *Plan format*). */
+  plan?: unknown;
+  plan_approved: boolean;
+  /** Calls and paths to add to the approved plan (`what: plan_extension`). */
+  extension?: unknown;
+  /** The result an `approval: after` gate waits on. */
+  review?: { outputs: Record<string, unknown>; output_file: string | null };
+  /** Its agent's `call_tool` calls, in order. */
+  calls: CallInfo[];
+  /** Its block in the run's procedure snapshot. */
+  definition: StepDefinition;
+}
+
+/** A `call_tool` call, from its `tool_called` event. */
+interface CallInfo {
+  at: Timestamp;
+  plugin: string;
+  tool: string;
+  /** As the agent sent them, secrets masked. */
+  args: unknown;
+  status: "ok" | "error" | "denied";
+  duration_ms: number;
+  message: string | null;
+  output_file: string | null;
+}
+
+/** An event of the run log, as written there. */
+interface EventInfo {
+  seq: number;
+  at: Timestamp;
+  /** The event's fields, with its `type`. */
+  event: { type: string } & Record<string, unknown>;
 }

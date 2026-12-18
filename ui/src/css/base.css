@@ -175,6 +175,7 @@ h2.sec { margin: 32px 0 10px; font-size: 16px; line-height: 24px; font-weight: 6
 .errs { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .errs li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; align-items: baseline; padding: 14px 16px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-low); box-shadow: inset 3px 0 0 var(--md-sys-color-error); }
 .errs .loc { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; font-weight: 600; color: var(--md-sys-color-error); white-space: nowrap; }
+.errs .hint { grid-column: 2; }
 .note-card { display: flex; gap: 14px; align-items: flex-start; margin-top: 28px; padding: 18px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
 .note-card .icon { color: var(--md-sys-color-on-surface-variant); font-size: 24px; }
 .note-card b { display: block; font-size: 16px; line-height: 24px; }

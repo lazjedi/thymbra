@@ -355,8 +355,10 @@ fn handle(event: &EngineEvent, tellers: &mut Tellers<'_>) {
             notice,
         } => log(&format!("{procedure_id} {run_id}: {notice:?}")),
         EngineEvent::Invalid { error, .. } => log(&format!("invalid: {error}")),
-        // Progress is for the live view (step 7), not for the log.
-        EngineEvent::Appended { .. } | EngineEvent::Progress { .. } => {}
+        // These are for the live view (step 7), not for the log.
+        EngineEvent::Appended { .. }
+        | EngineEvent::Progress { .. }
+        | EngineEvent::ProceduresChanged => {}
     }
     tell(tellers.notifications, tellers.notifier, event);
     if let Some(q) = tellers.webhook

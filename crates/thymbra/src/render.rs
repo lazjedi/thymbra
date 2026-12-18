@@ -257,13 +257,13 @@ pub fn status(s: &DaemonStatus) -> String {
 
 /// Whether the step waits for a person to approve its agent's plan.
 fn waits_for_plan(st: &StepInfo) -> bool {
-    st.status == "waiting (needs_approval: plan)"
+    st.what.as_deref() == Some("plan")
 }
 
 /// Whether the step waits for a person to approve more calls or paths for
 /// its agent's plan (ADR-018).
 fn waits_for_extension(st: &StepInfo) -> bool {
-    st.status == "waiting (needs_approval: plan_extension)"
+    st.what.as_deref() == Some("plan_extension")
 }
 
 /// An agent's plan, one line per part, each with `indent`.
@@ -375,12 +375,18 @@ mod tests {
         assert_eq!(t, "A    BB  C\nxxx  y   z\nx        zz\n");
     }
 
-    fn agent_step(status: &str, plan: Value) -> StepInfo {
+    /// An agent step that waits for the approval of `what`.
+    fn agent_step(what: &str, plan: Value) -> StepInfo {
         StepInfo {
             id: "g".into(),
             title: "Back up".into(),
             executor: "agent".into(),
-            status: status.into(),
+            status: format!("waiting (needs_approval: {what})"),
+            state: "waiting".into(),
+            reason: Some("needs_approval".into()),
+            what: Some(what.into()),
+            since: None,
+            retry_at: None,
             attempt: 0,
             outputs: Default::default(),
             message: None,
@@ -389,6 +395,9 @@ mod tests {
             plan: Some(plan),
             plan_approved: false,
             extension: None,
+            review: None,
+            calls: Vec::new(),
+            definition: Default::default(),
         }
     }
 
@@ -403,21 +412,18 @@ mod tests {
             ],
             "paths": {"read": ["~/Photos"], "write": ["/mnt/backup"]}
         });
-        let st = agent_step("waiting (needs_approval: plan)", plan);
+        let st = agent_step("plan", plan);
         let text = approved_step(Some(&st), "g");
         assert_eq!(
             text,
             "Approved the plan of `g`:\n  Back up photos\n  calls: shell.run (restic), http.request (a.example.com, b.example.com), weather.forecast\n  read: ~/Photos\n  write: /mnt/backup\nNote: the agent's own tools (files, web, …) are outside Thymbra's control; approving the plan covers only the calls it makes through Thymbra.\nNote: plugin:shell calls run with your permissions; `read` and `write` are not enforced for them.\n"
         );
         // Another gate: just its name.
-        let gate = agent_step("waiting (needs_approval: after)", Value::Null);
+        let gate = agent_step("after", Value::Null);
         assert_eq!(approved_step(Some(&gate), "g"), "Approved `g`\n");
         assert_eq!(approved_step(None, "g"), "Approved `g`\n");
         // Without a shell call, only the first note.
-        let calm = agent_step(
-            "waiting (needs_approval: plan)",
-            serde_json::json!({"summary": "Think"}),
-        );
+        let calm = agent_step("plan", serde_json::json!({"summary": "Think"}));
         let text = approved_step(Some(&calm), "g");
         assert!(text.contains("own tools"), "{text}");
         assert!(!text.contains("plugin:shell"), "{text}");
@@ -425,10 +431,7 @@ mod tests {
 
     #[test]
     fn a_plan_extension_is_shown_with_its_notes() {
-        let mut st = agent_step(
-            "waiting (needs_approval: plan_extension)",
-            serde_json::json!({"summary": "Think"}),
-        );
+        let mut st = agent_step("plan_extension", serde_json::json!({"summary": "Think"}));
         st.plan_approved = true;
         st.extension = Some(serde_json::json!({
             "summary": "One more call: shell.run (restic)",

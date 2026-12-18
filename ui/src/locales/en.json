@@ -32,6 +32,7 @@
 
   "detail.choose": "Choose a procedure on the left.",
   "detail.invalid": "This procedure has errors",
+  "detail.line": "Line {line}",
   "detail.manual": "Manual only",
   "detail.next": "Next run {when}",
   "detail.paused": "Its schedule is paused until the errors are fixed.",

@@ -88,7 +88,8 @@ impl Notifications {
             EngineEvent::Invalid { path, id, error } => (None, invalid(path, id.as_deref(), error)),
             EngineEvent::Appended { .. }
             | EngineEvent::Problem(_)
-            | EngineEvent::Progress { .. } => return None,
+            | EngineEvent::Progress { .. }
+            | EngineEvent::ProceduresChanged => return None,
         };
         let settings = self.settings();
         if kind.is_some_and(|k| !settings.notify_on.contains(&k)) {
