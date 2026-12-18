@@ -270,6 +270,25 @@ pub struct ToolCallRecord {
     pub output_file: Option<String>,
 }
 
+/// The text of a `${{ … }}` reference in the run with `header` and `state`:
+/// an input, an output of a step that succeeded, the run's id or time.
+/// `None`: no value yet, or a secret, which only the secret store has
+/// (ADR-008). The run machine fills steps with it; the read views fill what
+/// they show a person.
+pub fn reference_text(header: &RunHeader, state: &RunState, r: &Reference) -> Option<String> {
+    match r {
+        Reference::Input(name) => header.inputs.get(name).map(interp::value_text),
+        Reference::StepOutput { step, key } => state
+            .step(step)
+            .filter(|s| s.status == StepStatus::Succeeded)
+            .and_then(|s| s.outputs.get(key))
+            .map(interp::value_text),
+        Reference::Secret(_) => None,
+        Reference::RunId => Some(header.run_id.to_string()),
+        Reference::RunScheduledFor => Some(header.scheduled_for.to_string()),
+    }
+}
+
 /// One run's state machine.
 #[derive(Debug)]
 pub struct RunMachine {
@@ -399,18 +418,7 @@ impl RunMachine {
     /// step's fields. `None`: no value (or a secret, which the caller takes
     /// from the secret store, ADR-008).
     pub fn lookup(&self, r: &Reference) -> Option<String> {
-        match r {
-            Reference::Input(name) => self.header.inputs.get(name).map(interp::value_text),
-            Reference::StepOutput { step, key } => self
-                .state
-                .step(step)
-                .filter(|s| s.status == StepStatus::Succeeded)
-                .and_then(|s| s.outputs.get(key))
-                .map(interp::value_text),
-            Reference::Secret(_) => None,
-            Reference::RunId => Some(self.header.run_id.to_string()),
-            Reference::RunScheduledFor => Some(self.header.scheduled_for.to_string()),
-        }
+        reference_text(&self.header, &self.state, r)
     }
 
     /// Applies a person's decision.

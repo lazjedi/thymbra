@@ -763,15 +763,19 @@ fn check_step(
         };
         d.error(line, &field, p.message);
     }
-    if executor == Executor::Agent {
-        refs.template(
-            d,
-            Some(section.heading_line),
-            &f("description"),
-            &section.description,
-            Some(NO_SECRETS_FOR_AGENTS),
-        );
-    }
+    // Every description may use `${{ … }}`: the UI shows it filled in, and
+    // an agent gets it as its task. Both are read by someone, so no secrets.
+    refs.template(
+        d,
+        Some(section.heading_line),
+        &f("description"),
+        &section.description,
+        Some(if executor == Executor::Agent {
+            NO_SECRETS_FOR_AGENTS
+        } else {
+            NO_SECRETS_IN_DESCRIPTIONS
+        }),
+    );
 
     let step = Step {
         id,
@@ -935,6 +939,8 @@ const NO_SECRETS_IN_RUN: &str = "a secret cannot go into `run`: command-line arg
 const NO_SECRETS_IN_EXTERNAL_WITH: &str =
     "an external plugin gets secrets only through its manifest's `secret_env`, not through `with`";
 const NO_SECRETS_FOR_AGENTS: &str = "an agent's task text never contains secrets";
+const NO_SECRETS_IN_DESCRIPTIONS: &str =
+    "a step's description is shown on screen, so it never holds a secret";
 const NO_SECRETS_IN_NOTIFY: &str =
     "a notification is shown on screen, sent to the webhook and logged, so it never holds a secret";
 const NO_SECRETS_IN_GIT: &str = "in a plugin:git step only `token` may hold a secret: the other arguments end up in the repository or its log";

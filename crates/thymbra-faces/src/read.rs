@@ -10,8 +10,9 @@ use jiff::Timestamp;
 use serde::Serialize;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::diagnostics::Diagnostic;
+use thymbra_core::interp::{Reference, Template};
 use thymbra_core::procedure::{Procedure, Step};
-use thymbra_core::run::{RunStatus, StepState, StepStatus};
+use thymbra_core::run::{self, RunStatus, StepState, StepStatus};
 use thymbra_core::runlog::store::{self, RunScan};
 use thymbra_core::runlog::{Event, EventRecord, OccurrenceSkipReason, sidecar_dir};
 use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
@@ -108,7 +109,8 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
                 .iter()
                 .filter_map(|step| {
                     let s = state.steps.get(&step.id)?;
-                    Some(step_info(step, s, &detail.events))
+                    let lookup = |r: &Reference| run::reference_text(&detail.header, &state, r);
+                    Some(step_info(step, s, &detail.events, &lookup))
                 })
                 .collect();
             info.skipped_occurrences = state.skipped_occurrences;
@@ -297,7 +299,12 @@ fn waiting_info(w: &Waiting) -> WaitingInfo {
     }
 }
 
-fn step_info(step: &Step, s: &StepState, events: &[EventRecord]) -> StepInfo {
+fn step_info(
+    step: &Step,
+    s: &StepState,
+    events: &[EventRecord],
+    lookup: &dyn Fn(&Reference) -> Option<String>,
+) -> StepInfo {
     let (reason, what) = match &s.status {
         StepStatus::Waiting { reason, what } => (Some(snake(reason)), what.as_ref().map(snake)),
         StepStatus::Failed(reason) => (Some(snake(reason)), None),
@@ -332,6 +339,37 @@ fn step_info(step: &Step, s: &StepState, events: &[EventRecord]) -> StepInfo {
         }),
         calls: calls(&step.id, events),
         definition: definition(step),
+        filled: filled(definition(step), lookup),
+    }
+}
+
+/// `d` with the values `lookup` knows in its `${{ … }}`: the description
+/// and what the step runs (`run`, `tool`, `with`, `env`). A string that is
+/// not a template is left as it is.
+fn filled(mut d: StepDefinition, lookup: &dyn Fn(&Reference) -> Option<String>) -> StepDefinition {
+    let text = |s: &str| match Template::parse(s) {
+        Ok(t) => t.render_known(lookup),
+        Err(_) => s.to_string(),
+    };
+    d.description = text(&d.description);
+    d.run = d.run.as_deref().map(text);
+    d.tool = d.tool.as_deref().map(text);
+    for v in d.with.values_mut() {
+        fill_strings(v, &text);
+    }
+    for v in d.env.values_mut() {
+        *v = text(v);
+    }
+    d
+}
+
+/// Every string in `v`, at any depth, through `text`.
+fn fill_strings(v: &mut serde_json::Value, text: &dyn Fn(&str) -> String) {
+    match v {
+        serde_json::Value::String(s) => *s = text(s),
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| fill_strings(x, text)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|x| fill_strings(x, text)),
+        _ => {}
     }
 }
 

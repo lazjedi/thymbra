@@ -231,6 +231,8 @@ pub fn runs(scan: &RunScan, procedure: Option<&str>, status: Option<RunStatus>) 
 #[derive(Debug, Clone)]
 pub struct RunDetail {
     pub view: RunView,
+    /// The run's header: its inputs, for filling in what a step shows.
+    pub header: crate::runlog::RunHeader,
     /// `Err` says why the state could not be computed; the events are shown anyway.
     pub state: Result<(Procedure, RunState), String>,
     pub events: Vec<EventRecord>,
@@ -240,6 +242,7 @@ pub fn run_detail(run: &StoredRun) -> RunDetail {
     let state = run_state(run);
     RunDetail {
         view: view_of(run, state.as_ref().ok()),
+        header: run.log.header.clone(),
         state,
         events: run.log.events.clone(),
     }

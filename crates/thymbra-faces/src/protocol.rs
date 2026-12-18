@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -628,6 +628,11 @@ pub struct StepInfo {
     /// The step's block in the run's procedure snapshot.
     #[serde(default)]
     pub definition: StepDefinition,
+    /// `definition` with the values known so far in its `${{ … }}`, for a
+    /// person to read: inputs, outputs of steps that succeeded, the run's id
+    /// and time. Secrets and values not known yet stay as written.
+    #[serde(default)]
+    pub filled: StepDefinition,
 }
 
 /// Missed occurrences (ADR-001).

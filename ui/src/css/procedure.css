@@ -6,6 +6,9 @@
 .btn.outlined.danger { --fg: var(--md-sys-color-error); }
 .s-top .btn-row { margin-top: 4px; }
 
+/* "What will run": under a filled-in value, the text as written, faded. */
+.kv .written { margin-top: -4px; opacity: .55; font-size: 12px; }
+
 /* ---------- Waits for you: the run's procedure approval, the procedure's own ---------- */
 .note-card.wait, .approve { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
 .note-card.wait .icon, .note-card.wait p { color: inherit; }
