@@ -110,6 +110,20 @@ export class Daemon {
   }
 
   /**
+   * A step's output file, masked, as text: the latest attempt without
+   * `attempt`, also while it runs.
+   * @param {string} run
+   * @param {string} step
+   * @param {number} [attempt]
+   * @returns {Promise<string>}
+   */
+  async output(run, step, attempt) {
+    const q = attempt ? `?attempt=${attempt}` : "";
+    const path = `/runs/${encodeURIComponent(run)}/steps/${encodeURIComponent(step)}/output${q}`;
+    return (await this.request(path)).text();
+  }
+
+  /**
    * `GET /events`, the live stream.
    * @param {AbortSignal} signal
    * @returns {Promise<ReadableStream<Uint8Array>>}

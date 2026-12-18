@@ -125,6 +125,8 @@ pub struct StepState {
     pub agent: Option<String>,
     /// When the status last changed.
     pub since: Option<Timestamp>,
+    /// When its latest attempt started.
+    pub started_at: Option<Timestamp>,
 }
 
 impl Default for StepState {
@@ -144,6 +146,7 @@ impl Default for StepState {
             calls: 0,
             agent: None,
             since: None,
+            started_at: None,
         }
     }
 }
@@ -301,6 +304,7 @@ impl RunState {
                 st.attempt = *attempt;
                 st.message = None;
                 st.plugin_approved = false;
+                st.started_at = Some(at);
                 set(st, StepStatus::Running);
             }
             Event::StepWaiting { step: None, .. } => self.awaiting_procedure_approval = true,

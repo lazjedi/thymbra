@@ -1,0 +1,181 @@
+/*
+  The run view and the sidebar's *Needs you* cards, from the prototype in
+  spikes/ui-m3/ (docs/spec/ui.md, Window). Colors, shapes and springs come
+  from tokens.css.
+*/
+
+/* The wave of the progress bars, and its fill as a number that transitions. */
+:root {
+  --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='10' viewBox='0 0 24 10'%3E%3Cpath d='M0 5 Q6 0 12 5 T24 5' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+/* ---------- Needs you ---------- */
+.need {
+  position: relative; isolation: isolate; display: flex; gap: 12px; align-items: flex-start; width: 100%; margin: 0 0 8px; padding: 12px 16px 12px 12px; border: 0;
+  border-radius: var(--md-sys-shape-corner-large-increased); background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container);
+  text-align: left; cursor: pointer; transition: border-radius var(--spring-fast-spatial-dur) var(--spring-fast-spatial);
+}
+.need:active { border-radius: var(--md-sys-shape-corner-medium); }
+.need .icon { margin-top: 2px; }
+.need .txt { flex: 1; min-width: 0; }
+.need .l1, .need .l2 { white-space: normal; }
+.need .l1 { font-weight: 650; }
+.need .l2 { font-size: 12px; line-height: 16px; opacity: .82; }
+.need.enter { animation: enter var(--spring-default-spatial-dur) var(--spring-default-spatial) both; }
+@keyframes enter { from { transform: translateY(-8px) scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- Run header ---------- */
+.chip.st.running { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+.chip.st.waiting { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.chip.st.succeeded { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
+.chip.st.failed { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.chip.st.cancelled, .chip.st.skipped { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.overall { display: flex; align-items: center; gap: 14px; margin-top: 22px; }
+.overall .wavy { flex: 1; }
+.overall .n { font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.end-reason { margin: 10px 0 0; font-size: 13px; }
+.warns { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+header > .hint { margin-top: 16px; }
+
+/* ---------- Wavy progress (M3 Expressive) ---------- */
+.wavy { position: relative; height: 10px; min-width: 60px; transition: --p var(--spring-slow-effects-dur) var(--spring-slow-effects); }
+.w-ind {
+  position: absolute; left: 0; top: 0; height: 10px; width: calc(var(--p) * 100%); background: var(--md-sys-color-primary);
+  -webkit-mask: var(--wave) repeat-x 0 0 / 24px 10px; mask: var(--wave) repeat-x 0 0 / 24px 10px;
+  animation: wave 1.1s linear infinite;
+}
+.w-track { position: absolute; top: 3px; right: 0; left: calc(var(--p) * 100% + 6px); height: 4px; border-radius: 2px; background: var(--md-sys-color-secondary-container); }
+.w-stop { position: absolute; right: 0; top: 3px; width: 4px; height: 4px; border-radius: 2px; background: var(--md-sys-color-primary); }
+.wavy.full .w-stop { display: none; }
+.wavy.flat .w-ind { -webkit-mask: none; mask: none; top: 3px; height: 4px; border-radius: 2px; animation: none; }
+.wavy.flat.failed .w-ind { background: var(--md-sys-color-error); }
+.wavy.flat.cancelled .w-ind, .wavy.flat.skipped .w-ind { background: var(--md-sys-color-outline); }
+.wavy.ind { overflow: hidden; }
+.wavy.ind .w-ind { width: 38%; animation: wave 1.1s linear infinite, slide 2s cubic-bezier(.45, 0, .25, 1) infinite; }
+.wavy.ind .w-track { left: 0; }
+.wavy.ind .w-stop { display: none; }
+@keyframes wave { to { -webkit-mask-position: 24px 0; mask-position: 24px 0; } }
+@keyframes slide { from { left: -38%; } to { left: 100%; } }
+.prog-msg { margin-top: 6px; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+
+/* ---------- Steps (CI-style vertical list) ---------- */
+.steps { list-style: none; margin: 28px 0 0; padding: 0; }
+.step { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 10px; }
+.rail { display: flex; flex-direction: column; align-items: center; }
+.badge {
+  position: relative; display: grid; place-items: center; width: 34px; height: 34px; margin-top: 11px; border-radius: 50%; flex: none; z-index: 1;
+  transition: background-color var(--spring-default-effects-dur) linear, color var(--spring-default-effects-dur) linear, box-shadow var(--spring-default-effects-dur) linear;
+}
+.badge svg { width: 34px; height: 34px; }
+.badge .icon { font-size: 20px; }
+.line { position: relative; flex: 1; width: 2px; min-height: 10px; margin: 4px 0 -9px; border-radius: 1px; background: var(--md-sys-color-outline-variant); overflow: hidden; }
+.line i { position: absolute; inset: 0; background: var(--md-sys-color-primary); transform: scaleY(0); transform-origin: top; transition: transform var(--spring-slow-effects-dur) var(--spring-slow-effects); }
+.step[data-done] .line i { transform: scaleY(1); }
+.step:last-child .line { display: none; }
+.body { min-width: 0; margin-bottom: 6px; border-radius: var(--md-sys-shape-corner-large-increased); transition: background-color var(--spring-default-effects-dur) linear, color var(--spring-default-effects-dur) linear; }
+.head {
+  position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto 24px; align-items: center; column-gap: 12px;
+  width: 100%; min-height: 56px; padding: 8px 10px 8px 16px; border: 0; border-radius: var(--md-sys-shape-corner-large-increased); background: transparent; text-align: left; cursor: pointer;
+}
+.h-main { min-width: 0; }
+.title { display: block; font-size: 16px; line-height: 24px; font-weight: 600; }
+.meta { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--md-sys-color-on-surface-variant); }
+.meta > * { flex: none; }
+.meta .m-text { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .m-text.mono { font-size: 11.5px; }
+.exec { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; border-radius: 6px; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.exec .icon { font-size: 14px; }
+.tag { white-space: nowrap; }
+.tag code { font-size: 11.5px; }
+.time { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; font-weight: 500; color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
+.chev { color: var(--md-sys-color-on-surface-variant); transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
+.step.open .chev { transform: rotate(180deg); }
+.panel { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; transition: grid-template-rows var(--spring-default-effects-dur) var(--spring-default-effects); }
+.step.open .panel { grid-template-rows: 1fr; }
+.panel > div { min-height: 0; overflow: hidden; }
+.panel-in { display: flex; flex-direction: column; gap: 12px; padding: 4px 16px 16px; }
+.panel-in > :empty, .panel-in > [hidden] { display: none; }
+
+/* Step states (ADR-010) */
+.step[data-state="pending"] .badge, .step[data-state="notrun"] .badge { box-shadow: inset 0 0 0 2px var(--md-sys-color-outline-variant); }
+.step[data-state="pending"] .head, .step[data-state="notrun"] .head { opacity: .6; }
+.step[data-state="running"] .badge { color: var(--md-sys-color-primary); }
+.step[data-state="succeeded"] .badge { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
+.step[data-state="failed"] .badge { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.step[data-state="failed"] .body { background: color-mix(in srgb, var(--md-sys-color-error-container) 45%, transparent); }
+.step[data-state="skipped"] .badge, .step[data-state="cancelled"] .badge { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="skipped"] .head { opacity: .72; }
+.step[data-state="waiting"] .badge { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.step[data-state="waiting"] .badge::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--tb-color-attention); animation: pulse 2.2s ease-out infinite; }
+.step[data-state="waiting"] .body { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.step[data-state="waiting"] .meta, .step[data-state="waiting"] .time, .step[data-state="waiting"] .chev { color: inherit; }
+.step[data-state="waiting"] .exec { background: color-mix(in srgb, var(--tb-color-on-attention-container) 12%, transparent); color: inherit; }
+@keyframes pulse { 0% { transform: scale(.85); opacity: .9; } 70%, 100% { transform: scale(1.25); opacity: 0; } }
+.badge.pop { animation: pop var(--spring-fast-spatial-dur) var(--spring-fast-spatial); }
+@keyframes pop { from { transform: scale(.55); } to { transform: none; } }
+
+/* Panel content */
+.desc { margin: 0; color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="waiting"] .desc { color: inherit; }
+.hint { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 13px; line-height: 18px; color: var(--md-sys-color-on-surface-variant); }
+.step[data-state="waiting"] .hint { color: inherit; opacity: .9; }
+.hint .icon { font-size: 18px; margin-top: 0; }
+.card { padding: 14px 16px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-lowest); color: var(--md-sys-color-on-surface); }
+.card-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-weight: 600; }
+.card-h .icon { color: var(--md-sys-color-primary); }
+.card .hint { margin-top: 10px; }
+.plan-sum { margin: 0 0 10px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
+.kv dt { color: var(--md-sys-color-on-surface-variant); font-weight: 550; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.kv.mono dt, .kv.mono dd { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; }
+.calls { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.call { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-surface-container); font-size: 13px; animation: enter var(--spring-default-spatial-dur) var(--spring-default-spatial) both; }
+.call .icon { font-size: 18px; color: var(--md-sys-color-primary); }
+.call .c-tool { font-weight: 600; white-space: nowrap; }
+.call code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--md-sys-color-on-surface-variant); }
+.c-res { font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--tb-color-success); }
+.log-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+.log-h .icon { font-size: 16px; }
+.log-h code { font-weight: 400; font-size: 11.5px; }
+.log {
+  max-height: 248px; overflow: auto; padding: 12px 14px; border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container-high);
+  font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 19px; white-space: pre; color: var(--md-sys-color-on-surface);
+}
+.step[data-state="failed"] .log { background: var(--md-sys-color-surface-container-lowest); }
+.ln { min-height: 19px; }
+.ln.new { animation: line-in var(--spring-default-effects-dur) linear; }
+@keyframes line-in { from { opacity: 0; } }
+.ln.cmd { color: var(--md-sys-color-primary); font-weight: 600; }
+.ln.err { color: var(--md-sys-color-error); }
+.fail { display: flex; gap: 10px; align-items: flex-start; }
+.fail .icon { color: var(--md-sys-color-error); margin-top: 1px; }
+.fail b { display: block; font-weight: 600; }
+.fail span { font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+.outs-h { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+details.more summary { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--md-sys-color-primary); list-style: none; border-radius: 8px; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary .icon { transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
+details.more[open] summary .icon { transform: rotate(180deg); }
+details.more[open] .card { margin-top: 8px; background: var(--md-sys-color-surface-container); }
+
+/* Calls that did not do their work */
+.call.error .c-res, .call.denied .c-res { color: var(--md-sys-color-error); }
+.call.error .icon, .call.denied .icon { color: var(--md-sys-color-error); }
+.desc { white-space: pre-line; }
+/* A long value, such as a shell step's stdout: its lines, at most four; the output has all of it. */
+.kv.mono dd { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.card pre.log { margin: 0; }
+
+@media (max-width: 760px) {
+  .step { grid-template-columns: 34px minmax(0, 1fr); column-gap: 6px; }
+  .head { padding-left: 12px; }
+  .panel-in { padding: 4px 12px 14px; }
+  .call { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .call code { grid-column: 2 / -1; grid-row: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wavy.ind .w-ind { left: 0; }
+}

@@ -32,3 +32,20 @@ test("times use the UI's language for names", () => {
   // 06:00 UTC is 18 December in every time zone from UTC-6 to UTC+14.
   assert.match(formatTime("2026-12-18T06:00:00Z"), /Dec/);
 });
+
+test("every string the code names is in en.json", async () => {
+  const { readdirSync } = await import("node:fs");
+  const en = JSON.parse(readFileSync(new URL("../src/locales/en.json", import.meta.url), "utf8"));
+  const root = new URL("../src/js/", import.meta.url);
+  const files = readdirSync(root, { recursive: true }).filter((f) => String(f).endsWith(".js"));
+  const missing = [];
+  for (const f of files) {
+    const src = readFileSync(new URL(String(f).replaceAll("\\", "/"), root), "utf8");
+    // Only keys written out; one built at run time, such as `run.status.${s}`, is not checked.
+    for (const [, fn, key] of src.matchAll(/\b(tn?)\("([a-z_.]+)"/g)) {
+      const known = fn === "tn" ? `${key}.other` in en : key in en;
+      if (!known) missing.push(`${f}: ${key}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});

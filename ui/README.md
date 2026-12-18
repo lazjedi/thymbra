@@ -22,6 +22,8 @@ THYMBRA_CLI=../../target/debug/thymbra cargo tauri dev --no-dev-server -- -- /pa
 
 To keep a test run away from your own settings, token and recent list, set `THYMBRA_CONFIG_DIR` to an empty folder.
 
+The app embeds `src/` when it is built, so after changing a web file, stop `cargo tauri dev` and start it again; reloading the page shows the old files.
+
 ## Check it
 
 What CI runs (`.github/workflows/ci.yml`, job `ui`):

@@ -386,6 +386,7 @@ mod tests {
             reason: Some("needs_approval".into()),
             what: Some(what.into()),
             since: None,
+            started_at: None,
             retry_at: None,
             attempt: 0,
             outputs: Default::default(),

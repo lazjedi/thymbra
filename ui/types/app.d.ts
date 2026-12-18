@@ -202,6 +202,11 @@ interface RunInfo extends RunSummary {
   state_error: string | null;
   /** Occurrences skipped while this run was open (`overlap: skip`). */
   skipped_occurrences: number;
+  /**
+   * Occurrences missed while the daemon did not run: those a `run_skipped`
+   * record notes (`missed: skip`), or those before a late run (`missed: once`).
+   */
+  missed: MissedInfo | null;
   events: EventInfo[];
 }
 
@@ -228,6 +233,8 @@ interface StepInfo {
   what?: ApprovalSubject;
   /** When the state last changed. */
   since?: Timestamp;
+  /** When its latest attempt started. */
+  started_at?: Timestamp;
   retry_at?: Timestamp;
   /** The latest attempt (0: none yet). */
   attempt: number;
@@ -249,6 +256,12 @@ interface StepInfo {
   calls: CallInfo[];
   /** Its block in the run's procedure snapshot. */
   definition: StepDefinition;
+}
+
+interface MissedInfo {
+  count: number;
+  first: Timestamp;
+  last: Timestamp;
 }
 
 /** A `call_tool` call, from its `tool_called` event. */
