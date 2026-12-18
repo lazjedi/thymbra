@@ -55,7 +55,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state and the theme toggle.
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
-  - **Needs you:** every step that waits for a person, in every run, as a yellow card: the runs' `waiting` from `GET /runs`. A click opens the run at that step.
+  - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
   - **Procedures:** title and schedule in words; an invalid one shows its error count and "schedule paused".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
 - **Run view.**
@@ -65,6 +65,8 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Steps.** A vertical list joined by a line that fills as steps finish.
   - Running, waiting and failed steps are open.
   - A finished step closes on its own, unless the user opened or closed it.
+  - A step that an ended run never finished, such as one that waited when the run was cancelled, shows as *Not run*.
+  - A step's row ends with how long it has run or waited, or how long it took (`started_at` to `since`).
   - Live output stays open by default and keeps the last 200 lines on screen; the whole output is in the output file (ADR-010).
 - **Agent steps.** These show:
   - the plan;
@@ -114,7 +116,8 @@ Every wait except `needs_agent` is in *Needs you*. A button turns off while its 
   - The UI does not work out a run's state from events; the daemon does that, as the CLI's `show` does. After an `appended` event it reads that run again with `GET /runs/{run}`, which also updates the run in *Needs you* and *Recent runs*. Each run has at most one such request at a time; events that arrive during it lead to one more read after it.
   - `procedures` reads `GET /procedures` again; so does the window getting focus, for an editor that just saved a file.
   - `output` lines are added to the step's live output and `progress` to its progress as they come: neither is in the run's state.
-  - A run opened later reads its output files with `GET /runs/{run}/steps/{step}/output`.
+  - A run opened later reads its output files with `GET /runs/{run}/steps/{step}/output`. Lines that arrive during that read follow the file's lines; those the file already ends with are not shown twice.
+  - A run opened at a step keeps that step in view while outputs read after it make the steps above it taller, until the user scrolls or clicks.
 - **Truth.** The screen never contradicts the run log. Progress comes only from steps and `progress` events; there are no timed progress bars (ADR-010).
 
 ## Daemon
@@ -185,7 +188,7 @@ An invalid file is replaced by the defaults, and a bar says so.
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), overall progress, the wait table and the schedule in words; from step 9e id suggestion.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table and the schedule in words; from step 9e id suggestion. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.
