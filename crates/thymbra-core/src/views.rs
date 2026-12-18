@@ -10,9 +10,12 @@ use ulid::Ulid;
 use crate::approvals::ApprovalStore;
 use crate::diagnostics::Diagnostic;
 use crate::procedure::Procedure;
-use crate::run::{RunState, RunStatus, parse_snapshot};
+use crate::run::{RunState, RunStatus, StepStatus, parse_snapshot};
 use crate::runlog::store::{RunScan, StoredRun};
-use crate::runlog::{EventRecord, PROCEDURE_SNAPSHOT, Trigger, parse_file_name, sidecar_dir};
+use crate::runlog::{
+    ApprovalSubject, EventRecord, PROCEDURE_SNAPSHOT, Trigger, WaitReason, parse_file_name,
+    sidecar_dir,
+};
 use crate::scheduler::{ProcedureSchedule, RunInfo};
 use crate::workspace::ProcedureSet;
 
@@ -45,6 +48,7 @@ pub struct ProcedureView {
     pub path: PathBuf,
     pub state: ProcedureState,
     pub schedule: Option<String>,
+    pub tz: Option<String>,
     pub next_run: Option<Timestamp>,
     /// Errors and warnings of the file.
     pub diagnostics: Vec<Diagnostic>,
@@ -72,6 +76,7 @@ pub fn procedures(
                 path: e.path.clone(),
                 state,
                 schedule: p.and_then(|p| p.schedule.as_ref()).map(ToString::to_string),
+                tz: p.and_then(|p| p.tz.clone()),
                 next_run: p.and_then(|p| next_run(p, runs, now)),
                 diagnostics: e.parsed.diagnostics.clone(),
             }
@@ -102,6 +107,64 @@ pub struct RunView {
     /// `None` if the procedure snapshot or the events cannot be read.
     pub status: Option<RunStatus>,
     pub path: PathBuf,
+    /// The procedure's title in the run's snapshot; `None` as for `status`.
+    pub title: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    /// What waits for a person, in run order: steps that wait for input, an
+    /// approval or a decision after an interruption, and the run itself
+    /// while its procedure's `capabilities` wait for approval. Not steps
+    /// that wait for an agent: no person can do that work.
+    pub waiting: Vec<Waiting>,
+}
+
+/// Something in a run that waits for a person (the UI's *Needs you*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// `None`: the run waits for its procedure's approval.
+    pub step: Option<String>,
+    /// The step's title, or the procedure's for a procedure approval.
+    pub title: String,
+    pub reason: WaitReason,
+    pub what: Option<ApprovalSubject>,
+    /// Since when; `None` for a procedure approval.
+    pub since: Option<Timestamp>,
+}
+
+/// What in `state` waits for a person; see [`RunView::waiting`].
+pub fn waiting(procedure: &Procedure, state: &RunState) -> Vec<Waiting> {
+    // A cancelled run leaves its waiting steps as they were: nothing waits
+    // in a run that has ended.
+    if state.is_terminal() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if state.awaiting_procedure_approval {
+        out.push(Waiting {
+            step: None,
+            title: procedure.title.clone(),
+            reason: WaitReason::NeedsApproval,
+            what: Some(ApprovalSubject::Procedure),
+            since: None,
+        });
+    }
+    for step in &procedure.steps {
+        let Some(s) = state.steps.get(&step.id) else {
+            continue;
+        };
+        if let StepStatus::Waiting { reason, what } = &s.status
+            && *reason != WaitReason::NeedsAgent
+        {
+            out.push(Waiting {
+                step: Some(step.id.clone()),
+                title: step.title.clone(),
+                reason: *reason,
+                what: *what,
+                since: s.since,
+            });
+        }
+    }
+    out
 }
 
 /// The procedure snapshot of a run and its state, replayed from the log.
@@ -125,6 +188,11 @@ pub fn run_state(run: &StoredRun) -> Result<(Procedure, RunState), String> {
 }
 
 pub fn run_view(run: &StoredRun) -> RunView {
+    view_of(run, run_state(run).ok().as_ref())
+}
+
+/// The view of `run`, with its state already replayed.
+fn view_of(run: &StoredRun, state: Option<&(Procedure, RunState)>) -> RunView {
     let h = &run.log.header;
     RunView {
         run_id: h.run_id,
@@ -137,8 +205,12 @@ pub fn run_view(run: &StoredRun) -> RunView {
             .and_then(|n| n.to_str())
             .and_then(parse_file_name)
             .map(|(t, _)| t),
-        status: run_state(run).ok().map(|(_, s)| s.status()),
+        status: state.map(|(_, s)| s.status()),
         path: run.path.clone(),
+        title: state.map(|(p, _)| p.title.clone()),
+        started_at: state.and_then(|(_, s)| s.started_at),
+        ended_at: state.and_then(|(_, s)| s.ended_at),
+        waiting: state.map(|(p, s)| waiting(p, s)).unwrap_or_default(),
     }
 }
 
@@ -165,9 +237,10 @@ pub struct RunDetail {
 }
 
 pub fn run_detail(run: &StoredRun) -> RunDetail {
+    let state = run_state(run);
     RunDetail {
-        view: run_view(run),
-        state: run_state(run),
+        view: view_of(run, state.as_ref().ok()),
+        state,
         events: run.log.events.clone(),
     }
 }

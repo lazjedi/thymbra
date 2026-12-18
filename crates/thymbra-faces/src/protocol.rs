@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -398,9 +398,29 @@ pub struct ProcedureInfo {
     /// `ok`, `invalid` (schedule paused) or `needs_approval`.
     pub state: String,
     pub schedule: Option<String>,
+    /// The schedule's time zone, e.g. `Europe/Istanbul`.
+    #[serde(default)]
+    pub tz: Option<String>,
     pub next_run: Option<Timestamp>,
-    /// Errors and warnings, one line each (`file:line: error: field: …`).
-    pub diagnostics: Vec<String>,
+    /// The file's errors and warnings, in the order the validator found them.
+    pub diagnostics: Vec<DiagnosticInfo>,
+}
+
+/// An error or warning in a procedure file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticInfo {
+    /// `error` or `warning`.
+    pub severity: String,
+    /// 1-based, when the problem has a place in the file.
+    #[serde(default)]
+    pub line: Option<u64>,
+    /// The field it is about, e.g. `steps.backup.timeout`.
+    #[serde(default)]
+    pub field: Option<String>,
+    pub message: String,
+    /// How to fix it, when the validator knows.
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 /// A procedure as `list_procedures` gives it, and its file as written.
@@ -409,6 +429,66 @@ pub struct ProcedureDetail {
     #[serde(flatten)]
     pub info: ProcedureInfo,
     pub source: String,
+    /// What the file says; `None` when it is not valid.
+    #[serde(default)]
+    pub outline: Option<ProcedureOutline>,
+}
+
+/// What a valid procedure file says, for the UI's procedure view and its
+/// approval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcedureOutline {
+    /// `skip`, `once` or `all` (ADR-001).
+    pub missed: String,
+    /// `skip`, `queue` or `allow` (ADR-001).
+    pub overlap: String,
+    /// `per_run` or `once` (ADR-004).
+    pub plan_approval: String,
+    /// The procedure's ceiling: approving the procedure approves these.
+    pub capabilities: CapabilitiesInfo,
+    pub steps: Vec<StepOutline>,
+}
+
+/// A step of a procedure file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepOutline {
+    pub id: String,
+    pub title: String,
+    /// `human`, `agent` or `plugin:<id>`.
+    pub executor: String,
+    #[serde(flatten)]
+    pub definition: StepDefinition,
+}
+
+/// What a step's block says, as written: `${{ … }}` is not filled in, so a
+/// secret shows as its name, never its value (ADR-008).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StepDefinition {
+    /// The Markdown around the block: a person's instructions, an agent's
+    /// task.
+    pub description: String,
+    /// `none`, `before` or `after` (ADR-003).
+    pub approval: String,
+    /// The `when:` condition (ADR-011).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// `stop` or `continue`.
+    pub on_failure: String,
+    /// A human step's answers; none: the step is marked done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Vec<String>>,
+    /// The secrets the step may read, by name.
+    pub secrets: Vec<String>,
+    /// A `plugin:shell` step's command; `shell: true` runs it in a shell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    pub shell: bool,
+    /// An external plugin step's tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    pub with: IndexMap<String, Value>,
+    pub env: IndexMap<String, String>,
 }
 
 /// A run as `runs` lists it.
@@ -423,6 +503,35 @@ pub struct RunSummary {
     /// `None` if the log or its procedure snapshot cannot be read.
     pub status: Option<String>,
     pub path: PathBuf,
+    /// The procedure's title in the run's snapshot; `None` as for `status`.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<Timestamp>,
+    #[serde(default)]
+    pub ended_at: Option<Timestamp>,
+    /// What waits for a person, in run order (the UI's *Needs you*).
+    #[serde(default)]
+    pub waiting: Vec<WaitingInfo>,
+}
+
+/// Something in a run that waits for a person: a step that waits for input,
+/// an approval or a decision after an interruption, or the run itself while
+/// its procedure waits for approval. A step that waits for an agent is not
+/// one: no person can do that work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingInfo {
+    /// `None`: the run waits for its procedure's approval.
+    pub step: Option<String>,
+    /// The step's title, or the procedure's.
+    pub title: String,
+    /// `needs_input`, `needs_approval` or `interrupted`.
+    pub reason: String,
+    /// What a `needs_approval` wait is for: `procedure`, `plan`,
+    /// `plan_extension`, `before`, `after` or `plugin`.
+    pub what: Option<String>,
+    /// `None` for a procedure approval.
+    pub since: Option<Timestamp>,
 }
 
 /// Everything `show` prints about a run.
@@ -437,6 +546,9 @@ pub struct RunInfo {
     pub end_reason: Option<String>,
     /// Why the state could not be computed; the events are shown anyway.
     pub state_error: Option<String>,
+    /// Occurrences skipped while this run was open (`overlap: skip`).
+    #[serde(default)]
+    pub skipped_occurrences: u64,
     pub events: Vec<EventInfo>,
 }
 
@@ -448,6 +560,23 @@ pub struct StepInfo {
     pub executor: String,
     /// E.g. `succeeded`, `waiting (interrupted)`, `failed (tool_error)`.
     pub status: String,
+    /// The status's name: `pending`, `running`, `waiting`, `claimed`,
+    /// `retry_scheduled`, `succeeded`, `failed` or `skipped`.
+    #[serde(default)]
+    pub state: String,
+    /// Why it waits, failed or was skipped, e.g. `needs_approval`,
+    /// `tool_error`, `condition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// What a `needs_approval` wait is for, as in [`WaitingInfo::what`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    /// When the status last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// When a scheduled retry starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<Timestamp>,
     /// The latest attempt (0: none yet).
     pub attempt: u32,
     pub outputs: Values,
@@ -467,6 +596,40 @@ pub struct StepInfo {
     /// while the step waits for a person (`what: plan_extension`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<Value>,
+    /// The result an `approval: after` gate waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewInfo>,
+    /// Its agent's `call_tool` calls, in order (ADR-018).
+    #[serde(default)]
+    pub calls: Vec<CallInfo>,
+    /// The step's block in the run's procedure snapshot.
+    #[serde(default)]
+    pub definition: StepDefinition,
+}
+
+/// A result that waits for review (`approval: after`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewInfo {
+    pub outputs: Values,
+    /// Relative to the run's sidecar folder.
+    pub output_file: Option<String>,
+}
+
+/// A `call_tool` call, from its `tool_called` event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallInfo {
+    pub at: Timestamp,
+    pub plugin: String,
+    pub tool: String,
+    /// As the agent sent them, secrets masked.
+    pub args: Value,
+    /// `ok`, `error` or `denied`.
+    pub status: String,
+    pub duration_ms: u64,
+    /// Why it failed or was denied.
+    pub message: Option<String>,
+    /// Relative to the run's sidecar folder.
+    pub output_file: Option<String>,
 }
 
 /// An event of the log, as written there.

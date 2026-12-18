@@ -84,6 +84,32 @@ export class Daemon {
   }
 
   /**
+   * @param {string} id
+   * @returns {Promise<ProcedureDetail>}
+   */
+  procedure(id) {
+    return this.get(`/procedures/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * @param {{procedure?: string, status?: RunStatus}} [filter]
+   * @returns {Promise<RunSummary[]>}
+   */
+  runs(filter = {}) {
+    const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v !== undefined)).toString();
+    return this.get(q ? `/runs?${q}` : "/runs");
+  }
+
+  /**
+   * @param {string} run
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<RunInfo>}
+   */
+  run(run, signal) {
+    return this.get(`/runs/${encodeURIComponent(run)}`, signal);
+  }
+
+  /**
    * `GET /events`, the live stream.
    * @param {AbortSignal} signal
    * @returns {Promise<ReadableStream<Uint8Array>>}

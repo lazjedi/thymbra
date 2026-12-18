@@ -326,7 +326,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_procedure",
-            "One procedure by its id, with its file as written",
+            "One procedure by its id, with its file as written and, if valid, its steps",
             true,
             object(json!({ "id": text("The procedure id") }), &["id"]),
         ),

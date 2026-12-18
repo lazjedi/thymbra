@@ -23,7 +23,7 @@
 //! call [`Engine::tick`] themselves.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -35,6 +35,7 @@ use ulid::Ulid;
 
 use crate::approvals::{ApprovalError, ApprovalStore};
 use crate::clock::Clock;
+use crate::diagnostics::Diagnostic;
 use crate::duration::Duration;
 use crate::interp::Reference;
 use crate::mask::Masker;
@@ -296,6 +297,10 @@ pub enum EngineEvent {
         /// The first error.
         error: String,
     },
+    /// The procedures may look different now: a file was added, changed or
+    /// removed when the files were read again, or a procedure was approved.
+    /// The UI reads its list again.
+    ProceduresChanged,
     /// An external plugin step reported progress (ADR-005), or an agent
     /// did (`report_progress`): a ratio from 0 to 1 when there is a total,
     /// and a short message. Never written to the log; a plugin's come a few
@@ -1406,6 +1411,7 @@ impl Engine {
             .get(procedure_id)
             .ok_or_else(|| Error::UnknownProcedure(procedure_id.into()))?;
         self.approvals.approve(p, now)?;
+        let _ = self.events.send(EngineEvent::ProceduresChanged);
         let waiting: Vec<Ulid> = self
             .runs
             .iter()
@@ -1429,7 +1435,11 @@ impl Engine {
     pub fn reload(&mut self) -> Result<()> {
         let now = self.clock.now();
         let was_invalid: Vec<PathBuf> = self.procedures.invalid().map(|e| e.path.clone()).collect();
-        self.procedures = self.ws.load_procedures()?;
+        let loaded = self.ws.load_procedures()?;
+        if files(&loaded) != files(&self.procedures) {
+            let _ = self.events.send(EngineEvent::ProceduresChanged);
+        }
+        self.procedures = loaded;
         for e in self.procedures.invalid() {
             if !was_invalid.contains(&e.path) {
                 let _ = self.events.send(EngineEvent::Invalid {
@@ -2206,4 +2216,17 @@ fn prepare_failure(e: PrepareError, secrets: &StepSecrets) -> Outcome {
         e => (FailReason::ToolError, e.to_string()),
     };
     Outcome::Failed { reason, message }
+}
+
+/// Each procedure file's path, text and problems: they differ after a
+/// reload when a file was added, changed or removed, and when a file is
+/// valid or not for another reason, such as a plugin's manifest.
+fn files(set: &ProcedureSet) -> Vec<(&Path, &str, &[Diagnostic])> {
+    set.entries
+        .iter()
+        .map(|e| {
+            let p = &e.parsed;
+            (e.path.as_path(), e.src.as_str(), p.diagnostics.as_slice())
+        })
+        .collect()
 }

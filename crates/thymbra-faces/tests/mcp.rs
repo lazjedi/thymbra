@@ -387,6 +387,10 @@ async fn an_agent_calls_a_plugin_over_mcp() {
     let step = &info.steps[0];
     assert_eq!(step.status, "waiting (needs_approval: plan_extension)");
     assert_eq!(
+        (step.state.as_str(), step.what.as_deref()),
+        ("waiting", Some("plan_extension"))
+    );
+    assert_eq!(
         step.extension.as_ref().unwrap()["calls"][0]["hosts"],
         json!(["127.0.0.1"])
     );
@@ -419,6 +423,23 @@ async fn an_agent_calls_a_plugin_over_mcp() {
         .map(|e| e["event"]["status"].as_str().unwrap())
         .collect();
     assert_eq!(calls, ["denied", "ok", "error", "denied"]);
+    // The step lists the same calls, for the UI's sub-rows.
+    let rows = done["steps"][0]["calls"].as_array().unwrap();
+    let statuses: Vec<&str> = rows.iter().map(|c| c["status"].as_str().unwrap()).collect();
+    assert_eq!(statuses, calls);
+    assert_eq!(
+        (
+            &rows[1]["plugin"],
+            &rows[1]["tool"],
+            &rows[1]["output_file"]
+        ),
+        (
+            &json!("http"),
+            &json!("request"),
+            &json!("fetch.1.call-2.log")
+        )
+    );
+    assert!(rows[1]["at"].is_string() && rows[1]["duration_ms"].is_u64());
 
     agent.cancel().await.unwrap();
     w.stop().await;

@@ -9,13 +9,19 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::Serialize;
 use thymbra_core::approvals::ApprovalStore;
-use thymbra_core::run::{RunStatus, StepStatus};
-use thymbra_core::runlog::sidecar_dir;
+use thymbra_core::diagnostics::Diagnostic;
+use thymbra_core::procedure::{Procedure, Step};
+use thymbra_core::run::{RunStatus, StepState, StepStatus};
 use thymbra_core::runlog::store::{self, RunScan};
-use thymbra_core::views::{self, FindError, ProcedureView, RunView};
+use thymbra_core::runlog::{Event, EventRecord, sidecar_dir};
+use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
 use thymbra_core::workspace::{Workspace, WorkspaceError};
 
-use crate::protocol::{EventInfo, ProcedureDetail, ProcedureInfo, RunInfo, RunSummary, StepInfo};
+use crate::protocol::{
+    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, ProcedureDetail, ProcedureInfo,
+    ProcedureOutline, ReviewInfo, RunInfo, RunSummary, StepDefinition, StepInfo, StepOutline,
+    WaitingInfo,
+};
 
 /// Every procedure file with its state and next scheduled run.
 pub fn procedures(
@@ -37,25 +43,30 @@ pub enum ProcedureError {
     NotFound(String),
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
-    #[error("cannot read {path}: {source}")]
-    Read { path: PathBuf, source: io::Error },
 }
 
-/// The procedure with `id`, valid or not, with its file as written.
+/// The procedure with `id`, valid or not, with its file as written and,
+/// when it is valid, what it says.
 pub fn procedure(
     ws: &Workspace,
     approvals: &ApprovalStore,
     now: Timestamp,
     id: &str,
 ) -> Result<ProcedureDetail, ProcedureError> {
-    let info = procedures(ws, approvals, now)?
-        .into_iter()
-        .find(|p| p.id.as_deref() == Some(id))
+    let set = ws.load_procedures()?;
+    let scan = store::scan(&ws.runs_dir(), Some(id));
+    // One view per entry, in the same order.
+    let (entry, view) = set
+        .entries
+        .iter()
+        .zip(views::procedures(&set, &scan, approvals, now))
+        .find(|(_, v)| v.id.as_deref() == Some(id))
         .ok_or_else(|| ProcedureError::NotFound(id.into()))?;
-    let path = ws.root().join(&info.path);
-    let source =
-        std::fs::read_to_string(&path).map_err(|source| ProcedureError::Read { path, source })?;
-    Ok(ProcedureDetail { info, source })
+    Ok(ProcedureDetail {
+        info: procedure_info(view),
+        source: entry.src.clone(),
+        outline: entry.parsed.procedure.as_ref().map(outline),
+    })
 }
 
 /// The runs, oldest first, optionally of one procedure or in one status.
@@ -78,6 +89,7 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
         warnings: Vec::new(),
         end_reason: None,
         state_error: None,
+        skipped_occurrences: 0,
         events: detail
             .events
             .iter()
@@ -95,22 +107,10 @@ pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
                 .iter()
                 .filter_map(|step| {
                     let s = state.steps.get(&step.id)?;
-                    Some(StepInfo {
-                        id: step.id.clone(),
-                        title: step.title.clone(),
-                        executor: step.executor.to_string(),
-                        status: step_status(&s.status),
-                        attempt: s.attempt,
-                        outputs: s.outputs.clone(),
-                        message: s.message.clone(),
-                        output_file: s.output_file.clone(),
-                        agent: s.agent.clone(),
-                        plan: s.plan.clone(),
-                        plan_approved: s.plan_approved,
-                        extension: s.extension.clone(),
-                    })
+                    Some(step_info(step, s, &detail.events))
                 })
                 .collect();
+            info.skipped_occurrences = state.skipped_occurrences;
             info.warnings = state
                 .warnings
                 .iter()
@@ -202,8 +202,62 @@ fn procedure_info(v: ProcedureView) -> ProcedureInfo {
         path: v.path,
         state: v.state.as_str().into(),
         schedule: v.schedule,
+        tz: v.tz,
         next_run: v.next_run,
-        diagnostics: v.diagnostics.iter().map(ToString::to_string).collect(),
+        diagnostics: v.diagnostics.iter().map(diagnostic_info).collect(),
+    }
+}
+
+fn diagnostic_info(d: &Diagnostic) -> DiagnosticInfo {
+    DiagnosticInfo {
+        severity: if d.is_error() { "error" } else { "warning" }.into(),
+        line: d.line,
+        field: d.field.clone(),
+        message: d.message.clone(),
+        hint: d.hint.clone(),
+    }
+}
+
+fn outline(p: &Procedure) -> ProcedureOutline {
+    let c = &p.capabilities;
+    ProcedureOutline {
+        missed: snake(&p.missed),
+        overlap: snake(&p.overlap),
+        plan_approval: snake(&p.plan_approval),
+        capabilities: CapabilitiesInfo {
+            read: c.read.clone(),
+            write: c.write.clone(),
+            hosts: c.hosts.clone(),
+            plugins: c.plugins.clone(),
+            secrets: c.secrets.clone(),
+        },
+        steps: p
+            .steps
+            .iter()
+            .map(|s| StepOutline {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                executor: s.executor.to_string(),
+                definition: definition(s),
+            })
+            .collect(),
+    }
+}
+
+/// The step's block as written; secrets stay `${{ secrets.x }}`.
+fn definition(s: &Step) -> StepDefinition {
+    StepDefinition {
+        description: s.description.clone(),
+        approval: snake(&s.approval),
+        when: s.when.clone(),
+        on_failure: snake(&s.on_failure),
+        choice: s.choice.clone(),
+        secrets: s.secrets.clone(),
+        run: s.run.clone(),
+        shell: s.shell,
+        tool: s.tool.clone(),
+        with: s.with.clone(),
+        env: s.env.clone(),
     }
 }
 
@@ -216,6 +270,100 @@ fn run_summary(v: RunView) -> RunSummary {
         created: v.created,
         status: v.status.map(|s| s.as_str().into()),
         path: v.path,
+        title: v.title,
+        started_at: v.started_at,
+        ended_at: v.ended_at,
+        waiting: v.waiting.iter().map(waiting_info).collect(),
+    }
+}
+
+fn waiting_info(w: &Waiting) -> WaitingInfo {
+    WaitingInfo {
+        step: w.step.clone(),
+        title: w.title.clone(),
+        reason: snake(&w.reason),
+        what: w.what.as_ref().map(snake),
+        since: w.since,
+    }
+}
+
+fn step_info(step: &Step, s: &StepState, events: &[EventRecord]) -> StepInfo {
+    let (reason, what) = match &s.status {
+        StepStatus::Waiting { reason, what } => (Some(snake(reason)), what.as_ref().map(snake)),
+        StepStatus::Failed(reason) => (Some(snake(reason)), None),
+        StepStatus::Skipped(reason) => (Some(snake(reason)), None),
+        _ => (None, None),
+    };
+    StepInfo {
+        id: step.id.clone(),
+        title: step.title.clone(),
+        executor: step.executor.to_string(),
+        status: step_status(&s.status),
+        state: state_name(&s.status).into(),
+        reason,
+        what,
+        since: s.since,
+        retry_at: match s.status {
+            StepStatus::RetryScheduled { at } => Some(at),
+            _ => None,
+        },
+        attempt: s.attempt,
+        outputs: s.outputs.clone(),
+        message: s.message.clone(),
+        output_file: s.output_file.clone(),
+        agent: s.agent.clone(),
+        plan: s.plan.clone(),
+        plan_approved: s.plan_approved,
+        extension: s.extension.clone(),
+        review: s.review.as_ref().map(|(outputs, output_file)| ReviewInfo {
+            outputs: outputs.clone(),
+            output_file: output_file.clone(),
+        }),
+        calls: calls(&step.id, events),
+        definition: definition(step),
+    }
+}
+
+/// The `tool_called` events of a step, in order.
+fn calls(step: &str, events: &[EventRecord]) -> Vec<CallInfo> {
+    events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::ToolCalled {
+                step: s,
+                plugin,
+                tool,
+                args,
+                status,
+                duration_ms,
+                message,
+                output_file,
+            } if s == step => Some(CallInfo {
+                at: e.at,
+                plugin: plugin.clone(),
+                tool: tool.clone(),
+                args: args.clone(),
+                status: snake(status),
+                duration_ms: *duration_ms,
+                message: message.clone(),
+                output_file: output_file.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A step status's name, without its details.
+fn state_name(s: &StepStatus) -> &'static str {
+    match s {
+        StepStatus::Pending => "pending",
+        StepStatus::Running => "running",
+        StepStatus::Waiting { .. } => "waiting",
+        StepStatus::Claimed { .. } => "claimed",
+        StepStatus::RetryScheduled { .. } => "retry_scheduled",
+        StepStatus::Succeeded => "succeeded",
+        StepStatus::Failed(_) => "failed",
+        StepStatus::Skipped(_) => "skipped",
     }
 }
 

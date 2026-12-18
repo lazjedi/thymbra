@@ -144,6 +144,7 @@ fn router(face: Arc<Face>) -> Router {
     Router::new()
         .route("/status", get(status))
         .route("/procedures", get(procedures))
+        .route("/procedures/{id}", get(get_procedure))
         .route("/procedures/{id}/approve", post(approve_procedure))
         .route("/runs", get(runs).post(start_run))
         .route("/runs/{run}", get(get_run))
@@ -321,6 +322,14 @@ async fn status(State(f): Face_, Extension(c): By) -> Response {
 
 async fn procedures(State(f): Face_, Extension(c): By) -> Response {
     answer(&f, c, Call::ListProcedures).await
+}
+
+async fn get_procedure(
+    State(f): Face_,
+    Extension(c): By,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    answer(&f, c, Call::GetProcedure { id }).await
 }
 
 async fn approve_procedure(
@@ -554,8 +563,9 @@ fn sse(name: &str, data: Value) -> SseEvent {
     SseEvent::default().event(name).data(data.to_string())
 }
 
-/// Run events, already masked as in the log; notices and problems are for
-/// the daemon's own notifications and log.
+/// Run events, already masked as in the log, and `procedures` when the
+/// procedure list may have changed; notices and problems are for the
+/// daemon's own notifications and log.
 fn engine_event(e: &EngineEvent) -> Option<SseEvent> {
     match e {
         EngineEvent::Appended {
@@ -588,6 +598,8 @@ fn engine_event(e: &EngineEvent) -> Option<SseEvent> {
                 "message": message,
             }),
         )),
+        // No data: the UI reads `GET /procedures` again.
+        EngineEvent::ProceduresChanged => Some(sse("procedures", json!({}))),
         EngineEvent::Notice { .. } | EngineEvent::Problem(_) | EngineEvent::Invalid { .. } => None,
     }
 }

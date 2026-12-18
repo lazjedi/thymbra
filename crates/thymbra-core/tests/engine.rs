@@ -191,8 +191,26 @@ async fn walking_skeleton() {
             what: Some(ApprovalSubject::Procedure)
         })]
     );
+    // For the UI's *Needs you*: the run waits for its procedure's approval.
+    let view = views::run_view(&w.scan().runs[0]);
+    assert_eq!(view.title.as_deref(), Some("Hello"));
+    assert_eq!(
+        view.waiting,
+        [views::Waiting {
+            step: None,
+            title: "Hello".into(),
+            reason: WaitReason::NeedsApproval,
+            what: Some(ApprovalSubject::Procedure),
+            since: None,
+        }]
+    );
 
+    // Approving changes the procedure list: the UI reads it again.
     engine.approve_procedure("hello", Actor::Cli).unwrap();
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, EngineEvent::ProceduresChanged))
+    );
     assert_eq!(step_status(&engine, run, "greet"), StepStatus::Running);
     finish_step(&mut engine).await;
     assert_eq!(step_status(&engine, run, "greet"), StepStatus::Succeeded);
@@ -209,7 +227,20 @@ async fn walking_skeleton() {
     let stored = views::find(&scan, &run.to_string()).unwrap();
     let out = std::fs::read_to_string(stored.path.with_extension("d").join("greet.1.log")).unwrap();
     assert!(out.contains("[hello world]\n"), "{out}");
-    assert_eq!(views::run_view(stored).status, Some(RunStatus::Waiting));
+    let view = views::run_view(stored);
+    assert_eq!(view.status, Some(RunStatus::Waiting));
+    assert_eq!(view.started_at, Some(ts("2026-12-14T09:01:00Z")));
+    assert_eq!(view.ended_at, None);
+    assert_eq!(
+        view.waiting,
+        [views::Waiting {
+            step: Some("confirm".into()),
+            title: "Confirm".into(),
+            reason: WaitReason::NeedsInput,
+            what: None,
+            since: Some(ts("2026-12-14T09:01:00Z")),
+        }]
+    );
     assert_eq!(views::runs(&scan, None, Some(RunStatus::Waiting)).len(), 1);
 
     // `overlap: skip`: the next minute is recorded in the waiting run, no new file.
@@ -233,6 +264,8 @@ async fn walking_skeleton() {
     assert_eq!(engine.open_runs().count(), 0);
     let scan = w.scan();
     let detail = views::run_detail(&scan.runs[0]);
+    assert!(detail.view.waiting.is_empty());
+    assert!(detail.view.ended_at.is_some());
     let (_, state) = detail.state.unwrap();
     assert_eq!(state.status(), RunStatus::Succeeded);
     assert_eq!(
@@ -474,11 +507,19 @@ async fn an_invalid_procedure_pauses_its_schedule() {
     w.write("check.md", &every_minute(""));
     engine.reload().unwrap();
     engine.reload().unwrap();
-    let invalid: Vec<EngineEvent> = std::iter::from_fn(|| events.try_recv().ok())
+    let heard: Vec<EngineEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    // The list changed once; the UI reads it again then.
+    let changed = heard
+        .iter()
+        .filter(|e| matches!(e, EngineEvent::ProceduresChanged))
+        .count();
+    assert_eq!(changed, 1, "{heard:?}");
+    let invalid: Vec<&EngineEvent> = heard
+        .iter()
         .filter(|e| matches!(e, EngineEvent::Invalid { .. }))
         .collect();
     assert_eq!(invalid.len(), 1, "{invalid:?}");
-    let EngineEvent::Invalid { path, id, error } = &invalid[0] else {
+    let EngineEvent::Invalid { path, id, error } = invalid[0] else {
         unreachable!()
     };
     assert_eq!(path, &Path::new("procedures").join("check.md"));
@@ -548,6 +589,7 @@ async fn views_work_without_an_engine() {
         .unwrap();
     assert_eq!(hello.next_run, Some(ts("2026-12-14T09:01:00Z")));
     assert_eq!(hello.schedule.as_deref(), Some("every 1m"));
+    assert_eq!(hello.tz.as_deref(), Some("UTC"));
     // Reading takes no lock.
     assert!(!ws.is_locked());
 }
@@ -742,13 +784,22 @@ async fn a_broken_manifest_makes_the_procedure_invalid() {
     let file = w.root.join("plugins/helper/thymbra-plugin.toml");
     let src = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, src.replace("version = \"1.0.0\"\n", "")).unwrap();
-    let engine = w.engine().unwrap();
+    let mut engine = w.engine().unwrap();
     let invalid: Vec<_> = engine.procedures().invalid().collect();
     assert_eq!(invalid.len(), 1);
     let error = invalid[0].first_error();
     assert!(
         error.contains("plugin `helper` cannot be used") && error.contains("version"),
         "{error}"
+    );
+    // A fixed manifest: the procedure file is the same, its state is not.
+    let mut events = engine.subscribe();
+    std::fs::write(&file, src).unwrap();
+    engine.reload().unwrap();
+    assert_eq!(engine.procedures().invalid().count(), 0);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, EngineEvent::ProceduresChanged))
     );
 }
 
@@ -1188,6 +1239,8 @@ async fn an_agent_step_and_its_once_plan() {
     engine.approve_procedure("notes", Actor::Cli).unwrap();
     let run = engine.start_run("notes", &IndexMap::new()).unwrap();
     let r = run.to_string();
+    // No person can do an agent's work: not in the UI's *Needs you*.
+    assert!(views::run_view(&w.scan().runs[0]).waiting.is_empty());
     let waiting = engine.agent_steps();
     assert_eq!(waiting.len(), 1);
     assert_eq!(
@@ -1219,6 +1272,18 @@ async fn an_agent_step_and_its_once_plan() {
     });
     assert!(!engine.submit_plan(&r, "sum", &claim.lease, plan).unwrap());
     assert!(engine.heartbeat(&r, "sum", "not-the-lease").is_err());
+    let view = views::run_view(&w.scan().runs[0]);
+    let [wait] = &view.waiting[..] else {
+        panic!("{:?}", view.waiting)
+    };
+    assert_eq!(
+        (wait.step.as_deref(), wait.reason, wait.what),
+        (
+            Some("sum"),
+            WaitReason::NeedsApproval,
+            Some(ApprovalSubject::Plan)
+        )
+    );
 
     // Approved by a person: kept for the next runs (`plan_approval: once`).
     let approve = Command::Approve {

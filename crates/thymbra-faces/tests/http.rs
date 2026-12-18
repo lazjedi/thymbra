@@ -501,6 +501,130 @@ async fn the_resources_mirror_the_cli() {
     stop(tx, task).await;
 }
 
+/// Reads `GET /runs/{run}` until `done` holds for it.
+async fn run_until(http: &Http, run: &str, done: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..400 {
+        let info = http.get(&format!("/runs/{run}")).await.json();
+        if done(&info) {
+            return info;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("run {run} did not get there");
+}
+
+/// What the UI reads as fields, not as text (`docs/spec/ui.md`, *Data*).
+#[tokio::test(flavor = "multi_thread")]
+async fn procedures_and_runs_as_the_ui_reads_them() {
+    let broken = "---\nthymbra: 1\nid: broken\nschedule: every 1m\n---\n# Broken\n";
+    let w = World::new(&[
+        ("wait.md", WAIT.into()),
+        ("version.md", version()),
+        ("broken.md", broken.into()),
+    ]);
+    let (tx, task, http) = w.daemon().await;
+
+    // An invalid file: its errors with their place, no outline.
+    let a = http.get("/procedures/broken").await;
+    assert_eq!(a.status, 200, "{a:?}");
+    let p = a.json();
+    assert_eq!(p["state"], "invalid");
+    assert_eq!(p["source"], broken);
+    assert_eq!(p["outline"], Value::Null);
+    let errors: Vec<&Value> = p["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "error")
+        .collect();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d["line"].is_u64() && d.to_string().contains("tz")),
+        "{p}"
+    );
+    let a = http.get("/procedures").await;
+    let listed = a.json();
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "broken")
+        .unwrap();
+    assert_eq!(listed["diagnostics"], p["diagnostics"]);
+
+    // A valid one: what it says, for its view and its approval.
+    let p = http.get("/procedures/version").await.json();
+    assert_eq!(p["state"], "needs_approval");
+    assert_eq!(p["diagnostics"], json!([]));
+    assert_eq!(p["tz"], Value::Null);
+    let o = &p["outline"];
+    assert_eq!(
+        (&o["missed"], &o["overlap"], &o["plan_approval"]),
+        (&json!("once"), &json!("skip"), &json!("per_run"))
+    );
+    assert_eq!(o["capabilities"]["plugins"], json!(["shell"]));
+    let ask = &o["steps"][0];
+    assert_eq!((&ask["id"], &ask["title"]), (&json!("ask"), &json!("Ask")));
+    assert_eq!(ask["executor"], "plugin:shell");
+    assert!(
+        ask["run"].as_str().unwrap().ends_with(" --version"),
+        "{ask}"
+    );
+    assert_eq!(ask["approval"], "none");
+    assert_eq!(o["steps"][1]["executor"], "human");
+    assert_eq!(http.get("/procedures/nope").await.status, 404);
+
+    // A run that waits for its procedure's approval: in *Needs you*.
+    let a = http.post("/runs", r#"{"procedure": "version"}"#).await;
+    assert_eq!(a.json()["awaiting_procedure_approval"], true);
+    let run = a.json()["run_id"].as_str().unwrap().to_string();
+    let r = http.get("/runs?procedure=version").await.json();
+    assert_eq!(r[0]["title"], "Version");
+    assert_eq!(
+        r[0]["waiting"],
+        json!([{"step": null, "title": "Version", "reason": "needs_approval",
+                "what": "procedure", "since": null}])
+    );
+    assert_eq!(
+        http.post(&format!("/runs/{run}/cancel"), "").await.status,
+        204
+    );
+    // An ended run waits for nothing, even with a wait left in its state.
+    let info = http.get(&format!("/runs/{run}")).await.json();
+    assert_eq!(info["status"], "cancelled");
+    assert_eq!(info["waiting"], json!([]));
+
+    // A human step: its state, why it waits, since when, its choices.
+    let a = http.post("/runs", r#"{"procedure": "wait"}"#).await;
+    let run = a.json()["run_id"].as_str().unwrap().to_string();
+    let info = run_until(&http, &run, |i| i["steps"][0]["state"] == "waiting").await;
+    assert_eq!(info["title"], "Wait");
+    assert_eq!(info["started_at"], "2026-12-16T09:00:00Z");
+    assert_eq!(info["ended_at"], Value::Null);
+    assert_eq!(info["skipped_occurrences"], 0);
+    let look = &info["steps"][0];
+    assert_eq!(look["reason"], "needs_input");
+    assert_eq!(look.get("what"), None);
+    assert_eq!(look["since"], "2026-12-16T09:00:00Z");
+    assert_eq!(look["definition"]["choice"], json!(["OK", "Not OK"]));
+    assert_eq!(look["calls"], json!([]));
+    assert_eq!(
+        info["waiting"],
+        json!([{"step": "look", "title": "Look", "reason": "needs_input",
+                "what": null, "since": "2026-12-16T09:00:00Z"}])
+    );
+    let path = format!("/runs/{run}/steps/look/complete");
+    assert_eq!(http.post(&path, r#"{"choice": "OK"}"#).await.status, 204);
+    let info = http.get(&format!("/runs/{run}")).await.json();
+    assert_eq!(info["steps"][0]["state"], "succeeded");
+    assert_eq!(info["steps"][0]["definition"]["approval"], "none");
+    assert_eq!(info["waiting"], json!([]));
+    assert_eq!(info["ended_at"], "2026-12-16T09:00:00Z");
+
+    stop(tx, task).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn secrets_are_listed_without_values() {
     let w = World::new(&[("wait.md", WAIT.into())]);
@@ -554,6 +678,11 @@ async fn the_live_view_follows_a_run() {
     // A shell step: its output, line by line, and then from its file.
     let a = http.post("/procedures/version/approve", "").await;
     assert_eq!(a.status, 204, "{a:?}");
+    // The procedure list changed: the UI reads it again.
+    let data = events
+        .until(|n, d| (n == "procedures").then(|| d.clone()))
+        .await;
+    assert_eq!(data, json!({}));
     let a = http.post("/runs", r#"{"procedure": "version"}"#).await;
     let run = a.json()["run_id"].as_str().unwrap().to_string();
     let line = events
