@@ -1,11 +1,12 @@
 // @ts-check
-// The sidebar (docs/spec/ui.md, Window): *Needs you*, *Procedures* and
-// *Recent runs*. It is drawn again whenever its data changes; the focused
+// The sidebar (docs/spec/ui.md, Window): *Needs you*, *Procedures* (with
+// the schedule in words) and *Recent runs*. It is drawn again whenever its data changes; the focused
 // item keeps its focus.
 
 import { h, icon } from "../dom.js";
 import { formatTime, t, tn } from "../i18n.js";
 import { needsYou, recentRuns, waitKey } from "../runs.js";
+import { describe } from "../schedule.js";
 import { stateIcon } from "./run.js";
 
 /** @typedef {{ kind: "procedure", path: string } | { kind: "run", id: string }} Selection */
@@ -48,7 +49,7 @@ function needsSection(d) {
             class: "need",
             dataset: { key: `need:${run.run_id}:${wait.step ?? ""}` },
             onclick: () => {
-              // A procedure approval opens the procedure (its approval comes with 9d-2).
+              // A procedure approval opens the procedure, where its approval is.
               const path = d.procedures?.find((p) => p.id === run.procedure_id)?.path;
               if (wait.step === null && path) d.openProcedure(path);
               else d.openRun(run.run_id, wait.step);
@@ -62,7 +63,10 @@ function needsSection(d) {
             h(
               "span",
               { class: "l2" },
-              `${run.title ?? run.procedure_id}, ${formatTime(run.created ?? run.scheduled_for)} · ${t(`wait.${key}`)}`,
+              // A procedure approval's title is the procedure's: not twice.
+              wait.step === null
+                ? `${formatTime(run.created ?? run.scheduled_for)} · ${t(`wait.${key}`)}`
+                : `${run.title ?? run.procedure_id}, ${formatTime(run.created ?? run.scheduled_for)} · ${t(`wait.${key}`)}`,
             ),
           ),
         );
@@ -96,13 +100,19 @@ function procedureItem(p, d) {
       ? ["invalid", "error", tn("procedures.invalid", errors)]
       : p.state === "needs_approval"
         ? ["waiting", "front_hand", t("procedures.needs_approval")]
-        : p.next_run
-          ? ["file", "schedule", t("procedures.next", { when: formatTime(p.next_run) })]
-          : ["file", "description", t(p.schedule ? "procedures.scheduled" : "procedures.manual")];
+        : p.schedule
+          ? ["file", "schedule", describe(p.schedule) ?? p.schedule]
+          : ["file", "description", t("procedures.manual")];
   const current = d.selected?.kind === "procedure" && d.selected.path === p.path;
   return h(
     "button",
-    { class: "nav-item", dataset: { key: `procedure:${p.path}` }, "aria-current": String(current), onclick: () => d.openProcedure(p.path) },
+    {
+      class: "nav-item",
+      dataset: { key: `procedure:${p.path}` },
+      "aria-current": String(current),
+      title: p.next_run && p.state === "ok" ? t("procedures.next", { when: formatTime(p.next_run) }) : null,
+      onclick: () => d.openProcedure(p.path),
+    },
     h("span", { class: `si ${cls}` }, icon(sym, cls === "invalid" || cls === "waiting" ? "fill" : "")),
     h("span", { class: "txt" }, h("span", { class: "l1" }, p.title ?? p.id ?? p.path), h("span", { class: "l2" }, line2)),
   );
@@ -122,19 +132,28 @@ function runsSection(d) {
 
 /** @param {RunSummary} r @param {SidebarData} d */
 function runItem(r, d) {
+  return runButton(r, "nav-item", d.selected?.kind === "run" && d.selected.id === r.run_id, () => d.openRun(r.run_id, null), [
+    r.title ?? r.procedure_id,
+    `${formatTime(r.created ?? r.scheduled_for)} · ${t(`run.status.${r.status ?? "unreadable"}`)}`,
+  ]);
+}
+
+/**
+ * A run as a row: its state icon and two lines. The procedure view uses it too.
+ * @param {RunSummary} r
+ * @param {string} cls `nav-item` or `row-btn`
+ * @param {boolean} current
+ * @param {() => void} open
+ * @param {[string, string]} text
+ */
+export function runButton(r, cls, current, open, [l1, l2]) {
   const status = r.status ?? "unreadable";
   const look = status === "pending" || status === "unreadable" ? "" : status;
-  const current = d.selected?.kind === "run" && d.selected.id === r.run_id;
   const wait = r.waiting.length ? "" : "needs_agent";
   return h(
     "button",
-    { class: "nav-item", dataset: { key: `run:${r.run_id}` }, "aria-current": String(current), onclick: () => d.openRun(r.run_id, null) },
+    { class: cls, dataset: { key: `run:${r.run_id}` }, "aria-current": String(current), onclick: open },
     h("span", { class: `si ${look || "file"}` }, stateIcon(look, wait) ?? icon("history")),
-    h(
-      "span",
-      { class: "txt" },
-      h("span", { class: "l1" }, r.title ?? r.procedure_id),
-      h("span", { class: "l2" }, `${formatTime(r.created ?? r.scheduled_for)} · ${t(`run.status.${status}`)}`),
-    ),
+    h("span", { class: "txt" }, h("span", { class: "l1" }, l1), h("span", { class: "l2" }, l2)),
   );
 }

@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -444,9 +444,24 @@ pub struct ProcedureOutline {
     pub overlap: String,
     /// `per_run` or `once` (ADR-004).
     pub plan_approval: String,
+    /// The run inputs, in file order: what "Run now" asks for.
+    #[serde(default)]
+    pub inputs: Vec<InputOutline>,
     /// The procedure's ceiling: approving the procedure approves these.
     pub capabilities: CapabilitiesInfo,
     pub steps: Vec<StepOutline>,
+}
+
+/// A run input of a procedure file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputOutline {
+    pub name: String,
+    /// `string`, `number` or `bool`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// `None`: a manual run must give it.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 /// A step of a procedure file.

@@ -113,9 +113,26 @@ interface ProcedureOutline {
   missed: "skip" | "once" | "all";
   overlap: "skip" | "queue" | "allow";
   plan_approval: "per_run" | "once";
+  /** The run inputs, in file order: what "Run now" asks for. */
+  inputs: InputOutline[];
   /** The ceiling that approving the procedure approves (ADR-004). */
   capabilities: Capabilities;
   steps: StepOutline[];
+}
+
+/** A run input (`docs/spec/procedure-format.md`, `inputs`). */
+interface InputOutline {
+  name: string;
+  type: "string" | "number" | "bool";
+  /** `null`: a manual run must give it. */
+  default: string | number | boolean | null;
+}
+
+/** `POST /runs` */
+interface StartedRun {
+  run_id: string;
+  /** The run waits for its procedure's approval before its first step. */
+  awaiting_procedure_approval: boolean;
 }
 
 interface Capabilities {

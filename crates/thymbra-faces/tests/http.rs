@@ -30,7 +30,7 @@ fn version() -> String {
         .expect("run by cargo")
         .replace('\\', "/");
     format!(
-        "---\nthymbra: 1\nid: version\ncapabilities:\n  plugins: [shell]\n---\n# Version\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:shell\nrun: '\"{cargo}\" --version'\n```\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"
+        "---\nthymbra: 1\nid: version\ninputs:\n  who:\n    type: string\n  times:\n    type: number\n    default: 2\ncapabilities:\n  plugins: [shell]\n---\n# Version\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:shell\nrun: '\"{cargo}\" --version'\n```\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"
     )
 }
 
@@ -563,6 +563,11 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
         (&o["missed"], &o["overlap"], &o["plan_approval"]),
         (&json!("once"), &json!("skip"), &json!("per_run"))
     );
+    assert_eq!(
+        o["inputs"],
+        json!([{"name": "who", "type": "string", "default": null},
+               {"name": "times", "type": "number", "default": 2}])
+    );
     assert_eq!(o["capabilities"]["plugins"], json!(["shell"]));
     let ask = &o["steps"][0];
     assert_eq!((&ask["id"], &ask["title"]), (&json!("ask"), &json!("Ask")));
@@ -576,7 +581,12 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
     assert_eq!(http.get("/procedures/nope").await.status, 404);
 
     // A run that waits for its procedure's approval: in *Needs you*.
-    let a = http.post("/runs", r#"{"procedure": "version"}"#).await;
+    let a = http
+        .post(
+            "/runs",
+            r#"{"procedure": "version", "inputs": {"who": "me"}}"#,
+        )
+        .await;
     assert_eq!(a.json()["awaiting_procedure_approval"], true);
     let run = a.json()["run_id"].as_str().unwrap().to_string();
     let r = http.get("/runs?procedure=version").await.json();
@@ -685,7 +695,12 @@ async fn the_live_view_follows_a_run() {
         .until(|n, d| (n == "procedures").then(|| d.clone()))
         .await;
     assert_eq!(data, json!({}));
-    let a = http.post("/runs", r#"{"procedure": "version"}"#).await;
+    let a = http
+        .post(
+            "/runs",
+            r#"{"procedure": "version", "inputs": {"who": "me"}}"#,
+        )
+        .await;
     let run = a.json()["run_id"].as_str().unwrap().to_string();
     let line = events
         .until(|n, d| {

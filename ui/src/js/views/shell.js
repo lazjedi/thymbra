@@ -4,8 +4,8 @@
 // reads procedures and runs from the daemon, and again when the live view
 // says they changed (docs/spec/ui.md, Data).
 
-import { $, brand, h, icon, inlineCode, mount, snack } from "../dom.js";
-import { formatTime, t } from "../i18n.js";
+import { $, brand, h, icon, mount, snack } from "../dom.js";
+import { t } from "../i18n.js";
 import { Daemon, HttpError } from "../http.js";
 import { Link, messageOf } from "../connection.js";
 import { LiveLog } from "../output.js";
@@ -13,6 +13,8 @@ import { Refresher, isOpen, summaryOf, upsert } from "../runs.js";
 import { readEvents } from "../sse.js";
 import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
+import { runDialog } from "./dialogs.js";
+import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar } from "./sidebar.js";
 
@@ -57,6 +59,14 @@ export class Shell {
     this.focusStep = null;
     /** @type {Refresher<RunInfo> | null} reads a run again after its events */
     this.refresher = null;
+    /** @type {Refresher<ProcedureDetail> | null} reads the selected procedure's file again */
+    this.detailRefresher = null;
+    /** @type {ProcedureDetail | null} the selected procedure, as `GET /procedures/{id}` gave it */
+    this.detail = null;
+    /** "Run now" is on its way. */
+    this.starting = false;
+    /** The procedure's "Approve" is on its way. */
+    this.approving = false;
     /** @type {Map<string, LiveLog>} outputs of the selected run, by `<step>/<attempt>` */
     this.logs = new Map();
     /** @type {Map<string, import("./run.js").Progress>} the selected run's last progress, by step */
@@ -100,6 +110,8 @@ export class Shell {
     this.runView = null;
     this.focusStep = null;
     this.refresher = null;
+    this.detailRefresher = null;
+    this.detail = null;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -126,6 +138,10 @@ export class Shell {
             (id) => daemon.run(id),
             (_, run) => this.gotRun(daemon, run),
             (id, e) => this.runFailed(daemon, id, e),
+          );
+          this.detailRefresher = new Refresher(
+            (id) => daemon.procedure(id),
+            (_, detail) => this.gotDetail(daemon, detail),
           );
           this.loadAll();
         }
@@ -223,6 +239,7 @@ export class Shell {
       if (daemon !== this.daemon) return;
       this.runs = runs;
       this.paintSidebar();
+      if (this.selected?.kind === "procedure") this.paintDetail();
     } catch {
       // As in `loadProcedures`.
     }
@@ -237,6 +254,7 @@ export class Shell {
     if (daemon !== this.daemon) return;
     this.runs = upsert(this.runs ?? [], summaryOf(run));
     this.paintSidebar();
+    if (this.selected?.kind === "procedure") this.paintDetail();
     if (this.selected?.kind !== "run" || this.selected.id !== run.run_id || !this.runView) return;
     if (this.runView.run?.run_id === run.run_id) {
       this.runView.update(run);
@@ -284,10 +302,77 @@ export class Shell {
   /** @param {string} path */
   openProcedure(path) {
     this.drawer(false);
+    if (!(this.selected?.kind === "procedure" && this.selected.path === path)) this.detail = null;
     this.selected = { kind: "procedure", path };
     this.runView = null;
     this.paintSidebar();
     this.paintDetail();
+    this.readDetail();
+  }
+
+  /** The selected procedure, as `GET /procedures` lists it. */
+  selectedProcedure() {
+    const sel = this.selected;
+    return sel?.kind === "procedure" ? this.procedures?.find((x) => x.path === sel.path) : undefined;
+  }
+
+  /** Reads the selected procedure's file again, for its outline. */
+  readDetail() {
+    const id = this.selectedProcedure()?.id;
+    if (id) this.detailRefresher?.changed(id);
+  }
+
+  /**
+   * @param {Daemon} daemon
+   * @param {ProcedureDetail} detail
+   */
+  gotDetail(daemon, detail) {
+    if (daemon !== this.daemon || this.selectedProcedure()?.path !== detail.path) return;
+    this.detail = detail;
+    this.paintDetail();
+  }
+
+  /** "Run now": at once without inputs, else through the inputs dialog. */
+  runNow() {
+    const detail = this.detail;
+    const daemon = this.daemon;
+    const id = detail?.id;
+    if (!detail?.outline || !daemon || !id) return;
+    const start = async (/** @type {Record<string, string>} */ inputs) => {
+      const started = await daemon.startRun(id, inputs);
+      if (daemon === this.daemon) this.openRun(started.run_id, null);
+    };
+    if (detail.outline.inputs.length) {
+      runDialog(detail.title ?? id, detail.outline.inputs, start);
+      return;
+    }
+    this.starting = true;
+    this.paintDetail();
+    start({})
+      .catch((e) => snack(messageOf(e)))
+      .finally(() => {
+        this.starting = false;
+        if (this.selected?.kind === "procedure") this.paintDetail();
+      });
+  }
+
+  /** Approves the selected procedure's `capabilities` (ADR-004). */
+  async approveProcedure() {
+    const id = this.detail?.id;
+    const daemon = this.daemon;
+    if (!id || !daemon || this.approving) return;
+    this.approving = true;
+    this.paintDetail();
+    try {
+      await daemon.approveProcedure(id);
+    } catch (e) {
+      snack(messageOf(e));
+    } finally {
+      this.approving = false;
+    }
+    // The answer of `GET /procedures` says it is approved; the `procedures`
+    // event would say so too, a moment later.
+    await this.loadProcedures();
   }
 
   /**
@@ -314,7 +399,32 @@ export class Shell {
         if (path) rust.openPath(path).catch((e) => snack(messageOf(e)));
         else snack(t("run.no_procedure_file"));
       },
+      openProcedure: () => {
+        const path = procedurePath();
+        if (path) this.openProcedure(path);
+        else snack(t("run.no_procedure_file"));
+      },
+      answer: (step, answer) => this.change(id, () => /** @type {Daemon} */ (this.daemon).answer(id, step, answer)),
+      cancel: () => this.change(id, () => /** @type {Daemon} */ (this.daemon).cancel(id)),
     };
+  }
+
+  /**
+   * A change to run `id`, such as an approval. A refusal is said in a
+   * snackbar; one that says the run moved on (`409`) reads it again.
+   * Either way the run is read again soon: its events say how it changed.
+   * @param {string} id
+   * @param {() => Promise<void>} call
+   */
+  async change(id, call) {
+    if (!this.daemon) throw new Error(t("daemon.not_connected"));
+    try {
+      await call();
+    } catch (e) {
+      snack(messageOf(e));
+      if (e instanceof HttpError && e.status === 409) this.refresher?.changed(id);
+      throw e;
+    }
   }
 
   /**
@@ -364,7 +474,11 @@ export class Shell {
       if (daemon !== this.daemon) return;
       this.procedures = list;
       this.paintSidebar();
-      if (this.selected?.kind !== "run") this.paintDetail();
+      if (this.selected?.kind !== "run") {
+        this.paintDetail();
+        // The file may have changed: its outline too.
+        this.readDetail();
+      }
     } catch {
       // The link notices a daemon that is gone; nothing to add here.
     }
@@ -570,72 +684,26 @@ export class Shell {
   /** The detail of a procedure, or the placeholder; a run draws its own. */
   paintDetail() {
     const detail = $("#detail");
-    const sel = this.selected;
-    const p = sel?.kind === "procedure" ? this.procedures?.find((x) => x.path === sel.path) : undefined;
+    const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
         h("div", { class: "placeholder" }, icon("description"), h("p", {}, t("detail.choose"))),
       );
       return;
     }
-    // An invalid file's schedule is not known, so no chip claims one.
-    const chips = [
-      p.state === "invalid" ? null : h("span", { class: "chip" }, icon("schedule"), p.schedule ?? t("detail.manual")),
-      p.next_run ? h("span", { class: "chip" }, icon("event"), t("detail.next", { when: formatTime(p.next_run) })) : null,
-    ];
-    const errors = p.diagnostics.length
-      ? [
-          h(
-            "div",
-            { class: "banner", role: "alert" },
-            icon("error", "fill"),
-            h(
-              "div",
-              {},
-              h("b", {}, t(p.state === "invalid" ? "detail.invalid" : "detail.warnings")),
-              p.state === "invalid" ? h("p", {}, t("detail.paused")) : null,
-            ),
-          ),
-          h("ul", { class: "errs" }, p.diagnostics.map(diagnostic)),
-        ]
-      : [];
-    const inner = h(
-      "div",
-      { class: "detail-inner" },
-      h("div", { class: "crumb" }, icon("description"), h("span", { class: "mono" }, p.path)),
-      h("h1", {}, p.title ?? p.id ?? p.path),
-      h("div", { class: "chips" }, chips),
-      h(
-        "div",
-        { class: "actions" },
-        h(
-          "button",
-          {
-            class: "btn tonal",
-            onclick: () => rust.openPath(p.path).catch((e) => snack(messageOf(e))),
-          },
-          icon("open_in_new"),
-          t("action.open_in_editor"),
-        ),
-      ),
-      errors,
-    );
-    detail.replaceChildren(inner);
+    paintProcedure(detail, {
+      info: p,
+      // An answer for an earlier version of the list's entry still fits: same file.
+      detail: this.detail?.path === p.path ? this.detail : null,
+      runs: this.runs,
+      starting: this.starting,
+      approving: this.approving,
+      openEditor: () => rust.openPath(p.path).catch((e) => snack(messageOf(e))),
+      runNow: () => this.runNow(),
+      approve: () => this.approveProcedure(),
+      openRun: (run) => this.openRun(run, null),
+    });
   }
-}
-
-/**
- * One error or warning: its line, then what is wrong and how to fix it.
- * @param {DiagnosticInfo} d
- */
-function diagnostic(d) {
-  return h(
-    "li",
-    { class: d.severity },
-    h("span", { class: "loc" }, d.line === null ? "" : t("detail.line", { line: d.line })),
-    h("span", {}, d.field ? h("span", { class: "mono" }, `${d.field}: `) : null, inlineCode(d.message)),
-    d.hint ? h("span", { class: "hint muted" }, inlineCode(d.hint)) : null,
-  );
 }
 
 /**

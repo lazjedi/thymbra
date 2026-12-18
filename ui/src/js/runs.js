@@ -161,6 +161,52 @@ export function duration(millis) {
 }
 
 /**
+ * A button of a waiting step: its label, what it sends, and its look.
+ * `"procedure"` opens the procedure instead.
+ * @typedef {object} Answer
+ * @property {string} label
+ * @property {import("./http.js").StepAnswer | "procedure"} answer
+ * @property {"filled" | "outlined" | "text danger"} style
+ * @property {string} [sym] an icon
+ */
+
+/**
+ * The buttons of a wait (docs/spec/ui.md, What a waiting step offers), by
+ * its `waitKey`; none for an agent's wait, which no person answers.
+ * @param {string} wait
+ * @param {string[]} choices a human step's `choice`
+ * @returns {Answer[]}
+ */
+export function answersFor(wait, choices) {
+  /** @type {Answer} */
+  const reject = { label: t("action.reject"), answer: { kind: "reject" }, style: "outlined" };
+  /** @param {string} label @returns {Answer} */
+  const approve = (label) => ({ label, answer: { kind: "approve" }, style: "filled", sym: "check" });
+  switch (wait) {
+    case "needs_input":
+      return choices.length
+        ? choices.map((c, i) => ({ label: c, answer: { kind: "complete", choice: c }, style: i ? "outlined" : "filled" }))
+        : [{ label: t("action.mark_done"), answer: { kind: "complete" }, style: "filled", sym: "check" }];
+    case "plan":
+      return [approve(t("action.approve_plan")), reject];
+    case "plugin":
+      return [approve(t("action.allow_once")), reject];
+    case "interrupted":
+      return [
+        { label: t("action.retry"), answer: { kind: "resolve", resolution: "retry" }, style: "filled", sym: "refresh" },
+        { label: t("action.mark_done"), answer: { kind: "resolve", resolution: "mark_done" }, style: "outlined", sym: "check" },
+        { label: t("action.cancel_run"), answer: { kind: "resolve", resolution: "cancel_run" }, style: "text danger", sym: "stop" },
+      ];
+    case "procedure":
+      return [{ label: t("action.review_procedure"), answer: "procedure", style: "filled" }];
+    case "needs_agent":
+      return [];
+    default: // plan_extension, before, after, and an approval this UI does not know
+      return [approve(t("action.approve")), reject];
+  }
+}
+
+/**
  * Reads something again after it changed, with at most one request for
  * each key at a time: a change during a read leads to one more read after
  * it, however many changes came (docs/spec/ui.md, Data).
