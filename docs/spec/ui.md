@@ -56,12 +56,13 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state and the theme toggle.
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
-  - **Procedures:** title and schedule in words; an invalid one shows its error count and "schedule paused".
+  - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
 - **Run view.**
   - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress.
   - Overall progress is the finished steps out of the steps on the path the run took; skipped steps leave the count (ADR-010).
-  - Actions: "Open in editor" and, while the run is open, "Cancel run".
+  - Actions: "Open in editor" and, while the run is open, "Cancel run". "Cancel run" asks first, with "Keep running" focused; it is the only action that asks (also the one after an interruption).
+  - A run that waits for its procedure's approval says so under the header, with "Review procedure".
 - **Steps.** A vertical list joined by a line that fills as steps finish.
   - Running, waiting and failed steps are open.
   - A finished step closes on its own, unless the user opened or closed it.
@@ -75,11 +76,17 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
   The agent's own tools do not appear (ADR-018).
 - **Procedure view.** It shows:
-  - the file path, schedule (words, the expression and `tz`), next run and "Open in editor";
-  - the validation errors, each with its line and message, in a red banner that says the schedule is paused;
-  - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`);
-  - the procedure's runs.
-- **Procedure approval.** A procedure that needs approval (`needs_approval`) shows its `capabilities` and an "Approve" button. With a shell step, the screen also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them (ADR-004).
+  - the file path, schedule (words, the expression and `tz`), next run, "Run now" and "Open in editor";
+  - the validation errors, each with its line and message, in a red banner that says the schedule is paused; warnings of a valid file in a yellow one;
+  - its inputs: name, type, and the default or "Required";
+  - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`, `on_failure: continue`, `choice`); a file without steps says how to write one;
+  - the procedure's 20 newest runs, and how many older ones there are.
+- **Run now.** An invalid procedure has no "Run now".
+  - Without inputs, the run starts at once.
+  - With inputs, a dialog asks for them: a text field for `string` and `number`, a switch for `bool`, each filled with its default. "Run" stays off while a required input is empty or a number field holds no number (the core's syntax: `3`, `-2.5`, `1e3`). An empty number field with a default leaves the default to the core. A string with a default may be empty.
+  - The values go to `POST /runs` as text. The core's refusal shows in the dialog.
+  - The new run opens. A run of a procedure that needs approval starts waiting for it.
+- **Procedure approval.** A procedure that needs approval (`needs_approval`) shows a yellow card with its `capabilities` (the kinds that list something) and an "Approve" button. It says that runs wait until it is approved, and that changed `capabilities` ask again. With a shell step, the card also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them; with an agent step, that the agent's own tools are outside Thymbra's control (ADR-004, ADR-018).
 - **Empty procedure list.** It shows a card:
 
   > **No procedures yet**
@@ -87,11 +94,26 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
   With three buttons: "Open procedures folder", "How to write a procedure" (opens the guide) and "New procedure".
 
+### Schedule in words
+
+The UI's own small describer turns the common shapes into words; any other shape shows as written. The words never claim more than the expression says.
+
+| Schedule | Words |
+| --- | --- |
+| `every 6h`, `every 30m`, `every 1d` | "Every 6 hours", "Every 30 minutes", "Every day" |
+| `*/15 * * * *` (a step that divides the hour), `0 * * * *`, `30 * * * *` | "Every 15 minutes", "Every hour", "Every hour at :30" |
+| `0 */6 * * *` (a step that divides the day), `5 */2 * * *` | "Every 6 hours", "Every 2 hours at :05" |
+| Up to four times of day (lists of minutes and hours) | "Every day at 9:00 AM and 5:00 PM" |
+| … with `MON-FRI`, `SAT,SUN`, or other days and ranges of days | "Weekdays at …", "Weekends at …", "Every Monday and Thursday at …" |
+| … with days of the month | "Monthly on the 1st and 15th at …" |
+
+Other shapes show the expression: a month field, both day fields (cron's "either" rule), hour ranges, steps that do not divide evenly (`*/7`), more than four times. The times are the procedure's wall-clock times, written with the OS's 12- or 24-hour clock; the view shows `tz` next to the expression.
+
 ### What a waiting step offers
 
 | The step waits with | Buttons | Call |
 | --- | --- | --- |
-| `needs_input` (human step) | One per `choice`, else "Mark done" | `POST …/steps/{step}/complete` |
+| `needs_input` (human step) | One per `choice` (the first filled), else "Mark done" | `POST …/steps/{step}/complete` |
 | `needs_approval`, `what: plan` | "Approve plan", "Reject". The plan's summary, calls and paths, and what approving does not cover (`docs/spec/interfaces.md`, *Plan format*). | `…/approve`, `…/reject` |
 | `needs_approval`, `what: plan_extension` | "Approve", "Reject", with the `extension` | `…/approve`, `…/reject` |
 | `needs_approval`, `what: before` | "Approve", "Reject", with what will run. A secret shows its name, never its value. | `…/approve`, `…/reject` |
@@ -101,7 +123,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 | `interrupted` | "Retry", "Mark done", "Cancel run" | `POST …/steps/{step}/resolve` |
 | `needs_agent` | None; a hint that an agent connected through `thymbra mcp` can claim it | — |
 
-Every wait except `needs_agent` is in *Needs you*. A button turns off while its call runs; a refusal (`409`: the step no longer waits) reloads the run.
+Every wait except `needs_agent` is in *Needs you*. The buttons turn off while the call runs and stay off when it went through, until the run, read again, no longer waits there. A refusal shows in a snackbar and turns them on again; a `409` (the step no longer waits) also reads the run again.
 
 ## Data
 
@@ -188,7 +210,7 @@ An invalid file is replaced by the defaults, and a bar says so.
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table and the schedule in words; from step 9e id suggestion. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.
