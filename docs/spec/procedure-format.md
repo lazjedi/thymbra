@@ -83,7 +83,7 @@ Optional description in free Markdown.
 | `agent` | `true` only if every tool in the approved plan is read-only (ADR-018): no built-in tool counts (`http.request` may also send a `POST`), an external tool when its server listed it with `readOnlyHint: true` during the run (`list_plugin_tools` or a call; kept in memory only, so unknown after a restart); a plan without calls reads only. `false` while no plan is approved |
 | `human` | not applicable: human steps are never retried automatically |
 
-For `executor: agent`, the step's description (the Markdown under the block) is the task text given to the agent. It may use `${{ inputs.… }}` and `${{ steps.… }}`, never secrets.
+Every step's description (the Markdown under the block) may use `${{ inputs.… }}`, `${{ steps.… }}` and `${{ run.… }}`, never secrets (ADR-015). For `executor: agent` it is the task text given to the agent; the UI shows every step's description with the values filled in. Write `$${{` for a literal `${{`.
 
 ### Shell steps
 
@@ -253,7 +253,7 @@ Reported with file, line and field. Each is an error unless marked as a warning.
 - An input without `default` in a procedure with `schedule`.
 - An external plugin's manifest `secrets` not all granted by the step's `secrets`.
 - `schedule` set without `tz`.
-- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run`, in `plugin:notify`'s `with` or in `plugin:git`'s `with` other than `token`, anything in `run` with `shell: true`).
+- `${{ … }}` with an unknown name, a later step, or in a field where ADR-015 does not allow it (e.g. `secrets.*` in `run` or in a step's description, in `plugin:notify`'s `with` or in `plugin:git`'s `with` other than `token`, anything in `run` with `shell: true`).
 - `${{ secrets.<name> }}` where `<name>` is not in the step's `secrets`.
 - Warning: a cron expression that can never fire (e.g. `0 0 30 2 *`).
 

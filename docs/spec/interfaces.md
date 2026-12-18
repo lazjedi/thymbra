@@ -248,6 +248,7 @@ The UI reads these fields as they are; it never parses text or replays events (`
   - for agent steps `agent`, `plan`, `plan_approved`, `extension` and `calls`, one per `tool_called` event: `at`, `plugin`, `tool`, `args`, `status`, `duration_ms`, `message`, `output_file`;
   - `review`: the `outputs` and `output_file` an `approval: after` gate waits on;
   - `definition`: its block in the run's procedure snapshot, which is what the run uses;
+  - `filled`: `definition` with the values known so far in the `${{ … }}` of its `description`, `run`, `tool`, `with` and `env`, for a person to read. Secrets and values not known yet (an output of a step that has not run) stay as written. It shows the text; a step itself splits `run` into arguments before it fills them in (ADR-015);
   - `status`: the state in words, for the CLI (`waiting (needs_approval: plan)`).
 
 An error is `{"error": "<why>"}` with `400` (a bad body, query, input or ambiguous run id), `401` (no or wrong token), `403` (`Host` or `Origin`), `404` (no such resource, run, procedure or step output), `405` (another method), `409` (it does not fit the run's state: a step that does not wait, a run that has ended), `500` (the daemon failed, e.g. a file it cannot write) or `503` (the daemon is stopping).
