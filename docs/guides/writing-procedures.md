@@ -16,8 +16,8 @@ The full format is in [`docs/spec/procedure-format.md`](../spec/procedure-format
 
 Create a procedure in one of two ways:
 
-- run `thymbra new <id>`, for example `thymbra new weekly-backup`, in the workspace;
-- click **New procedure** in the app. The app asks for a name and opens the new file in your default Markdown editor.
+- run `thymbra new <id>`, for example `thymbra new weekly-backup`, in the workspace. `--title "Weekly backup of my photos"` gives it a title; without it, the title comes from the id;
+- click **New procedure** in the app. The app asks for a name, which becomes the title, suggests an id from it and opens the new file in your default Markdown editor.
 
 The new file is valid as it is: a manual-only procedure with one human step. Like an issue template, it shows the fields you are most likely to need:
 

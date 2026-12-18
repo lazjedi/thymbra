@@ -63,3 +63,10 @@ Status: Accepted
 - Uygulama açıldığında daemon çalışmıyorsa onu kendisi başlatır (ADR-017).
 - Tepsi: pencere kapatılınca uygulama tepside kalır. Linux'ta bu varsayılan olarak kapalıdır, çünkü GNOME eklentisiz tepsi simgesi göstermez.
 - OS bildirimlerini yalnızca daemon gönderir, uygulama göndermez.
+
+**Uygulama notu (2026-12-18, adım 9e).** Tepsi simgesi çalışan run sayısını göstermez; durumu renkli bir noktayla gösterir (`docs/spec/ui.md`, *Tray*):
+- kırmızı: pencere son öne geldiğinden beri başarısız olan bir run var (pencere öne gelince söner; iptal kırmızı yakmaz);
+- sarı: bir şey seni bekliyor;
+- yeşil: çalışan bir run var.
+
+Sayılar simgenin ipucunda yazar. "Keep running in the tray" ayarı üst çubuktaki ayarlar menüsündedir. İlk kapanışta bir diyalog bunu bir kez söyler. "New procedure" girilen adı başlık olarak yazar (`thymbra new <id> --title <ad>`).
