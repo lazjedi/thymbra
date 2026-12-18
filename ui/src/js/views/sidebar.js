@@ -18,6 +18,7 @@ import { stateIcon } from "./run.js";
  * @property {Selection | null} selected
  * @property {(path: string) => void} openProcedure
  * @property {(run: string, step: string | null) => void} openRun
+ * @property {() => void} newProcedure
  */
 
 /**
@@ -89,7 +90,18 @@ function proceduresSection(d) {
       : list.length === 0
         ? h("p", { class: "empty" }, icon("description"), t("procedures.none"))
         : list.map((p) => procedureItem(p, d));
-  return h("section", { class: "nav-sec" }, h("h2", { class: "nav-h" }, t("procedures.heading")), body);
+  const add = h(
+    "button",
+    {
+      class: "icon-btn small",
+      dataset: { key: "new-procedure" },
+      "aria-label": t("action.new_procedure"),
+      title: t("action.new_procedure"),
+      onclick: () => d.newProcedure(),
+    },
+    icon("add"),
+  );
+  return h("section", { class: "nav-sec" }, h("h2", { class: "nav-h" }, t("procedures.heading"), h("span", { class: "spacer" }), add), body);
 }
 
 /** @param {ProcedureInfo} p @param {SidebarData} d */

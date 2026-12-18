@@ -72,6 +72,8 @@ code, .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, C
 }
 .icon-btn .icon { font-size: 24px; }
 .icon-btn:active { border-radius: var(--md-sys-shape-corner-medium); }
+.icon-btn.small { width: 32px; height: 32px; margin: -6px -8px -6px 0; }
+.icon-btn.small .icon { font-size: 20px; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---------- Top bar pieces ---------- */
@@ -107,6 +109,7 @@ code, .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, C
 .menu-item .icon { color: var(--md-sys-color-on-surface-variant); }
 .menu-item:disabled { opacity: .5; cursor: default; }
 .menu-item:disabled::before { display: none; }
+.menu-item .switch { pointer-events: none; }
 .menu-sep { height: 1px; margin: 8px 0; background: var(--md-sys-color-outline-variant); }
 .menu-h { padding: 8px 16px 4px; font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
 
@@ -226,6 +229,11 @@ dialog .actions { justify-content: flex-end; margin-top: 24px; }
 /* ---------- Detail placeholder ---------- */
 .placeholder { display: grid; place-items: center; align-content: center; gap: 8px; min-height: 60%; padding: 48px 24px; text-align: center; color: var(--md-sys-color-on-surface-variant); }
 .placeholder .icon { font-size: 40px; }
+/* The workspace has no procedures */
+.empty-list h2 { margin: 8px 0 0; font-size: 22px; line-height: 28px; font-weight: 500; color: var(--md-sys-color-on-surface); }
+.empty-list p { max-width: 440px; margin: 0 0 12px; }
+.empty-list .btn-row { justify-content: center; }
+.empty-list .btn .icon { font-size: 18px; }
 
 /* ---------- Narrow windows: the sidebar becomes a drawer ---------- */
 @media (max-width: 760px) {

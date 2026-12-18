@@ -35,3 +35,35 @@ export const openPath = (path) => invoke("open_path", { path });
 
 /** @param {Theme} theme @returns {Promise<void>} */
 export const setTheme = (theme) => invoke("set_theme", { theme });
+
+/**
+ * `thymbra new <id> --title <title>`. Resolves the new file's path, relative
+ * to the workspace.
+ * @param {string} id
+ * @param {string} title
+ * @returns {Promise<string>}
+ */
+export const newProcedure = (id, title) => invoke("new_procedure", { id, title });
+
+/** The guide to writing procedures, in the browser. @returns {Promise<void>} */
+export const openGuide = () => invoke("open_guide");
+
+/** What the tray shows. @param {import("./tray.js").TrayView} view @returns {Promise<void>} */
+export const setTray = (view) => invoke("set_tray", { view });
+
+/** "Keep running in the tray". @param {boolean} on @returns {Promise<void>} */
+export const setCloseToTray = (on) => invoke("set_close_to_tray", { on });
+
+/** After the first close's note: the window goes to the tray. @returns {Promise<void>} */
+export const hideToTray = () => invoke("hide_to_tray");
+
+/**
+ * An event from the Rust side: `tray-open` (a waiting step chosen in the
+ * tray's menu) or `close-hint` (the window's first close to the tray).
+ * @template T
+ * @param {string} name
+ * @param {(payload: T) => void} handler
+ */
+export function listen(name, handler) {
+  return window.__TAURI__.event.listen(name, (/** @type {{payload: T}} */ e) => handler(e.payload));
+}

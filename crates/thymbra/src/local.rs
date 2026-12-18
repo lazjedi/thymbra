@@ -70,14 +70,18 @@ fn ignore_state_dir(path: &Path) -> anyhow::Result<()> {
 /// comments in the frontmatter, and as example steps inside an HTML comment,
 /// which the parser leaves alone (it is CommonMark). Removing the `# ` before
 /// the frontmatter fields and the comment's two lines gives a valid
-/// procedure too (`the_template_is_valid`).
-pub fn template(id: &str) -> String {
-    let title: String = {
-        let words = id.replace(['-', '_'], " ");
-        let mut c = words.chars();
-        c.next()
-            .map(|f| f.to_uppercase().chain(c).collect())
-            .unwrap_or_default()
+/// procedure too (`the_template_is_valid`). Without a `title`, the title
+/// comes from the id: `water-plants` gives "Water plants".
+pub fn template(id: &str, title: Option<&str>) -> String {
+    let title: String = match title {
+        Some(t) => t.to_owned(),
+        None => {
+            let words = id.replace(['-', '_'], " ");
+            let mut c = words.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
     };
     format!(
         r##"---
@@ -161,12 +165,21 @@ docs/guides/writing-procedures.md in the Thymbra repository.
 }
 
 /// Creates `procedures/<id>.md`: the one file the engine writes in
-/// `procedures/` (ADR-007). Returns its path relative to the workspace.
-pub fn new_procedure(ws: &Workspace, id: &str) -> anyhow::Result<PathBuf> {
+/// `procedures/` (ADR-007). `title` becomes its `# ` heading, as written.
+/// Returns its path relative to the workspace.
+pub fn new_procedure(ws: &Workspace, id: &str, title: Option<&str>) -> anyhow::Result<PathBuf> {
     if !is_procedure_id(id) {
         bail!(
             "invalid id `{id}`: use lowercase letters, digits and `-`, starting with a letter or digit, at most 64 characters"
         );
+    }
+    let title = title.map(str::trim);
+    if title.is_some_and(str::is_empty) {
+        bail!("the title is empty");
+    }
+    // The title is the file's `# ` heading, which is one line.
+    if title.is_some_and(|t| t.contains(['\n', '\r'])) {
+        bail!("a title is one line");
     }
     let set = ws.load_procedures()?;
     if let Some(e) = set
@@ -184,7 +197,7 @@ pub fn new_procedure(ws: &Workspace, id: &str) -> anyhow::Result<PathBuf> {
         .create_new(true)
         .open(&path)
         .with_context(|| format!("cannot create {}", path.display()))?;
-    f.write_all(template(id).as_bytes())?;
+    f.write_all(template(id, title).as_bytes())?;
     Ok(rel)
 }
 
@@ -251,7 +264,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init(dir.path()).unwrap();
         let ws = Workspace::open(dir.path()).unwrap();
-        let rel = new_procedure(&ws, "water-plants").unwrap();
+        let rel = new_procedure(&ws, "water-plants", None).unwrap();
         assert_eq!(rel, Path::new("procedures").join("water-plants.md"));
         let set = ws.load_procedures().unwrap();
         assert!(!set.has_errors(), "{:?}", set.entries[0].parsed.diagnostics);
@@ -263,7 +276,7 @@ mod tests {
         assert!(validate(&ws, None).unwrap());
 
         // With the comments taken away, the examples are valid too.
-        let uncommented: String = template("everything")
+        let uncommented: String = template("everything", None)
             .lines()
             .filter(|l| *l != "<!--" && *l != "-->")
             .map(|l| match l.strip_prefix("# ") {
@@ -283,8 +296,25 @@ mod tests {
         assert!(p.schedule.is_some());
 
         // The same id again, or a bad one, is refused.
-        assert!(new_procedure(&ws, "water-plants").is_err());
-        assert!(new_procedure(&ws, "Bad Id").is_err());
+        assert!(new_procedure(&ws, "water-plants", None).is_err());
+        assert!(new_procedure(&ws, "Bad Id", None).is_err());
+    }
+
+    #[test]
+    fn a_title_is_written_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        new_procedure(&ws, "photos", Some("  Backup of my photos, ÇĞÜ ")).unwrap();
+        let set = ws.load_procedures().unwrap();
+        assert_eq!(set.get("photos").unwrap().title, "Backup of my photos, ÇĞÜ");
+
+        // Nothing is created for a title that cannot be the heading.
+        for bad in ["", "  ", "two\nlines"] {
+            let e = new_procedure(&ws, "other", Some(bad)).unwrap_err();
+            assert!(e.to_string().contains("title"), "{e}");
+        }
+        assert!(!ws.procedures_dir().join("other.md").exists());
     }
 
     #[test]
@@ -310,7 +340,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init(dir.path()).unwrap();
         let ws = Workspace::open(dir.path()).unwrap();
-        new_procedure(&ws, "good").unwrap();
+        new_procedure(&ws, "good", None).unwrap();
         std::fs::write(
             ws.procedures_dir().join("bad.md"),
             "---\nthymbra: 1\nid: bad\nschedule: every 1h\n---\n# Bad\n",
