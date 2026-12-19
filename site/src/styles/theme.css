@@ -1,0 +1,76 @@
+/*
+  The app's look (ui/src/css/tokens.css): Material 3's purple scheme and
+  Thymbra's green and yellow, mapped onto Starlight's color variables.
+  Starlight's dark theme is :root, its light theme [data-theme="light"].
+*/
+:root {
+  --sl-font: "Roboto Flex", system-ui, sans-serif;
+  --sl-font-mono: "Roboto Mono", ui-monospace, monospace;
+
+  /* Dark: M3 dark scheme */
+  --sl-color-accent-low: #381e72;
+  --sl-color-accent: #9a82db;
+  --sl-color-accent-high: #d0bcff;
+  --sl-color-white: #f5eff7;
+  --sl-color-gray-1: #e6e0e9;
+  --sl-color-gray-2: #cac4d0;
+  --sl-color-gray-3: #938f99;
+  --sl-color-gray-4: #605d66;
+  --sl-color-gray-5: #49454f;
+  --sl-color-gray-6: #2b2930;
+  --sl-color-black: #141218;
+
+  --sl-color-green-low: #354e16;
+  --sl-color-green: #b1d18a;
+  --sl-color-green-high: #cdeda3;
+  --sl-color-orange-low: #534600;
+  --sl-color-orange: #dbc66e;
+  --sl-color-orange-high: #f8e287;
+  --sl-color-red-low: #8c1d18;
+  --sl-color-red: #f2b8b5;
+  --sl-color-red-high: #f9dedc;
+  /* Notes: M3's secondary, a grey purple, instead of Starlight's blue. */
+  --sl-color-blue-low: #4a4458;
+  --sl-color-blue: #ccc2dc;
+  --sl-color-blue-high: #e8def8;
+}
+
+:root[data-theme="light"] {
+  /* Light: M3 light scheme */
+  --sl-color-accent-low: #eaddff;
+  --sl-color-accent: #6750a4;
+  --sl-color-accent-high: #21005d;
+  --sl-color-white: #1d1b20;
+  --sl-color-gray-1: #322f35;
+  --sl-color-gray-2: #49454f;
+  --sl-color-gray-3: #79747e;
+  --sl-color-gray-4: #938f99;
+  --sl-color-gray-5: #cac4d0;
+  --sl-color-gray-6: #ece6f0;
+  --sl-color-gray-7: #f7f2fa;
+  --sl-color-black: #fef7ff;
+
+  --sl-color-green-low: #cdeda3;
+  --sl-color-green: #4c662b;
+  --sl-color-green-high: #102000;
+  --sl-color-orange-low: #f8e287;
+  --sl-color-orange: #6d5e0f;
+  --sl-color-orange-high: #221b00;
+  --sl-color-red-low: #f9dedc;
+  --sl-color-red: #b3261e;
+  --sl-color-red-high: #410e0b;
+  --sl-color-blue-low: #e8def8;
+  --sl-color-blue: #625b71;
+  --sl-color-blue-high: #1d192b;
+}
+
+/* M3's rounder corners on asides, cards and buttons. */
+.starlight-aside,
+.card,
+.sl-link-card {
+  border-radius: 16px;
+}
+.sl-link-button,
+.action {
+  border-radius: 999px;
+}

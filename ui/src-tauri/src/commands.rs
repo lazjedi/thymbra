@@ -22,9 +22,9 @@ use crate::daemon::{self, Connection, Problem};
 use crate::tray::{self, Close, TrayView};
 use crate::workspace::{self, WorkspaceInfo};
 
-/// "How to write a procedure" (`docs/spec/ui.md`, *Window*).
-const GUIDE_URL: &str =
-    "https://github.com/lazjedi/thymbra/blob/main/docs/guides/writing-procedures.md";
+/// "How to write a procedure" (`docs/spec/ui.md`, *Window*): the guide's
+/// page in the repository, until the documentation site is published.
+const GUIDE_URL: &str = "https://github.com/lazjedi/thymbra/blob/main/site/src/content/docs/guides/writing-procedures.md";
 
 /// What the commands share.
 #[derive(Debug)]

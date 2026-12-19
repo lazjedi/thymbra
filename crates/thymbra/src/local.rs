@@ -158,7 +158,8 @@ with:
 
 More fields: `when` (a condition over earlier steps), `on_failure`
 (stop or continue), `timeout`, `retry`, `secrets`. The guide is
-docs/guides/writing-procedures.md in the Thymbra repository.
+"Writing procedures" in Thymbra's documentation, which is in site/ in
+the Thymbra repository.
 -->
 "##
     )

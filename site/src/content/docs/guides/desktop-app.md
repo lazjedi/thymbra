@@ -1,0 +1,92 @@
+---
+title: The desktop app
+description: What the desktop app shows and does, how to run it from source, and the tray.
+---
+
+The desktop app shows your procedures and their errors, and follows runs live: step by step, with their output as it is written. From it you approve, complete and cancel, start runs and create procedures.
+
+It does not edit procedures: **Open in editor** hands the file to your Markdown editor. It talks to the same daemon as the CLI, so what you do in one shows in the other.
+
+## Run it from source
+
+There are no release builds yet. The app uses [Tauri](https://tauri.app) and needs the `thymbra` CLI, which it looks for in `THYMBRA_CLI`, next to its own program, then on `PATH`.
+
+```sh
+cargo install tauri-cli --locked
+cargo install --path crates/thymbra --locked     # in the repository, if you have not yet
+cd ui/src-tauri
+cargo tauri dev --no-dev-server -- -- /path/to/workspace
+```
+
+- `--no-dev-server` matters: the daemon answers only the app's own origin, not a dev server's.
+- The folder at the end is optional; without it the app opens the last workspace.
+- On Linux, Tauri needs `libwebkit2gtk-4.1-dev`, `libxdo-dev`, `libayatana-appindicator3-dev` and `librsvg2-dev`.
+
+## Workspaces
+
+The app opens one workspace at a time; the chip in the top bar switches between recent ones and **Open folder…**. A folder that is not a workspace yet offers **Create workspace here**, which runs `thymbra init`.
+
+When the workspace's daemon is not running, the app starts it. If the connection is lost, a bar says so and tries again, with **Retry now** and **Start daemon**.
+
+## The window
+
+- **Needs you**, at the top of the sidebar: every step that waits for a person, longest wait first. A click opens the run at that step.
+- **Procedures**: each with its schedule in words, and the number of errors of an invalid one. **+** makes a new procedure.
+- **Recent runs**: the 20 newest runs and every one still open.
+
+### A run
+
+The run view shows the run's state, trigger, when it was due and how far it is, then its steps:
+
+- running, waiting and failed steps are open, finished ones close on their own;
+- each step shows its description with the values known so far, and its live output;
+- a waiting step has its buttons in its row: a choice, **Approve** or **Reject**, **Retry**, **Mark done**, **Cancel run**;
+- before an `approval: before` gate you see what will run, with the values filled in and, faded, the text as written;
+- an agent step shows its plan, each call it made, and its progress.
+
+**Cancel run** is the only button that asks first.
+
+### A procedure
+
+The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs.
+
+- **Errors** are listed with their line, in a red banner that says the schedule is paused.
+- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover.
+- **Run now**: with inputs, a dialog asks for them first.
+
+## New procedure
+
+**New procedure** asks for a name and suggests an id from it: "Weekly backup" gives `weekly-backup`. It runs `thymbra new` and opens the file in your default app for `.md` files. The file is valid as it is and never runs on its own until you give it a schedule. See [Writing procedures](/thymbra/guides/writing-procedures/).
+
+## The tray
+
+With **Keep running in the tray** on, closing the window keeps the app in the tray. It is on by default on macOS and Windows, and off on Linux, where GNOME shows no tray without an extension. The setting is in the gear menu of the top bar.
+
+The tray icon shows a dot:
+
+| Dot | When |
+| --- | --- |
+| Red | A run failed since you last looked at the window |
+| Yellow | Something waits for you |
+| Green | A run is running |
+
+Its menu lists up to five waiting steps; a click opens one. **Quit** closes the app; the daemon keeps running and keeps your schedules.
+
+## Notifications
+
+The daemon sends OS notifications, not the app, so they come also when the app is closed: by default when a step waits for you and when a run fails. Which ones, in [Workspace and settings](/thymbra/reference/workspace/#user-settings).
+
+## App settings
+
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**.
+
+The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
+
+```toml
+recent = ["/home/me/routines"]     # newest first, at most 10
+theme = "system"                   # "system" | "light" | "dark"
+close_to_tray = true               # default: true on macOS and Windows, false on Linux
+tray_hint_shown = true
+```
+
+An invalid file is replaced by the defaults, and a bar says so.
