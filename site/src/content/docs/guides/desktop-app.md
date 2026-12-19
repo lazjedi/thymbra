@@ -26,7 +26,7 @@ cargo tauri dev --no-dev-server -- -- /path/to/workspace
 
 The app opens one workspace at a time; the chip in the top bar switches between recent ones and **Open folder…**. A folder that is not a workspace yet offers **Create workspace here**, which runs `thymbra init`.
 
-When the workspace's daemon is not running, the app starts it. If the connection is lost, a bar says so and tries again, with **Retry now** and **Start daemon**.
+When the workspace's daemon is not running, the app starts it, also when a daemon that crashed or was stopped by a restart left its `daemon.json` behind. If the connection is lost, a bar says so and tries again, with **Retry now** and **Start daemon**.
 
 ## The window
 

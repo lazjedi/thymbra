@@ -147,14 +147,14 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 ## Daemon
 
 - **On open.**
-  - If the workspace has no `daemon.json`, the app runs `thymbra --workspace <folder> daemon start`. The CLI starts the daemon in the background, as it always does (ADR-017), and returns once the daemon answers, after at most 10 s. On Windows the CLI runs without a console window.
+  - If the workspace has no `daemon.json`, or nothing answers at its `http` address (a daemon that crashed or was killed, for example at a restart, left its file behind), the app runs `thymbra --workspace <folder> daemon start`. The CLI checks whether a daemon really runs and leaves a running one alone. The CLI starts the daemon in the background, as it always does (ADR-017), and returns once the daemon answers, after at most 10 s. On Windows the CLI runs without a console window.
   - A daemon started at login (`thymbra daemon install`) is used as it is.
 - **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore runs the CLI, and so the daemon, with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails or takes more than 5 s.
 - **Lost connection.**
   - The live stream ends, fails, or sends nothing for 45 s; the daemon's keep-alive comes every 15 s.
   - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
-  - If `daemon.json` is gone, the daemon stopped, and the app starts it once.
-  - While it is not connected, the bar shows the error with "Retry now" and "Start daemon". "Start daemon" also helps when a daemon that crashed left its `daemon.json` behind.
+  - If `daemon.json` is gone, or nothing answers at its address, the daemon stopped, and the app starts it once. A daemon that answers with an error (a wrong token) is not started again.
+  - While it is not connected, the bar shows the error with "Retry now" and "Start daemon".
 - **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"). The app still connects.
 
 ## Workspace
