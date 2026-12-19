@@ -98,7 +98,7 @@ Scheduled runs need the daemon to be running:
 
 Thymbra shows an OS notification when a step waits for you or a run fails.
 
-[Writing procedures](docs/guides/writing-procedures.md) goes further: shell steps, inputs, values between steps, conditions and failures. Every field is in the [procedure format](docs/spec/procedure-format.md).
+[Writing procedures](site/src/content/docs/guides/writing-procedures.md) goes further: shell steps, inputs, values between steps, conditions and failures. Every field is in the [procedure format](site/src/content/docs/reference/procedure-format.md).
 
 ## The desktop app
 
@@ -125,8 +125,7 @@ The agent claims a step that has `executor: agent` and submits a plan, which you
 
 ## Documentation
 
-- [Writing procedures](docs/guides/writing-procedures.md): the guide.
-- [`site/`](site/): the documentation site, with this guide, more guides (schedules, approvals, secrets, agents, plugins, the app) and the reference. It is not published yet; [`site/README.md`](site/README.md) says how to build and view it.
+- [`site/`](site/): the documentation site, with guides (start with [Writing procedures](site/src/content/docs/guides/writing-procedures.md)) and the reference. It is not published yet; [`site/README.md`](site/README.md) says how to build and view it.
 - [`docs/spec/`](docs/spec/): the specifications: file formats, the CLI, MCP and HTTP interfaces, and the app's design.
 - [`docs/adr/`](docs/adr/README.md): the decisions behind Thymbra, and why.
 

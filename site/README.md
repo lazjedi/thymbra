@@ -9,8 +9,6 @@ The user documentation, built with [Astro Starlight](https://starlight.astro.bui
 
 The specifications in `docs/spec/` and the decisions in `docs/adr/` stay in the repository; the reference pages here say the same for users, without the reasons. When a spec changes something a user sees, change its page here too.
 
-`src/content/docs/guides/writing-procedures.md` is also in the repository as `docs/guides/writing-procedures.md`, the same text with links to files instead of pages: change both.
-
 ## Build and view it
 
 ```sh
