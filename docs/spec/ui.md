@@ -44,7 +44,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 | State | Look |
 | --- | --- |
 | `pending` | Outlined circle, faded row |
-| `running` | Rotating "cookie" shape in `primary`. A wavy bar fills when the step reports progress; without progress, a wave moves. Also shows elapsed time and the last output line. |
+| `running` | Rotating "cookie" shape in `primary`. A wavy bar fills when the step reports progress; without progress, a piece of the wave slides through the bar like a snake: the wave stays put on the track and the piece moves along it, with a gap in the track on both sides. Also shows elapsed time and the last output line. |
 | `waiting` | Yellow badge with a pulse, the row on `attention-container`, the buttons inside the row |
 | `succeeded` | Check on `success-container`, one short "pop", then still |
 | `failed` | Cross on `error-container`, a red row, open, with the message and `reason`; no motion |
@@ -54,11 +54,12 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 ## Window
 
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state, the theme toggle and the settings menu (*App settings*).
-- **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim.
+- **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim. While it can scroll up or down, a blurred fog covers that edge of the list.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
   - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
 - **Run view.**
+  - The wave of a filling bar flows back, from the bar's head to its start.
   - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress.
   - Overall progress is the finished steps out of the steps on the path the run took; skipped steps leave the count (ADR-010).
   - Actions: "Open in editor" and, while the run is open, "Cancel run". "Cancel run" asks first, with "Keep running" focused; it is the only action that asks (also the one after an interruption).
