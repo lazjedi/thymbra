@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -92,6 +92,9 @@ pub enum Call {
     },
     /// Reads `procedures/` now instead of within 10 seconds.
     Reload,
+    /// The workspace's plugins, with their trust and who uses them.
+    /// Answer: [`PluginList`].
+    ListPlugins,
 
     // Agents (ADR-012), for `thymbra mcp`. None of these is a person's
     // decision; `lease` is what `claim_step` returned.
@@ -176,6 +179,7 @@ impl Call {
                 | Call::GetProcedure { .. }
                 | Call::ListRuns { .. }
                 | Call::GetRun { .. }
+                | Call::ListPlugins
         )
     }
 }
@@ -292,6 +296,92 @@ pub struct TrustedPlugin {
     pub version: String,
     /// `sha256:<hex>` of the plugin folder.
     pub hash: String,
+}
+
+/// The answer to `list_plugins` (`GET /plugins`): the workspace's external
+/// plugins and the built-in ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginList {
+    /// In id order.
+    pub plugins: Vec<PluginInfo>,
+    /// `shell`, `http`, `notify`, `git`.
+    pub built_in: Vec<String>,
+}
+
+/// An external plugin in `plugins/<id>/` (ADR-014).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    /// The folder's name, which is the manifest's `id`.
+    pub id: String,
+    /// `plugins/<id>`, relative to the workspace.
+    pub path: PathBuf,
+    /// `trusted`, `not_trusted`, `changed` (trusted once, but another
+    /// version or other files now) or `broken`.
+    pub trust: String,
+    /// Why a `broken` plugin cannot be used.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// What its manifest says; `None` when the manifest cannot be read.
+    #[serde(default)]
+    pub manifest: Option<ManifestInfo>,
+    /// The valid procedures that name it, in path order.
+    pub used_by: Vec<PluginUse>,
+    /// Steps of open runs that wait because it is not trusted.
+    pub waiting: Vec<PluginWait>,
+}
+
+/// A plugin manifest, as a person deciding to trust it needs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestInfo {
+    pub version: String,
+    /// The program and its arguments, started in the plugin folder.
+    pub command: Vec<String>,
+    pub secrets: Vec<PluginSecret>,
+    /// The launch arguments each capability is passed on as. An empty list:
+    /// that capability is not passed on, so the server is not held to it.
+    pub passes: PassedCapabilities,
+}
+
+/// A secret a plugin's manifest asks for. Never its value (ADR-008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSecret {
+    pub name: String,
+    /// The environment variable the server gets it in (`secret_env`).
+    #[serde(default)]
+    pub env: Option<String>,
+    /// The user has a value for it (`thymbra secret set`).
+    pub set: bool,
+}
+
+/// A manifest's `[capabilities]`: `read_args`, `write_args`, `hosts_args`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedCapabilities {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub hosts: Vec<String>,
+}
+
+/// A procedure that names a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUse {
+    pub id: String,
+    pub title: String,
+    /// The procedure file, relative to the workspace.
+    pub path: PathBuf,
+    /// Its steps with `executor: plugin:<id>`. Empty: only its
+    /// `capabilities.plugins` names the plugin, for an agent's calls.
+    pub steps: Vec<String>,
+}
+
+/// A step that waits for a plugin's trust (`what: plugin`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginWait {
+    pub run_id: Ulid,
+    pub procedure_id: String,
+    pub step: String,
+    pub title: String,
+    #[serde(default)]
+    pub since: Option<Timestamp>,
 }
 
 /// A step that waits for an agent (`list_agent_steps`).

@@ -154,6 +154,7 @@ fn router(face: Arc<Face>) -> Router {
         .route("/runs/{run}/steps/{step}/complete", post(complete))
         .route("/runs/{run}/steps/{step}/resolve", post(resolve))
         .route("/runs/{run}/steps/{step}/output", get(output))
+        .route("/plugins", get(plugins))
         .route("/secrets", get(secrets))
         .route("/events", get(events))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "no such resource") })
@@ -492,6 +493,11 @@ async fn output(
         }
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
+}
+
+/// The workspace's plugins (`read::plugins`).
+async fn plugins(State(f): Face_, Extension(c): By) -> Response {
+    answer(&f, c, Call::ListPlugins).await
 }
 
 /// The secrets' names, where their values are and when they were set; never

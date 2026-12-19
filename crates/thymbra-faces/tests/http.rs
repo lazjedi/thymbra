@@ -670,6 +670,107 @@ async fn secrets_are_listed_without_values() {
     stop(tx, task).await;
 }
 
+/// The plugins page (`docs/spec/ui.md`, *Plugins*): trust, the manifest,
+/// who uses a plugin and which steps wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_with_their_trust_and_users() {
+    let forecast = "---\nthymbra: 1\nid: forecast\ncapabilities:\n  plugins: [weather]\n  secrets: [weather_key]\n---\n# Forecast\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:weather\ntool: get\nsecrets: [weather_key]\n```\n";
+    let digest = "---\nthymbra: 1\nid: digest\ncapabilities:\n  plugins: [weather]\n---\n# Digest\n\n## Sum up\n\n```step\nid: sum\nexecutor: agent\n```\n";
+    let w = World::new(&[
+        ("forecast.md", forecast.into()),
+        ("digest.md", digest.into()),
+        ("wait.md", WAIT.into()),
+    ]);
+    let plugins = w.ws.plugins_dir();
+    std::fs::create_dir_all(plugins.join("weather")).unwrap();
+    std::fs::write(
+        plugins.join("weather").join("thymbra-plugin.toml"),
+        "id = \"weather\"\nversion = \"0.1.0\"\ncommand = [\"node\", \"index.js\"]\nsecrets = [\"weather_key\"]\nsecret_env = { weather_key = \"WEATHER_KEY\" }\n\n[capabilities]\nread_args = [\"--allow\", \"{path}\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(plugins.join("broken")).unwrap();
+    std::fs::write(
+        plugins.join("broken").join("thymbra-plugin.toml"),
+        "not toml [",
+    )
+    .unwrap();
+    std::fs::write(
+        w.dir.path().join("secrets.toml"),
+        "[weather_key]\nstore = \"file\"\nset_at = \"2026-12-16T08:00:00Z\"\nvalue = \"k3y\"\n",
+    )
+    .unwrap();
+    let (tx, task, http) = w.daemon().await;
+
+    // A run whose plugin step waits: the plugin is not trusted.
+    assert_eq!(
+        http.post("/procedures/forecast/approve", "").await.status,
+        204
+    );
+    let a = http.post("/runs", r#"{"procedure": "forecast"}"#).await;
+    let run = a.json()["run_id"].as_str().unwrap().to_string();
+    run_until(&http, &run, |r| r["steps"][0]["what"] == "plugin").await;
+
+    let a = http.get("/plugins").await;
+    assert_eq!(a.status, 200, "{a:?}");
+    let list = a.json();
+    assert_eq!(list["built_in"], json!(["shell", "http", "notify", "git"]));
+    let broken = &list["plugins"][0];
+    assert_eq!(broken["id"], "broken");
+    assert_eq!(broken["trust"], "broken");
+    assert!(
+        broken["problem"]
+            .as_str()
+            .unwrap()
+            .contains("thymbra-plugin.toml"),
+        "{broken}"
+    );
+    assert_eq!(broken["manifest"], Value::Null);
+    let weather = &list["plugins"][1];
+    assert_eq!(weather["id"], "weather");
+    assert_eq!(
+        weather["path"],
+        json!(format!("plugins{}weather", std::path::MAIN_SEPARATOR))
+    );
+    assert_eq!(weather["trust"], "not_trusted");
+    assert_eq!(
+        weather["manifest"],
+        json!({
+            "version": "0.1.0",
+            "command": ["node", "index.js"],
+            "secrets": [{"name": "weather_key", "env": "WEATHER_KEY", "set": true}],
+            "passes": {"read": ["--allow", "{path}"], "write": [], "hosts": []},
+        })
+    );
+    // In path order: the agent's procedure names it only in its capabilities.
+    let users: Vec<(&str, &Value)> = weather["used_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| (u["id"].as_str().unwrap(), &u["steps"]))
+        .collect();
+    assert_eq!(
+        users,
+        [("digest", &json!([])), ("forecast", &json!(["ask"]))]
+    );
+    let waiting = weather["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{weather}");
+    assert_eq!(waiting[0]["run_id"], run.as_str());
+    assert_eq!(waiting[0]["procedure_id"], "forecast");
+    assert_eq!(waiting[0]["step"], "ask");
+    assert_eq!(waiting[0]["title"], "Ask");
+    assert!(!a.body.contains("k3y"), "{a:?}");
+
+    // Once the run is cancelled, nothing waits for it.
+    assert_eq!(
+        http.post(&format!("/runs/{run}/cancel"), "").await.status,
+        204
+    );
+    run_until(&http, &run, |r| r["status"] == "cancelled").await;
+    let a = http.get("/plugins").await;
+    assert_eq!(a.json()["plugins"][1]["waiting"], json!([]));
+    stop(tx, task).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_live_view_follows_a_run() {
     let w = World::new(&[("wait.md", WAIT.into()), ("version.md", version())]);

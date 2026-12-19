@@ -313,3 +313,73 @@ interface EventInfo {
   /** The event's fields, with its `type`. */
   event: { type: string } & Record<string, unknown>;
 }
+
+// ---------- Plugins (`GET /plugins`) ----------
+
+/** The workspace's external plugins and the built-in ones. */
+interface PluginList {
+  /** In id order. */
+  plugins: PluginInfo[];
+  /** `shell`, `http`, `notify`, `git`. */
+  built_in: string[];
+}
+
+type PluginTrust = "trusted" | "not_trusted" | "changed" | "broken";
+
+/** An external plugin in `plugins/<id>/` (ADR-014). */
+interface PluginInfo {
+  id: string;
+  /** `plugins/<id>`, relative to the workspace. */
+  path: string;
+  /** `changed`: trusted once, but another version or other files now. */
+  trust: PluginTrust;
+  /** Why a `broken` plugin cannot be used. */
+  problem: string | null;
+  /** `null` when the manifest cannot be read. */
+  manifest: ManifestInfo | null;
+  /** The valid procedures that name it, in path order. */
+  used_by: PluginUse[];
+  /** Steps of open runs that wait because it is not trusted. */
+  waiting: PluginWait[];
+}
+
+/** A manifest, as a person deciding to trust it needs it. */
+interface ManifestInfo {
+  version: string;
+  /** The program and its arguments, started in the plugin folder. */
+  command: string[];
+  secrets: PluginSecret[];
+  /** The launch arguments each capability is passed on as; empty: not passed on. */
+  passes: { read: string[]; write: string[]; hosts: string[] };
+}
+
+/** Never a value (ADR-008). */
+interface PluginSecret {
+  name: string;
+  /** The environment variable the server gets it in. */
+  env: string | null;
+  /** The user has a value for it. */
+  set: boolean;
+}
+
+interface PluginUse {
+  id: string;
+  title: string;
+  path: string;
+  /** Its steps with `executor: plugin:<id>`; empty: only `capabilities.plugins` names it. */
+  steps: string[];
+}
+
+interface PluginWait {
+  run_id: string;
+  procedure_id: string;
+  step: string;
+  title: string;
+  since: Timestamp | null;
+}
+
+/** `thymbra plugin add <folder> --dry-run --json`. */
+interface PluginCheck {
+  id: string;
+  manifest: ManifestInfo;
+}

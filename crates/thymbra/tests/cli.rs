@@ -585,6 +585,27 @@ fn plugins_are_added_listed_and_trusted() {
     std::fs::write(src.join("lib").join("a.js"), "a()").unwrap();
     let src = src.to_str().unwrap();
 
+    // A dry run checks the folder and copies nothing; the app reads its JSON.
+    let out = w.thymbra(&["plugin", "add", src, "--dry-run"]).ok();
+    assert!(
+        out.stdout
+            .contains("Would install `weather` 0.1.0 in plugins/weather/"),
+        "{out:?}"
+    );
+    assert!(out.stdout.contains("not sandboxed"), "{out:?}");
+    let out = w
+        .thymbra(&["plugin", "add", src, "--dry-run", "--json"])
+        .ok();
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["id"], "weather");
+    assert_eq!(
+        v["manifest"]["command"],
+        serde_json::json!(["node", "index.js"])
+    );
+    assert!(!w.root.join("plugins/weather").exists());
+    let out = w.thymbra(&["plugin", "add", src, "--json"]);
+    assert_eq!(out.code, Some(2), "--json needs --dry-run: {out:?}");
+
     // Not a terminal, no --trust: installed, warned, not trusted.
     let out = w.thymbra(&["plugin", "add", src]).ok();
     assert!(
@@ -610,6 +631,21 @@ fn plugins_are_added_listed_and_trusted() {
     assert!(out.stdout.contains("weather  0.1.0    trusted"), "{out:?}");
     // The record is in the user config folder, not in the workspace.
     assert!(w.dir.path().join("config/plugin-trust.toml").is_file());
+
+    // Taking trust back, then giving it again.
+    let out = w.thymbra(&["plugin", "untrust", "weather"]).ok();
+    assert!(
+        out.stdout.contains("No longer trusting `weather` 0.1.0"),
+        "{out:?}"
+    );
+    let out = w.thymbra(&["plugin", "list"]).ok();
+    assert!(
+        out.stdout.contains("weather  0.1.0    not trusted"),
+        "{out:?}"
+    );
+    let out = w.thymbra(&["plugin", "untrust", "weather"]).ok();
+    assert!(out.stdout.contains("nothing changed"), "{out:?}");
+    w.thymbra(&["plugin", "trust", "weather"]).ok();
 
     // Any changed file: trust again.
     std::fs::write(w.root.join("plugins/weather/lib/a.js"), "b()").unwrap();
@@ -640,6 +676,42 @@ fn plugins_are_added_listed_and_trusted() {
         "{out:?}"
     );
     assert!(!w.root.join("plugins/whole").exists());
+
+    // Removing: it says who uses it, asks (here: refuses without --yes, not
+    // being a terminal), then removes the folder; the procedure becomes
+    // invalid.
+    std::fs::write(
+        w.root.join("procedures/forecast.md"),
+        "---\nthymbra: 1\nid: forecast\ncapabilities:\n  plugins: [weather]\n---\n# Forecast\n\n## Ask\n\n```step\nid: ask\nexecutor: plugin:weather\ntool: get\n```\n",
+    )
+    .unwrap();
+    w.thymbra(&["validate"]).ok();
+    let out = w.thymbra(&["plugin", "rm", "weather"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stdout.contains("forecast (steps: ask)"), "{out:?}");
+    assert!(out.stderr.contains("add --yes"), "{out:?}");
+    assert!(w.root.join("plugins/weather").is_dir());
+    let out = w.thymbra(&["plugin", "rm", "weather", "--yes"]).ok();
+    assert!(out.stdout.contains("Removed plugins/weather/"), "{out:?}");
+    assert!(!w.root.join("plugins/weather").exists());
+    let out = w.thymbra(&["validate"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stdout.contains("not installed"), "{out:?}");
+    // Its trust records stay; built-in and unknown plugins are refused.
+    assert!(
+        std::fs::read_to_string(w.dir.path().join("config/plugin-trust.toml"))
+            .unwrap()
+            .contains("weather")
+    );
+    for (id, says) in [
+        ("shell", "built in"),
+        ("nothing", "no plugin"),
+        ("..", "no plugin"),
+    ] {
+        let out = w.thymbra(&["plugin", "rm", id, "--yes"]);
+        assert_eq!(out.code, Some(1), "{out:?}");
+        assert!(out.stderr.contains(says), "{id}: {out:?}");
+    }
 }
 
 #[test]

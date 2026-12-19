@@ -10,6 +10,7 @@
 import { $, cookie, h, icon, inlineCode } from "../dom.js";
 import { formatTime, t, tn } from "../i18n.js";
 import { answersFor, clock, duration, isOpen, overall, stepLook, waitKey } from "../runs.js";
+import { pluginOf } from "../plugins.js";
 import { confirmDialog } from "./dialogs.js";
 
 /** @typedef {import("../output.js").LiveLog} LiveLog */
@@ -25,6 +26,7 @@ import { confirmDialog } from "./dialogs.js";
  * @property {(step: string, open: boolean) => void} toggle the user opened or closed the step
  * @property {(() => void) | null} openEditor opens the procedure file; `null` when it is not known
  * @property {() => void} openProcedure shows the run's procedure, for its approval
+ * @property {(plugin: string) => void} reviewPlugin shows the plugins page at this plugin's card
  * @property {(step: string, answer: StepAnswer) => Promise<void>} answer answers a waiting
  *   step; rejects when the daemon refused, after saying why
  * @property {() => Promise<void>} cancel cancels the run; rejects as `answer` does
@@ -215,6 +217,13 @@ export class RunView {
     const list = answersFor(wait, s.definition.choice ?? []);
     if (!list.length) return null;
     const row = h("div", { class: "btn-row" });
+    // A plugin that is not trusted: its card says what trusting it means.
+    const plugin = wait === "plugin" ? pluginOf(s.executor) : null;
+    if (plugin) {
+      row.append(
+        h("button", { class: "btn tonal", onclick: () => this.host.reviewPlugin(plugin) }, icon("extension"), t("action.review_plugin")),
+      );
+    }
     for (const { label, answer, style, sym } of list) {
       row.append(
         h(
@@ -588,7 +597,7 @@ function top(s, look, wait) {
         out.push(reviewCard(s));
         break;
       case "plugin":
-        out.push(hint("info", t("wait.plugin.hint", { plugin: execName(s.executor) })));
+        out.push(hint("info", t("wait.plugin.hint", { plugin: pluginOf(s.executor) ?? execName(s.executor) })));
         break;
       case "interrupted":
         out.push(hint("warning", t("wait.interrupted.hint")));

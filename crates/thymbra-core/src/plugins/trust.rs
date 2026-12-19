@@ -158,6 +158,26 @@ impl TrustStore {
         Ok(Trusted { version, hash })
     }
 
+    /// Takes back trust in the plugin as it is now: removes the record of
+    /// its `id`, `version` and folder hash. Records of its other versions or
+    /// files stay, as do those of other plugins with the same `id`. `None`
+    /// when there was no such record. A running step is not stopped: trust
+    /// is checked when an attempt starts.
+    pub fn untrust(&self, plugins_dir: &Path, id: &str) -> Result<Option<Trusted>, TrustError> {
+        let (version, hash) = self.current(plugins_dir, id).map_err(TrustError::Plugin)?;
+        let mut records = self.read()?;
+        let before = records.trusted.len();
+        records
+            .trusted
+            .retain(|r| !(r.id == id && r.version == version && r.hash == hash));
+        if records.trusted.len() == before {
+            return Ok(None);
+        }
+        let text = toml::to_string(&records).map_err(|e| self.err(e))?;
+        write_private(&self.path, &text).map_err(|e| self.err(e))?;
+        Ok(Some(Trusted { version, hash }))
+    }
+
     /// The manifest's `version` and the folder hash.
     fn current(&self, plugins_dir: &Path, id: &str) -> Result<(String, String), String> {
         let plugin = manifest::load(plugins_dir, id)?;
@@ -380,6 +400,30 @@ mod tests {
         s.store.trust(&s.plugins, "weather", now()).unwrap();
         std::fs::write(&m, MANIFEST).unwrap();
         assert_eq!(s.store.status(&s.plugins, "weather"), TrustStatus::Trusted);
+    }
+
+    #[test]
+    fn untrust_takes_back_only_the_folder_as_it_is() {
+        let s = setup();
+        // Nothing to take back yet.
+        assert_eq!(s.store.untrust(&s.plugins, "weather").unwrap(), None);
+        s.store.trust(&s.plugins, "weather", now()).unwrap();
+        // Another version of it is trusted too.
+        let m = s.plugins.join("weather").join("thymbra-plugin.toml");
+        std::fs::write(&m, MANIFEST.replace("0.1.0", "0.2.0")).unwrap();
+        s.store.trust(&s.plugins, "weather", now()).unwrap();
+        std::fs::write(&m, MANIFEST).unwrap();
+        assert_eq!(s.store.status(&s.plugins, "weather"), TrustStatus::Trusted);
+
+        let gone = s.store.untrust(&s.plugins, "weather").unwrap().unwrap();
+        assert_eq!(gone.version, "0.1.0");
+        // A record of the same id remains, so it counts as changed.
+        assert_eq!(s.store.status(&s.plugins, "weather"), TrustStatus::Changed);
+        assert_eq!(s.store.untrust(&s.plugins, "weather").unwrap(), None);
+        std::fs::write(&m, MANIFEST.replace("0.1.0", "0.2.0")).unwrap();
+        assert_eq!(s.store.status(&s.plugins, "weather"), TrustStatus::Trusted);
+        // A plugin that cannot be read cannot be untrusted.
+        assert!(s.store.untrust(&s.plugins, "nothing").is_err());
     }
 
     #[test]

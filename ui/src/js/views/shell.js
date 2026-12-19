@@ -15,7 +15,8 @@ import { readEvents } from "../sse.js";
 import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
 import { parseTrayKey } from "../tray.js";
-import { newProcedureDialog, runDialog } from "./dialogs.js";
+import { installDialog, newProcedureDialog, removeDialog, runDialog, trustDialog, untrustDialog } from "./dialogs.js";
+import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
@@ -83,13 +84,25 @@ export class Shell {
     this.progress = new Map();
     /** @type {Map<string, boolean>} steps the user opened or closed, by `<run>/<step>` */
     this.toggles = new Map();
+    /** @type {PluginList | null} the plugins page's data, `null` until the daemon answers */
+    this.plugins = null;
+    /** @type {string | null} why `GET /plugins` failed */
+    this.pluginsError = null;
+    /** @type {Map<string, boolean>} plugin cards the user opened or closed, by id */
+    this.pluginToggles = new Map();
+    /** @type {string | null} a plugin card to scroll to when the page has it */
+    this.reveal = null;
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
     this.recent = [];
 
-    // Coming back from the editor: `GET /procedures` reads the files as they are now.
-    window.addEventListener("focus", () => this.loadProcedures());
+    // Coming back from the editor: `GET /procedures` reads the files as they
+    // are now; a terminal may have changed the plugins.
+    window.addEventListener("focus", () => {
+      this.loadProcedures();
+      if (this.selected?.kind === "plugins") this.loadPlugins();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       if (closeMenu()) return;
@@ -124,6 +137,10 @@ export class Shell {
     this.detailRefresher = null;
     this.detail = null;
     this.created = null;
+    this.plugins = null;
+    this.pluginsError = null;
+    this.pluginToggles.clear();
+    this.reveal = null;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -216,6 +233,8 @@ export class Shell {
     switch (m.event) {
       case "procedures":
         this.loadProcedures();
+        // Who uses a plugin comes from the procedures.
+        if (this.selected?.kind === "plugins") this.loadPlugins();
         break;
       case "appended":
         this.refresher?.changed(d.run_id);
@@ -238,6 +257,7 @@ export class Shell {
   loadAll() {
     this.loadProcedures();
     this.loadRuns();
+    if (this.selected?.kind === "plugins") this.loadPlugins();
     if (this.selected?.kind === "run") {
       this.logs.clear();
       this.refresher?.changed(this.selected.id);
@@ -321,6 +341,68 @@ export class Shell {
     this.paintSidebar();
     this.paintDetail();
     this.readDetail();
+  }
+
+  /**
+   * The plugins page (docs/spec/ui.md, Plugins), with plugin `id`'s card
+   * open and in view if given. It reads `GET /plugins` each time it opens.
+   * @param {string | null} id
+   */
+  openPlugins(id) {
+    this.drawer(false);
+    this.selected = { kind: "plugins" };
+    this.runView = null;
+    if (id) {
+      this.pluginToggles.set(id, true);
+      this.reveal = id;
+    }
+    this.paintSidebar();
+    this.paintDetail();
+    this.loadPlugins();
+  }
+
+  async loadPlugins() {
+    const daemon = this.daemon;
+    if (!daemon || this.view.state !== "connected") return;
+    try {
+      const list = await daemon.plugins();
+      if (daemon !== this.daemon) return;
+      this.plugins = list;
+      this.pluginsError = null;
+    } catch (e) {
+      if (daemon !== this.daemon) return;
+      this.pluginsError = messageOf(e);
+    }
+    if (this.selected?.kind === "plugins") this.paintDetail();
+  }
+
+  /** After a change to the plugins: they, and the procedures they make valid or not, again. */
+  pluginsChanged() {
+    this.loadPlugins();
+    this.loadProcedures();
+  }
+
+  /** "Install plugin…": a folder, then what it holds, then `plugin add`. */
+  async installPlugin() {
+    /** @type {string | null} */
+    let folder;
+    /** @type {PluginCheck} */
+    let check;
+    try {
+      folder = await rust.pickFolder();
+      if (!folder) return;
+      check = await rust.pluginCheck(folder);
+    } catch (e) {
+      snack(messageOf(e));
+      return;
+    }
+    const from = folder;
+    installDialog(check, async (trust) => {
+      await rust.pluginAdd(from, trust);
+      this.pluginToggles.set(check.id, true);
+      this.reveal = check.id;
+      this.pluginsChanged();
+    });
   }
 
   /** The selected procedure, as `GET /procedures` lists it. */
@@ -417,6 +499,7 @@ export class Shell {
         if (path) this.openProcedure(path);
         else snack(t("run.no_procedure_file"));
       },
+      reviewPlugin: (plugin) => this.openPlugins(plugin),
       answer: (step, answer) => this.change(id, () => /** @type {Daemon} */ (this.daemon).answer(id, step, answer)),
       cancel: () => this.change(id, () => /** @type {Daemon} */ (this.daemon).cancel(id)),
     };
@@ -653,7 +736,7 @@ export class Shell {
 
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
-   * the tray", off on a desktop without a tray.
+   * the tray", off on a desktop without a tray, and "Plugins…".
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -685,6 +768,17 @@ export class Shell {
         { class: "menu", id: "menu", role: "menu" },
         h("li", { class: "menu-h", role: "presentation" }, t("settings.heading")),
         h("li", { role: "none" }, item),
+        h("li", { class: "menu-sep", role: "separator" }),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openPlugins(null)) },
+            icon("extension"),
+            h("span", { class: "txt" }, t("settings.plugins")),
+          ),
+        ),
       ),
     );
   }
@@ -780,9 +874,10 @@ export class Shell {
 
   // ---------- Detail ----------
 
-  /** The detail of a procedure, or the placeholder; a run draws its own. */
+  /** The detail of a procedure, the plugins page or the placeholder; a run draws its own. */
   paintDetail() {
     const detail = $("#detail");
+    if (this.selected?.kind === "plugins") return this.paintPlugins(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -804,6 +899,41 @@ export class Shell {
       approve: () => this.approveProcedure(),
       openRun: (run) => this.openRun(run, null),
     });
+  }
+
+  /** @param {HTMLElement} detail */
+  paintPlugins(detail) {
+    paintPlugins(detail, {
+      list: this.plugins,
+      error: this.pluginsError,
+      toggled: (id) => this.pluginToggles.get(id),
+      toggle: (id, open) => this.pluginToggles.set(id, open),
+      install: () => this.installPlugin(),
+      trust: (p) =>
+        trustDialog(p, async () => {
+          await rust.pluginTrust(p.id);
+          this.pluginsChanged();
+        }),
+      untrust: (p) =>
+        untrustDialog(p, async () => {
+          await rust.pluginUntrust(p.id);
+          this.pluginsChanged();
+        }),
+      remove: (p) =>
+        removeDialog(p, async () => {
+          await rust.pluginRemove(p.id);
+          this.pluginToggles.delete(p.id);
+          this.pluginsChanged();
+        }),
+      openFolder: (p) => rust.openPath(p.path).catch((e) => snack(messageOf(e))),
+      openProcedure: (path) => this.openProcedure(path),
+      openRun: (run, step) => this.openRun(run, step),
+    });
+    const id = this.reveal;
+    if (id && this.plugins?.plugins.some((p) => p.id === id)) {
+      this.reveal = null;
+      revealPlugin(detail, id);
+    }
   }
 
   /** The detail while the workspace has no procedures (docs/spec/ui.md, Window). */

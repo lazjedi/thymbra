@@ -97,6 +97,11 @@ export class Daemon {
     return this.get(`/procedures/${encodeURIComponent(id)}`);
   }
 
+  /** The workspace's plugins, with their trust and who uses them. @returns {Promise<PluginList>} */
+  plugins() {
+    return this.get("/plugins");
+  }
+
   /**
    * @param {{procedure?: string, status?: RunStatus}} [filter]
    * @returns {Promise<RunSummary[]>}

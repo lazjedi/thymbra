@@ -64,6 +64,7 @@ fn find_in(
 #[derive(Debug)]
 pub struct Output {
     pub ok: bool,
+    pub stdout: String,
     pub stderr: String,
 }
 
@@ -97,6 +98,7 @@ pub fn run(cli: &Path, args: &[&OsStr]) -> std::io::Result<Output> {
     let out = cmd.output()?;
     Ok(Output {
         ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
 }
@@ -178,6 +180,7 @@ mod tests {
     fn the_error_is_the_last_line_on_stderr() {
         let out = |stderr: &str| Output {
             ok: false,
+            stdout: String::new(),
             stderr: stderr.into(),
         };
         assert_eq!(
