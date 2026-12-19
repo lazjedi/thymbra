@@ -1,0 +1,84 @@
+---
+title: Thymbra
+description: Local-first routines, written in Markdown. A person, an agent or a plugin runs each step, and every run is logged as Markdown.
+template: splash
+hero:
+  title: Thymbra
+  tagline: Local-first routines, written in Markdown. A person, an agent or a plugin runs each step, and every run is logged as Markdown next to your procedures.
+  image:
+    file: ../../assets/logo.svg
+  actions:
+    - text: Get started
+      link: /thymbra/getting-started/install/
+      icon: right-arrow
+    - text: Write a procedure
+      link: /thymbra/guides/writing-procedures/
+      variant: minimal
+---
+
+import { Aside, Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+<Aside title="Early days (0.0.1)">
+  Everything on this site works and is tested on Linux, macOS and Windows.
+  There are no release builds yet, so you [build Thymbra from
+  source](/thymbra/getting-started/install/). Expect rough edges.
+</Aside>
+
+## What it does
+
+<CardGrid>
+  <Card title="Procedures are Markdown" icon="document">
+    You write them in your own editor: Obsidian, VS Code, anything. Thymbra
+    reads them and never changes them.
+  </Card>
+  <Card title="Schedules with a time zone" icon="clock">
+    Cron or `every 6h`, always with a time zone. A run missed while your
+    computer slept is caught up or skipped, as you choose.
+  </Card>
+  <Card title="A person, a plugin or an agent" icon="puzzle">
+    Steps run from top to bottom. You mark a step done or pick a choice;
+    `shell`, `http`, `notify` and `git` are built in, and any MCP server can be
+    a plugin; an AI agent connects through MCP.
+  </Card>
+  <Card title="Plan, then approve" icon="approve-check">
+    An agent shows what it plans to do before it does it. A step can wait for
+    your yes before or after it runs. What a procedure may read, write and
+    reach, you approve once.
+  </Card>
+  <Card title="Every run is a file" icon="open-book">
+    Each run is a Markdown file in `runs/`, written only by Thymbra and
+    appended to as the run goes. Read it, keep it in git, grep it.
+  </Card>
+  <Card title="Local-first" icon="laptop">
+    No account, no server, no cloud. Secrets stay in your OS keychain, and
+    their values are masked in logs.
+  </Card>
+</CardGrid>
+
+## How it fits together
+
+A background **daemon** runs the procedures of one **workspace**, a folder
+with your procedures and their run logs. You reach it in three ways:
+
+- the `thymbra` **CLI**;
+- an **MCP server** (`thymbra mcp`) for AI agents;
+- a **desktop app** that shows runs as they happen.
+
+They all talk to the same daemon, so a step you complete in the app and one an
+agent finishes over MCP end up in the same run log. Only a person can approve:
+no MCP tool approves anything.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard
+    title="Install"
+    description="Build the CLI and the daemon from source."
+    href="/thymbra/getting-started/install/"
+  />
+  <LinkCard
+    title="Your first procedure"
+    description="Make a workspace, write a procedure and run it."
+    href="/thymbra/getting-started/first-procedure/"
+  />
+</CardGrid>

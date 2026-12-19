@@ -1,7 +1,7 @@
 # CI (ADR-016) on Linux, macOS and Windows, on x64 and ARM64 (macos-latest is
 # ARM64; Intel macOS is not tested): the core's fmt, clippy and tests, and the
-# desktop app's checks. spikes/ and ui/ are outside the Cargo workspace;
-# spikes/ is not built here.
+# desktop app's checks and the documentation site's build. spikes/, ui/
+# and site/ are outside the Cargo workspace; spikes/ is not built here.
 name: ci
 on:
   push:
@@ -63,3 +63,21 @@ jobs:
         working-directory: ui/src-tauri
       - run: cargo test --locked
         working-directory: ui/src-tauri
+
+  # The documentation site in site/ (site/README.md): built, which also checks
+  # every link between its pages. Not published. It is the same everywhere,
+  # so one platform is enough.
+  site:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run build
