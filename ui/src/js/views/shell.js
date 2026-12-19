@@ -18,7 +18,7 @@ import { parseTrayKey } from "../tray.js";
 import { newProcedureDialog, runDialog } from "./dialogs.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
-import { paintSidebar } from "./sidebar.js";
+import { paintSidebar, watchFog } from "./sidebar.js";
 
 /** No bytes at all, keep-alive comments included, for this long: the stream is dead. */
 const SILENCE_MS = 45_000;
@@ -99,6 +99,7 @@ export class Shell {
       }
     });
     $("#scrim").addEventListener("click", () => this.drawer(false));
+    watchFog($("#sidebar"));
     // Running times move on their own.
     setInterval(() => {
       const run = this.runView?.run;
