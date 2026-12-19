@@ -94,7 +94,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   > **No procedures yet**
   > A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.
 
-  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide (`docs/guides/writing-procedures.md`) on GitHub in the browser; a documentation site will take its place later.
+  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide, *Writing procedures* (`site/src/content/docs/guides/writing-procedures.md`), on GitHub in the browser; once the documentation site is published, its page takes that place.
 
 ### Schedule in words
 
@@ -171,7 +171,7 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 
 1. "New procedure" asks for a name, for example "Weekly backup".
 2. It suggests an `id`, here `weekly-backup`: the name's letters without accents, in lowercase, with `-` for the rest ("Günlük yedek" gives `gunluk-yedek`). The id follows the name until the user writes one of their own. It is checked as it is typed, with the CLI's rule and against the ids and file names of the procedures; "Create" stays off while the name is empty or the id cannot be used.
-3. The app runs `thymbra --workspace <folder> new <id> --title <name>`. The file is created from the guiding template (`docs/guides/writing-procedures.md`) with the name as its `# ` heading, and the daemon reloads its procedures. The CLI's refusal shows in the dialog.
+3. The app runs `thymbra --workspace <folder> new <id> --title <name>`. The file is created from the guiding template (*Writing procedures*) with the name as its `# ` heading, and the daemon reloads its procedures. The CLI's refusal shows in the dialog.
 4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`), and shows the new procedure.
 
 The file exists before the user writes in it. A template left as it is stays a valid, manual-only procedure; it never runs on its own.

@@ -9,7 +9,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | Command | Purpose |
 | --- | --- |
 | `init [dir]` | Create a workspace layout |
-| `new <id> [--title <title>]` | Create a procedure file (the only engine write to `procedures/`). The template is valid as it is: one human step, the common frontmatter fields as YAML comments, and example steps inside an HTML comment (`docs/guides/writing-procedures.md`). `--title` is its `# ` heading, as written (one line, not empty); without it, the title comes from the id (`water-plants` gives "Water plants") |
+| `new <id> [--title <title>]` | Create a procedure file (the only engine write to `procedures/`). The template is valid as it is: one human step, the common frontmatter fields as YAML comments, and example steps inside an HTML comment (the site's *Writing procedures*, `site/src/content/docs/guides/writing-procedures.md`). `--title` is its `# ` heading, as written (one line, not empty); without it, the title comes from the id (`water-plants` gives "Water plants") |
 | `validate [path]` | Validate procedures; exit non-zero on errors |
 | `list` | List procedures with state (`ok`, `invalid` — schedule paused, `needs_approval`) and next run |
 | `run <procedure> [--input k=v]` | Start a manual run |
