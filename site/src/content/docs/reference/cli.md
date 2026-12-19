@@ -22,7 +22,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted step that is not idempotent |
 | `cancel <run>` | Cancel a run |
 | `secret set <name> \| list \| rm <name>` | Manage secrets; values are never printed (*Secrets*) |
-| `plugin add <folder> [--trust] \| list \| trust <id>` | Install a plugin from a local folder, list plugins with their trust, trust one (*Plugins*) |
+| `plugin add <folder> [--trust \| --dry-run] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (*Plugins*) |
 | `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
 | `migrate` | Upgrade the run log schema after a backup |
@@ -100,7 +100,10 @@ Secret values are in the OS keychain; the user config folder keeps their names. 
 
 - `plugin add <folder>` copies a local folder to `plugins/<id>/`, with the `id` from its `thymbra-plugin.toml`, which must be valid. It refuses when `plugins/<id>/` exists (remove it to install again). Then it shows the security warning and trusts the plugin with `--trust`, or after `y` to its question in a terminal; otherwise the plugin is installed untrusted.
 - `plugin list` prints each installed plugin's `id`, `version` and trust: `trusted`, `not trusted`, `changed since trusted`, or `cannot be used: <why>`. Then the built-in plugins.
+- `plugin add <folder> --dry-run` makes the same checks and shows what would be installed, the secrets it asks for and the warning, without copying anything. `--json` prints that as JSON.
 - `plugin trust <id>` shows the warning and trusts the plugin's folder as it is now. It does not ask: running it is the answer. Steps of open runs that wait for the plugin continue at once.
+- `plugin untrust <id>` takes back the trust in the folder as it is now, in every workspace. A step attempt running now finishes; the next ones wait. When the folder as it is now is not trusted, nothing changes.
+- `plugin rm <id>` deletes `plugins/<id>/`. It lists the procedures that use the plugin and asks in a terminal; `--yes` does not ask, and without a terminal it refuses without `--yes`. Its trust stays.
 - The warning says that the plugin is not sandboxed, runs with your permissions, and is held to a procedure's capabilities only where its manifest maps them onto launch arguments.
 - `thymbra approve <run> <step>` runs one attempt of a plugin that is not trusted, without trusting it; `thymbra reject <run> <step>` fails the step.
 

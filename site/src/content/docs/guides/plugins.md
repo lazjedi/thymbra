@@ -110,7 +110,7 @@ The manifest's keys are in [Workspace and settings](/thymbra/reference/workspace
 thymbra plugin add ./weather-plugin
 ```
 
-This copies the folder to `plugins/<id>/`, with the `id` from its manifest, shows a security warning and asks whether to trust it. `--trust` answers yes.
+This copies the folder to `plugins/<id>/`, with the `id` from its manifest, shows a security warning and asks whether to trust it. `--trust` answers yes. `--dry-run` shows what would be installed and copies nothing.
 
 ```sh
 thymbra plugin list
@@ -129,3 +129,19 @@ thymbra plugin trust weather
 - **Trust is for the folder as it is now.** It is tied to the plugin's id, version and a hash of every file in its folder. Changing any file, the manifest too, needs trust again.
 - **Until then, its steps wait.** `thymbra plugin trust` lets every waiting step go on; `thymbra approve <run> <step>` runs one attempt only; `thymbra reject <run> <step>` fails the step.
 - Trust is kept in your [user config folder](/thymbra/reference/workspace/#user-settings), not in the workspace, so a plugin that arrives through sync or git is not trusted on its own.
+
+## Stop trusting or remove a plugin
+
+```sh
+thymbra plugin untrust weather
+```
+
+takes back the trust in the folder as it is now. A step running now finishes; the next attempts wait until you trust it again. Trust belongs to the files, so the same files in another workspace are no longer trusted either.
+
+```sh
+thymbra plugin rm weather
+```
+
+deletes `plugins/weather/`. It first lists the procedures that use the plugin, which become invalid, and those that name it only for an agent's calls, then asks; `--yes` does not ask. Its trust stays: installing the same files again needs no new trust.
+
+The desktop app does all of this on its [Plugins page](/thymbra/guides/desktop-app/#plugins).

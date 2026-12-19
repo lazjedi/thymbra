@@ -70,3 +70,5 @@ Status: Accepted
 - yeşil: çalışan bir run var.
 
 Sayılar simgenin ipucunda yazar. "Keep running in the tray" ayarı üst çubuktaki ayarlar menüsündedir. İlk kapanışta bir diyalog bunu bir kez söyler. "New procedure" girilen adı başlık olarak yazar (`thymbra new <id> --title <ad>`).
+
+**Uygulama notu (2026-12-19, Plugins sayfası).** Ayarlar menüsündeki "Plugins…" ana alanda bir sayfa açar (`docs/spec/ui.md`, *Plugins*). Veriyi daemon'ın `GET /plugins` okumasından alır. Kurma, güvenme, güveni geri alma ve silme işleri yine paketlenen CLI'dan geçer: `thymbra plugin add | trust | untrust | rm`. Arayüzün yazma işleri bu yüzden ikiden fazla olur, ama hepsi CLI'nın komutlarıdır ve arayüz hiçbir dosyaya kendisi yazmaz. Bir plugin'in güvenini bekleyen adımda "Review plugin" düğmesi o plugin'in kartını açar.
