@@ -3,23 +3,29 @@
 //! The daemon and a CLI without a daemon call the same functions, so both
 //! print the same.
 
+use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::Serialize;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::diagnostics::Diagnostic;
 use thymbra_core::interp::{Reference, Template};
-use thymbra_core::procedure::{Procedure, Step};
+use thymbra_core::plugins::manifest::{self, Manifest};
+use thymbra_core::plugins::trust::TrustStatus;
+use thymbra_core::procedure::{BUILTIN_PLUGINS, Executor, Procedure, Step};
 use thymbra_core::run::{self, RunStatus, StepState, StepStatus};
 use thymbra_core::runlog::store::{self, RunScan};
-use thymbra_core::runlog::{Event, EventRecord, OccurrenceSkipReason, sidecar_dir};
+use thymbra_core::runlog::{
+    ApprovalSubject, Event, EventRecord, OccurrenceSkipReason, sidecar_dir,
+};
 use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
-use thymbra_core::workspace::{Workspace, WorkspaceError};
+use thymbra_core::workspace::{PLUGINS_DIR, Workspace, WorkspaceError};
 
 use crate::protocol::{
-    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, MissedInfo,
+    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, ManifestInfo, MissedInfo,
+    PassedCapabilities, PluginInfo, PluginList, PluginSecret, PluginUse, PluginWait,
     ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary,
     StepDefinition, StepInfo, StepOutline, WaitingInfo,
 };
@@ -192,6 +198,140 @@ pub fn parse_status(s: &str) -> Option<RunStatus> {
     ]
     .into_iter()
     .find(|st| st.as_str() == s)
+}
+
+/// The workspace's external plugins (ADR-014): each one's trust, what its
+/// manifest says, the procedures that name it and the steps that wait for
+/// it, for the UI's plugins page.
+pub fn plugins(ws: &Workspace, approvals: &ApprovalStore) -> Result<PluginList, WorkspaceError> {
+    let trust = approvals.plugin_trust();
+    let dir = ws.plugins_dir();
+    let have = secret_names(approvals);
+    let set = ws.load_procedures()?;
+    let waits = plugin_waits(ws);
+    let plugins = ws
+        .installed_plugins()
+        .into_iter()
+        .filter(|id| !BUILTIN_PLUGINS.contains(&id.as_str()))
+        .map(|id| {
+            let (trust, problem) = match trust.status(&dir, &id) {
+                TrustStatus::Trusted => ("trusted", None),
+                TrustStatus::New => ("not_trusted", None),
+                TrustStatus::Changed => ("changed", None),
+                TrustStatus::Broken(e) => ("broken", Some(e)),
+            };
+            let manifest = manifest::load(&dir, &id)
+                .ok()
+                .map(|p| manifest_info(&p.manifest, &have));
+            let used_by = set
+                .entries
+                .iter()
+                .filter_map(|e| Some((e, e.parsed.procedure.as_ref()?)))
+                .filter_map(|(e, p)| plugin_use(&e.path, p, &id))
+                .collect();
+            let waiting = waits
+                .iter()
+                .filter(|(p, _)| *p == id)
+                .map(|(_, w)| w.clone())
+                .collect();
+            PluginInfo {
+                path: PathBuf::from(PLUGINS_DIR).join(&id),
+                id,
+                trust: trust.into(),
+                problem,
+                manifest,
+                used_by,
+                waiting,
+            }
+        })
+        .collect();
+    Ok(PluginList {
+        plugins,
+        built_in: BUILTIN_PLUGINS.iter().map(|s| s.to_string()).collect(),
+    })
+}
+
+/// What `m` asks for; `have` are the names of the user's secrets.
+pub fn manifest_info(m: &Manifest, have: &BTreeSet<String>) -> ManifestInfo {
+    ManifestInfo {
+        version: m.version.clone(),
+        command: m.command.clone(),
+        secrets: m
+            .secrets
+            .iter()
+            .map(|name| PluginSecret {
+                name: name.clone(),
+                env: m.secret_env.get(name).cloned(),
+                set: have.contains(name),
+            })
+            .collect(),
+        passes: PassedCapabilities {
+            read: m.capabilities.read_args.clone(),
+            write: m.capabilities.write_args.clone(),
+            hosts: m.capabilities.hosts_args.clone(),
+        },
+    }
+}
+
+/// The names of the user's secrets; none when they cannot be read.
+pub fn secret_names(approvals: &ApprovalStore) -> BTreeSet<String> {
+    approvals
+        .secrets()
+        .list()
+        .map(|l| l.into_iter().map(|s| s.name).collect())
+        .unwrap_or_default()
+}
+
+/// How procedure `p` names plugin `id`: by its steps, or only in its
+/// `capabilities.plugins`. `None`: it does not.
+fn plugin_use(path: &Path, p: &Procedure, id: &str) -> Option<PluginUse> {
+    let steps: Vec<String> = p
+        .steps
+        .iter()
+        .filter(|s| matches!(&s.executor, Executor::Plugin(x) if x == id))
+        .map(|s| s.id.clone())
+        .collect();
+    (!steps.is_empty() || p.capabilities.plugins.iter().any(|x| x == id)).then(|| PluginUse {
+        id: p.id.clone(),
+        title: p.title.clone(),
+        path: path.to_path_buf(),
+        steps,
+    })
+}
+
+/// The steps of open runs that wait for their plugin's trust, with the
+/// plugin's id, as the run's snapshot names it.
+fn plugin_waits(ws: &Workspace) -> Vec<(String, PluginWait)> {
+    let mut out = Vec::new();
+    for run in scan(ws, None).runs {
+        let Ok((procedure, state)) = views::run_state(&run) else {
+            continue;
+        };
+        for w in views::waiting(&procedure, &state) {
+            let Some(step) = w.step.filter(|_| w.what == Some(ApprovalSubject::Plugin)) else {
+                continue;
+            };
+            let Some(Executor::Plugin(id)) = procedure
+                .steps
+                .iter()
+                .find(|s| s.id == step)
+                .map(|s| &s.executor)
+            else {
+                continue;
+            };
+            out.push((
+                id.clone(),
+                PluginWait {
+                    run_id: run.log.header.run_id,
+                    procedure_id: procedure.id.clone(),
+                    step,
+                    title: w.title,
+                    since: w.since,
+                },
+            ));
+        }
+    }
+    out
 }
 
 fn scan(ws: &Workspace, procedure: Option<&str>) -> RunScan {

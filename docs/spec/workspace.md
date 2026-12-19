@@ -115,7 +115,7 @@ The same folder holds files that must not live in the workspace, so that whoever
   trusted_at = "2026-12-15T09:00:00Z"
   ```
 
-  A plugin is trusted when a record has its `id`, `version` and current folder hash. The records are not tied to a workspace: the same folder is trusted in every workspace. A file that cannot be read trusts nothing and is never overwritten.
+  A plugin is trusted when a record has its `id`, `version` and current folder hash. The records are not tied to a workspace: the same folder is trusted in every workspace. `thymbra plugin untrust` removes the one record of the folder as it is now; `thymbra plugin rm` keeps the records. A file that cannot be read trusts nothing and is never overwritten.
 
   The folder hash is `sha256:` + the SHA-256 of one line per file under `plugins/<id>/`, at any depth, sorted by path (`/` between folders): `f`, the path and the hex SHA-256 of the file, separated by a NUL byte and ended by `\n`. A link is not followed: its line is `l`, its path and its target. Empty folders do not count. Any changed, added or removed file, the manifest too, changes the hash.
 - `secrets.toml` (mode `0600`) — the names of the user's secrets, where each value is and when it was set (ADR-008). The OS keychain cannot list its entries, so the names are kept here; the values are in the keychain (service `thymbra`, account = the secret's name). Only when there is no keychain is the value here too. Format:

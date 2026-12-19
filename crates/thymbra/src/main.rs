@@ -118,7 +118,7 @@ enum Cmd {
         #[command(subcommand)]
         action: SecretCmd,
     },
-    /// Install, list and trust external plugins
+    /// Install, list, trust and remove external plugins
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,
@@ -149,13 +149,28 @@ enum PluginCmd {
         /// A folder with a thymbra-plugin.toml
         path: PathBuf,
         /// Trust it at once, without asking
-        #[arg(long)]
+        #[arg(long, conflicts_with = "dry_run")]
         trust: bool,
+        /// Check the folder and show what would be installed; copy nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// With --dry-run: print it as JSON
+        #[arg(long, requires = "dry_run")]
+        json: bool,
     },
     /// List the plugins in plugins/ and whether they are trusted
     List,
     /// Trust a plugin as its folder is now; steps waiting for it continue
     Trust { id: String },
+    /// Take back trust in a plugin as its folder is now; its steps wait again
+    Untrust { id: String },
+    /// Remove plugins/<id>/; procedures with its steps become invalid
+    Rm {
+        id: String,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -361,9 +376,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::ApproveProcedure { id } => approve_procedure(&ws, &id).await?,
         Cmd::Plugin { action } => match action {
-            PluginCmd::Add { path, trust } => plugin::add(&ws, &path, trust).await?,
+            PluginCmd::Add {
+                path,
+                dry_run: true,
+                json,
+                ..
+            } => print!("{}", plugin::check(&ws, &path, json)?),
+            PluginCmd::Add { path, trust, .. } => plugin::add(&ws, &path, trust).await?,
             PluginCmd::List => print!("{}", plugin::list(&ws)?),
             PluginCmd::Trust { id } => plugin::trust(&ws, &id).await?,
+            PluginCmd::Untrust { id } => plugin::untrust(&ws, &id)?,
+            PluginCmd::Rm { id, yes } => plugin::remove(&ws, &id, yes).await?,
         },
         Cmd::Mcp => serve_mcp(ws).await?,
         Cmd::Daemon { action } => return daemon_command(ws, action).await,

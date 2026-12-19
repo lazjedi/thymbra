@@ -1,0 +1,54 @@
+/* The plugins page and its dialogs (docs/spec/ui.md, Plugins). A card opens
+   like a run's step: `.head`, `.panel` and `.chev` come from run.css. */
+
+.plugins .lede { margin: 10px 0 0; max-width: 68ch; color: var(--md-sys-color-on-surface-variant); }
+.plugin-list { list-style: none; margin: 24px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.plugin { border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
+.plugin .head { grid-template-columns: 40px minmax(0, 1fr) 24px; padding-left: 12px; }
+.plugin .p-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.plugin[data-trust="not_trusted"] .p-icon, .plugin[data-trust="changed"] .p-icon { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.plugin[data-trust="broken"] .p-icon { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.plugin .meta { flex-wrap: wrap; }
+.plugin .meta .mono { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 11.5px; }
+.plugin .waits { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--tb-color-on-attention-container); }
+.plugin .waits .icon { font-size: 14px; }
+.plugin.open .chev { transform: rotate(180deg); }
+.plugin.open .panel { grid-template-rows: 1fr; }
+.plugin .panel-in { gap: 14px; padding: 4px 16px 16px 64px; }
+.plugin .btn-row { align-items: center; margin-top: 4px; }
+
+/* Trust and a secret's value: a small tonal badge. */
+.badge-chip { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.badge-chip .icon { font-size: 14px; }
+.badge-chip.ok { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
+.badge-chip.wait { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.badge-chip.error { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+
+.hint.wait { padding: 10px 12px; border-radius: var(--md-sys-shape-corner-medium); background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
+.hint.error { padding: 10px 12px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); overflow-wrap: anywhere; }
+
+ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.kv .cap { display: inline-block; min-width: 48px; margin-right: 8px; color: var(--md-sys-color-on-surface-variant); }
+.p-sec h3 { margin: 0 0 4px; font-size: 13px; line-height: 20px; font-weight: 650; color: var(--md-sys-color-on-surface-variant); }
+.p-sec .rows { display: flex; flex-direction: column; margin: 0 -12px; }
+.p-sec .row-btn { padding: 8px 12px; }
+.p-sec > p { margin: 0; font-size: 13px; }
+.plugins .chips { margin-top: 4px; }
+
+/* The dialogs: a manifest and a list of procedures can be long. */
+.dialog-body { display: flex; flex-direction: column; gap: 14px; max-height: 60vh; overflow: auto; }
+.dialog-body > p { margin: 0; }
+.dialog-body .uses { padding-left: 26px; font-size: 13px; }
+dialog .dialog-body ul.uses { margin-top: -6px; }
+.dialog-body .field.bool { margin-top: 4px; }
+.dialog-body .field.bool label { flex-direction: column; gap: 2px; }
+.dialog-body .field.bool .muted { font-size: 12px; }
+
+@media (max-width: 760px) {
+  .plugin .panel-in { padding-left: 16px; }
+}
+
+dialog ul.plain { margin: 0; padding: 0; }
+dialog ul.plain li { margin: 0; }
+dialog .kv dd { color: var(--md-sys-color-on-surface); }
+dialog h2 code, .plugins h1 code { font-size: .85em; }

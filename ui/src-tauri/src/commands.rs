@@ -7,11 +7,12 @@
 //! The commands are `async`, so they run off the main thread; blocking work
 //! (files, the CLI, the folder dialog) goes to `spawn_blocking`.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
+use serde_json::Value;
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -336,6 +337,80 @@ pub async fn new_procedure(
         Ok(Path::new("procedures").join(format!("{id}.md")))
     })
     .await
+}
+
+/// `thymbra --workspace <folder> plugin <args>`, for the plugins page
+/// (`docs/spec/ui.md`, *Plugins*). Returns what the CLI printed.
+async fn plugin_cli(state: &AppState, args: Vec<OsString>) -> Result<String, String> {
+    let ws = state.workspace()?;
+    blocking(move || {
+        let cli = cli::find()?;
+        let mut all: Vec<&OsStr> = vec![
+            OsStr::new("--workspace"),
+            ws.as_os_str(),
+            OsStr::new("plugin"),
+        ];
+        all.extend(args.iter().map(OsString::as_os_str));
+        let out = cli::run(&cli, &all).map_err(|e| format!("cannot run {}: {e}", cli.display()))?;
+        if out.ok {
+            Ok(out.stdout)
+        } else {
+            Err(out.error())
+        }
+    })
+    .await
+}
+
+/// What installing the plugin in `folder` would install, without copying
+/// anything: `plugin add <folder> --dry-run --json`, as `{"id", "manifest"}`.
+#[tauri::command]
+pub async fn plugin_check(folder: PathBuf, state: State<'_, AppState>) -> Result<Value, String> {
+    let args = vec![
+        "add".into(),
+        folder.into_os_string(),
+        "--dry-run".into(),
+        "--json".into(),
+    ];
+    let out = plugin_cli(&state, args).await?;
+    serde_json::from_str(&out).map_err(|e| format!("the CLI's answer is not JSON: {e}"))
+}
+
+/// `plugin add <folder>`, with `--trust` when "Trust it now" is on.
+#[tauri::command]
+pub async fn plugin_add(
+    folder: PathBuf,
+    trust: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut args = vec!["add".into(), folder.into_os_string()];
+    if trust {
+        args.push("--trust".into());
+    }
+    plugin_cli(&state, args).await.map(drop)
+}
+
+/// `plugin trust <id>`: steps waiting for it continue.
+#[tauri::command]
+pub async fn plugin_trust(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    plugin_cli(&state, vec!["trust".into(), id.into()])
+        .await
+        .map(drop)
+}
+
+/// `plugin untrust <id>`: its next attempts wait again.
+#[tauri::command]
+pub async fn plugin_untrust(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    plugin_cli(&state, vec!["untrust".into(), id.into()])
+        .await
+        .map(drop)
+}
+
+/// `plugin rm <id> --yes`: the app has asked already.
+#[tauri::command]
+pub async fn plugin_remove(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    plugin_cli(&state, vec!["rm".into(), id.into(), "--yes".into()])
+        .await
+        .map(drop)
 }
 
 /// Opens the guide to writing procedures in the browser.

@@ -26,7 +26,7 @@ cargo tauri dev --no-dev-server -- -- /path/to/workspace
 
 The app opens one workspace at a time; the chip in the top bar switches between recent ones and **Open folder…**. A folder that is not a workspace yet offers **Create workspace here**, which runs `thymbra init`.
 
-When the workspace's daemon is not running, the app starts it. If the connection is lost, a bar says so and tries again, with **Retry now** and **Start daemon**.
+When the workspace's daemon is not running, the app starts it, also when a daemon that crashed or was stopped by a restart left its `daemon.json` behind. If the connection is lost, a bar says so and tries again, with **Retry now** and **Start daemon**.
 
 ## The window
 
@@ -40,7 +40,7 @@ The run view shows the run's state, trigger, when it was due and how far it is, 
 
 - running, waiting and failed steps are open, finished ones close on their own;
 - each step shows its description with the values known so far, and its live output;
-- a waiting step has its buttons in its row: a choice, **Approve** or **Reject**, **Retry**, **Mark done**, **Cancel run**;
+- a waiting step has its buttons in its row: a choice, **Approve** or **Reject**, **Retry**, **Mark done**, **Cancel run**; a step whose plugin is not trusted has **Review plugin**, which opens it on the Plugins page, and **Allow once**;
 - before an `approval: before` gate you see what will run, with the values filled in and, faded, the text as written;
 - an agent step shows its plan, each call it made, and its progress.
 
@@ -53,6 +53,16 @@ The procedure view shows its file, schedule, next run and inputs, an outline of 
 - **Errors** are listed with their line, in a red banner that says the schedule is paused.
 - **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover.
 - **Run now**: with inputs, a dialog asks for them first.
+
+## Plugins
+
+**Plugins…** in the gear menu opens the workspace's [plugins](/thymbra/guides/plugins/). Each is a card: a plugin that is not trusted, changed, broken or waited for starts open. A card shows its manifest (command, folder, secrets set or not, how `read`, `write` and `hosts` are passed on), the steps waiting for it and the procedures that use it; a click opens them.
+
+- **Install plugin…** asks for a folder, shows what its manifest says and the security warning, and installs it. **Trust it now** is off at first.
+- **Trust**, **Stop trusting** and **Remove** ask first. Removing lists the procedures that become invalid.
+- The built-in plugins are listed at the end; they are always trusted.
+
+The app does these through the `thymbra plugin` commands, so a terminal gives the same result.
 
 ## New procedure
 
@@ -78,7 +88,7 @@ The daemon sends OS notifications, not the app, so they come also when the app i
 
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray** and **Plugins…**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 

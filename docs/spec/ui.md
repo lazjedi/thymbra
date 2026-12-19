@@ -6,7 +6,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
 - It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
-- It writes files in two cases only, both through the bundled CLI: `thymbra init` (*Workspace*) and `thymbra new` (*New procedure*).
+- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*) and `thymbra plugin add | trust | untrust | rm` (*Plugins*).
 - Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
 
 ## Code layout
@@ -120,7 +120,7 @@ Other shapes show the expression: a month field, both day fields (cron's "either
 | `needs_approval`, `what: plan_extension` | "Approve", "Reject", with the `extension` | `…/approve`, `…/reject` |
 | `needs_approval`, `what: before` | "Approve", "Reject", with what will run: the values filled in (`filled`), and under a value that came from `${{ … }}`, faded, the text as written. A secret shows its name, never its value. | `…/approve`, `…/reject` |
 | `needs_approval`, `what: after` | "Approve", "Reject", with the outputs under review | `…/approve`, `…/reject` |
-| `needs_approval`, `what: plugin` | "Allow once", "Reject", and how to trust the plugin (`thymbra plugin trust <id>`) | `…/approve`, `…/reject` |
+| `needs_approval`, `what: plugin` | "Review plugin" opens the plugin's card on *Plugins*, open; "Allow once", "Reject" | `…/approve`, `…/reject` |
 | `needs_approval`, `what: procedure` | "Review procedure" opens the procedure approval | `POST /procedures/{id}/approve` |
 | `interrupted` | "Retry", "Mark done", "Cancel run" | `POST …/steps/{step}/resolve` |
 | `needs_agent` | None; a hint that an agent connected through `thymbra mcp` can claim it | — |
@@ -147,14 +147,14 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 ## Daemon
 
 - **On open.**
-  - If the workspace has no `daemon.json`, the app runs `thymbra --workspace <folder> daemon start`. The CLI starts the daemon in the background, as it always does (ADR-017), and returns once the daemon answers, after at most 10 s. On Windows the CLI runs without a console window.
+  - If the workspace has no `daemon.json`, or nothing answers at its `http` address (a daemon that crashed or was killed, for example at a restart, left its file behind), the app runs `thymbra --workspace <folder> daemon start`. The CLI checks whether a daemon really runs and leaves a running one alone. The CLI starts the daemon in the background, as it always does (ADR-017), and returns once the daemon answers, after at most 10 s. On Windows the CLI runs without a console window.
   - A daemon started at login (`thymbra daemon install`) is used as it is.
 - **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore runs the CLI, and so the daemon, with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails or takes more than 5 s.
 - **Lost connection.**
   - The live stream ends, fails, or sends nothing for 45 s; the daemon's keep-alive comes every 15 s.
   - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
-  - If `daemon.json` is gone, the daemon stopped, and the app starts it once.
-  - While it is not connected, the bar shows the error with "Retry now" and "Start daemon". "Start daemon" also helps when a daemon that crashed left its `daemon.json` behind.
+  - If `daemon.json` is gone, or nothing answers at its address, the daemon stopped, and the app starts it once. A daemon that answers with an error (a wrong token) is not started again.
+  - While it is not connected, the bar shows the error with "Retry now" and "Start daemon".
 - **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"). The app still connects.
 
 ## Workspace
@@ -177,6 +177,26 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 The file exists before the user writes in it. A template left as it is stays a valid, manual-only procedure; it never runs on its own.
 
 "Open in editor" also uses the default app for `.md`.
+
+## Plugins
+
+A page in the main area, opened with "Plugins…" in the settings menu (*App settings*) or with "Review plugin" on a step that waits for its plugin's trust.
+
+- **Data.** `GET /plugins` (`docs/spec/interfaces.md`, *What the answers hold*). The page reads it when it opens, when the window gets focus (a terminal may have changed a plugin), after each of its changes, and after a `procedures` event, since who uses a plugin comes from the procedures. Steps that start or stop waiting show at the next of these.
+- **Cards.** One per external plugin, in id order, each opening like a run's step. A plugin that is not trusted, changed, broken or waited for starts open; the others closed, and a card the user opened or closed stays so while the workspace is open. The head shows the id, the version, the trust as a badge (Trusted, Not trusted, Changed, Broken) and how many steps wait. Open, it shows:
+  - for a plugin that is not trusted or changed, what that means for its steps; for a broken one, why it cannot be used;
+  - the manifest: version, command, folder, secrets (each with its environment variable and whether it is set, never a value) and how `read`, `write` and `hosts` are passed on; a note names those not passed on, as the server is not held to them;
+  - "Waiting for it": the steps of open runs that wait for its trust; a click opens the run at that step;
+  - "Used by": the procedures that name it, with their steps, or "Agent calls only"; a click opens the procedure;
+  - "Trust" (not trusted or changed), "Stop trusting" (trusted), "Open folder" (the OS's file manager) and "Remove".
+- **Built in.** `shell`, `http`, `notify`, `git`, always there and always trusted.
+- **No plugins.** A card says how to install one, with "Install plugin…".
+- **Changes.** Each asks in a dialog, runs the CLI (`thymbra --workspace <folder> plugin …`) and shows its refusal in the dialog:
+  - "Install plugin…": the OS's folder picker, then `plugin add <folder> --dry-run --json`, whose refusal (no valid manifest, already installed) shows in a snackbar. The dialog shows the manifest, the warning of `thymbra plugin trust` and "Trust it now", a switch that is off at first; "Install" runs `plugin add <folder>`, with `--trust` when the switch is on. The new plugin's card opens.
+  - "Trust": the warning, and that the steps waiting for it go on; then `plugin trust <id>`.
+  - "Stop trusting": steps that use it wait from their next attempt, a step running now finishes, and the same files are no longer trusted in other workspaces either; then `plugin untrust <id>`.
+  - "Remove": the procedures that become invalid and those whose agents lose their calls to it, and that its trust stays; then `plugin rm <id> --yes`, the danger button.
+- The page lists no server's tools; `thymbra mcp`'s `list_plugin_tools` is for agents.
 
 ## Tray
 
@@ -212,7 +232,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -225,7 +245,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.

@@ -67,6 +67,11 @@ fn main() {
             commands::set_tray,
             commands::set_close_to_tray,
             commands::hide_to_tray,
+            commands::plugin_check,
+            commands::plugin_add,
+            commands::plugin_trust,
+            commands::plugin_untrust,
+            commands::plugin_remove,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");

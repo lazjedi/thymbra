@@ -54,6 +54,23 @@ test("a daemon that is not running is started once, then connected", async () =>
   assert.deepEqual(log, ["connection", "startDaemon", "connection", "status"]);
 });
 
+test("a daemon.json left behind by a daemon that is gone: started once, then connected", async () => {
+  const gone = Object.assign(new Error("Failed to fetch"), { status: 0 });
+  const { log, seen } = await harness(
+    { connection: [conn, conn], status: [gone, status], startDaemon: [undefined], live: [new Promise(() => {})] },
+    3,
+  );
+  assert.deepEqual(seen, ["connecting", "starting", "connected"]);
+  assert.deepEqual(log, ["connection", "status", "startDaemon", "connection", "status"]);
+});
+
+test("a daemon that answers with an error is not started again", async () => {
+  const refused = Object.assign(new Error("wrong token"), { status: 401 });
+  const { log, seen } = await harness({ connection: [conn, conn], status: [refused, refused] }, 3);
+  assert.deepEqual(seen, ["connecting", "retrying 1000 first", "retrying 2000 first"]);
+  assert.deepEqual(log, ["connection", "status", "connection", "status"]);
+});
+
 test("after a failed start the app does not start it again by itself", async () => {
   const { log, seen } = await harness(
     { connection: [noDaemon, noDaemon, noDaemon], startDaemon: ["refused"].map((m) => new Error(m)) },

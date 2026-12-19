@@ -580,6 +580,9 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
         Call::GetRun { run } => read::run(&ws, &run)
             .map(|v| to_value(&v))
             .map_err(Failure::from),
+        Call::ListPlugins => read::plugins(&ws, &approvals)
+            .map(|v| to_value(&v))
+            .map_err(|e| Failure::new(Internal, e.to_string())),
         other => Err(Failure::new(
             Internal,
             format!("`{other:?}` is not a read-only request"),

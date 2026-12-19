@@ -1,6 +1,6 @@
 // @ts-check
 // Keeping a connection to the workspace's daemon (docs/spec/ui.md, Daemon):
-// read where it listens, start it once if it is not running, follow the live
+// read where it listens, start it once if it is not running or does not answer there, follow the live
 // stream, and try again after 1, 2, 4, 8, then every 15 s when it is lost.
 // No DOM here: the app passes in what touches the outside, so tests can too.
 
@@ -41,6 +41,15 @@ export function retryDelay(attempt) {
 /** @param {unknown} e */
 function problemKind(e) {
   return typeof e === "object" && e !== null && "kind" in e ? String(e.kind) : "";
+}
+
+/**
+ * Nothing answered at the address in `daemon.json`, as an `HttpError` with
+ * status 0 says: a daemon that crashed or was killed left its file behind.
+ * @param {unknown} e
+ */
+function noAnswer(e) {
+  return typeof e === "object" && e !== null && "status" in e && e.status === 0;
 }
 
 /** @param {unknown} e */
@@ -132,7 +141,9 @@ export class Link {
         deps.onChange({ state: "connected", conn, status });
       } catch (e) {
         if (signal.aborted) return;
-        if (problemKind(e) === "no_daemon" && !startedOnce) {
+        // No daemon, or none at its file's address: start it. The CLI checks
+        // whether one really runs, and leaves a running one alone.
+        if ((problemKind(e) === "no_daemon" || noAnswer(e)) && !startedOnce) {
           this.startNext = true;
           continue;
         }

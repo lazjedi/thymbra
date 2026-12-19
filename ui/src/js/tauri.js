@@ -45,6 +45,27 @@ export const setTheme = (theme) => invoke("set_theme", { theme });
  */
 export const newProcedure = (id, title) => invoke("new_procedure", { id, title });
 
+// The plugins page's changes (docs/spec/ui.md, Plugins): `thymbra plugin …`.
+
+/**
+ * What installing the plugin in `folder` would install; nothing is copied.
+ * @param {string} folder
+ * @returns {Promise<PluginCheck>}
+ */
+export const pluginCheck = (folder) => invoke("plugin_check", { folder });
+
+/** `plugin add <folder> [--trust]`. @param {string} folder @param {boolean} trust @returns {Promise<void>} */
+export const pluginAdd = (folder, trust) => invoke("plugin_add", { folder, trust });
+
+/** @param {string} id @returns {Promise<void>} */
+export const pluginTrust = (id) => invoke("plugin_trust", { id });
+
+/** @param {string} id @returns {Promise<void>} */
+export const pluginUntrust = (id) => invoke("plugin_untrust", { id });
+
+/** `plugin rm <id> --yes`: the app asked already. @param {string} id @returns {Promise<void>} */
+export const pluginRemove = (id) => invoke("plugin_remove", { id });
+
 /** The guide to writing procedures, in the browser. @returns {Promise<void>} */
 export const openGuide = () => invoke("open_guide");
 
