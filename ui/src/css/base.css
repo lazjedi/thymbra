@@ -36,7 +36,31 @@ code, .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, C
 .brand { display: flex; align-items: center; gap: 10px; margin-right: 8px; font-weight: 650; font-size: 19px; letter-spacing: 0; font-variation-settings: "wdth" 108; }
 .brand svg { width: 30px; height: 30px; flex: none; }
 .spacer { flex: 1; }
-.sidebar { overflow-y: auto; padding: 0 12px 24px; }
+.sidebar {
+  --side-bg: var(--md-sys-color-surface-container); --pad-top: 0px; --pad-bottom: 24px;
+  overflow-y: auto; padding: var(--pad-top) 12px var(--pad-bottom);
+}
+/*
+  A blurred fog at the sidebar's top and bottom while it can scroll that way
+  (`fog-top`, `fog-bottom`, set by js/views/sidebar.js). Each is a sticky
+  strip over the list: it blurs what is under it and fades into the
+  sidebar's background towards the edge. A sticky strip stops at the
+  padding, so it moves out by as much (`--pad-top`, `--pad-bottom`).
+*/
+.sidebar::before, .sidebar::after {
+  content: ""; position: sticky; z-index: 2; display: block; height: 36px; margin: 0 -12px; pointer-events: none;
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  opacity: 0; transition: opacity var(--spring-fast-effects-dur) linear;
+}
+.sidebar::before {
+  top: calc(-1 * var(--pad-top)); margin-bottom: -36px; background: linear-gradient(var(--side-bg) 15%, transparent);
+  -webkit-mask: linear-gradient(#000 40%, transparent); mask: linear-gradient(#000 40%, transparent);
+}
+.sidebar::after {
+  bottom: calc(-1 * var(--pad-bottom)); margin-top: -36px; background: linear-gradient(transparent, var(--side-bg) 85%);
+  -webkit-mask: linear-gradient(transparent, #000 60%); mask: linear-gradient(transparent, #000 60%);
+}
+.sidebar.fog-top::before, .sidebar.fog-bottom::after { opacity: 1; }
 .detail { position: relative; background: var(--md-sys-color-surface); border-radius: var(--md-sys-shape-corner-extra-large); margin: 0 12px 12px 0; overflow-y: auto; min-width: 0; transition: background-color var(--spring-slow-effects-dur) linear; }
 .detail-inner { max-width: 900px; margin: 0 auto; padding: 28px 32px 56px; }
 .scrim, .topbar .menu-btn { display: none; }
@@ -242,8 +266,9 @@ dialog .actions { justify-content: flex-end; margin-top: 24px; }
   .topbar .menu-btn { display: grid; }
   .bars { padding: 0 8px; }
   .sidebar {
-    position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: min(320px, 88vw); padding-top: 12px;
-    background: var(--md-sys-color-surface-container-low); border-radius: 0 28px 28px 0; box-shadow: var(--elevation-3);
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: min(320px, 88vw); --pad-top: 12px;
+    --side-bg: var(--md-sys-color-surface-container-low);
+    background: var(--side-bg); border-radius: 0 28px 28px 0; box-shadow: var(--elevation-3);
     transform: translateX(-105%); visibility: hidden;
     transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial), visibility 0s linear var(--spring-default-spatial-dur);
   }

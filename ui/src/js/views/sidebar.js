@@ -31,6 +31,7 @@ export function paintSidebar(root, d) {
     ? document.activeElement.dataset.key
     : undefined;
   root.replaceChildren(needsSection(d), proceduresSection(d), runsSection(d));
+  fog(root);
   if (focused) {
     const again = root.querySelector(`[data-key="${CSS.escape(focused)}"]`);
     if (again instanceof HTMLElement) again.focus({ preventScroll: true });
@@ -168,4 +169,23 @@ export function runButton(r, cls, current, open, [l1, l2]) {
     h("span", { class: `si ${look || "file"}` }, stateIcon(look, wait) ?? icon("history")),
     h("span", { class: "txt" }, h("span", { class: "l1" }, l1), h("span", { class: "l2" }, l2)),
   );
+}
+
+/**
+ * Shows the fog at the top or bottom of `root` while it can scroll that way.
+ * @param {HTMLElement} root
+ */
+function fog(root) {
+  root.classList.toggle("fog-top", root.scrollTop > 1);
+  root.classList.toggle("fog-bottom", root.scrollTop + root.clientHeight < root.scrollHeight - 1);
+}
+
+/**
+ * Keeps the fog of `root` right as it scrolls and changes size; a new list
+ * sets it in `paintSidebar`.
+ * @param {HTMLElement} root
+ */
+export function watchFog(root) {
+  root.addEventListener("scroll", () => fog(root), { passive: true });
+  new ResizeObserver(() => fog(root)).observe(root);
 }

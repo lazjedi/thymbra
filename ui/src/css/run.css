@@ -52,12 +52,32 @@ header > .hint { margin-top: 16px; }
 .wavy.flat .w-ind { -webkit-mask: none; mask: none; top: 3px; height: 4px; border-radius: 2px; animation: none; }
 .wavy.flat.failed .w-ind { background: var(--md-sys-color-error); }
 .wavy.flat.cancelled .w-ind, .wavy.flat.skipped .w-ind { background: var(--md-sys-color-outline); }
-.wavy.ind { overflow: hidden; }
-.wavy.ind .w-ind { width: 38%; animation: wave 1.1s linear infinite, slide 2s cubic-bezier(.45, 0, .25, 1) infinite; }
-.wavy.ind .w-track { left: 0; }
+/*
+  Without progress, a piece of the wave slides through the bar like a snake.
+  `--x` is where the piece starts (`cqw`: the bar's width):
+  - the wave stays where it is on the track and the piece moves along it, as
+    the mask moves back as far as the piece moves on: every point of the body
+    follows the path of its head;
+  - the track leaves a gap of 6px on both sides of the piece, as it does
+    after the filled part of a bar with progress.
+  The piece and the track run the same animation, started together.
+*/
+@property --x { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.wavy.ind { overflow: hidden; container-type: inline-size; }
+.wavy.ind .w-ind, .wavy.ind .w-track { animation: slide 2s cubic-bezier(.45, 0, .25, 1) infinite; }
+.wavy.ind .w-ind {
+  left: var(--x); width: 38cqw;
+  -webkit-mask-position: calc(-1 * var(--x)) 0; mask-position: calc(-1 * var(--x)) 0;
+}
+.wavy.ind .w-track {
+  left: 0;
+  --gap: linear-gradient(to right, #000 calc(var(--x) - 6px), transparent 0, transparent calc(var(--x) + 38cqw + 6px), #000 0);
+  -webkit-mask: var(--gap); mask: var(--gap);
+}
 .wavy.ind .w-stop { display: none; }
-@keyframes wave { to { -webkit-mask-position: 24px 0; mask-position: 24px 0; } }
-@keyframes slide { from { left: -38%; } to { left: 100%; } }
+/* The wave flows back, from the bar's head to its start. */
+@keyframes wave { to { -webkit-mask-position: -24px 0; mask-position: -24px 0; } }
+@keyframes slide { from { --x: -38cqw; } to { --x: 100cqw; } }
 .prog-msg { margin-top: 6px; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
 
 /* ---------- Steps (CI-style vertical list) ---------- */
@@ -176,6 +196,4 @@ details.more[open] .card { margin-top: 8px; background: var(--md-sys-color-surfa
   .call { grid-template-columns: 20px minmax(0, 1fr) auto; }
   .call code { grid-column: 2 / -1; grid-row: 2; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .wavy.ind .w-ind { left: 0; }
-}
+/* Without motion the piece stays at the start (`--x` is 0). */
