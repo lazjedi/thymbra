@@ -24,8 +24,8 @@ use crate::tray::{self, Close, TrayView};
 use crate::workspace::{self, WorkspaceInfo};
 
 /// "How to write a procedure" (`docs/spec/ui.md`, *Window*): the guide's
-/// page in the repository, until the documentation site is published.
-const GUIDE_URL: &str = "https://github.com/lazjedi/thymbra/blob/main/site/src/content/docs/guides/writing-procedures.md";
+/// page on the documentation site.
+const GUIDE_URL: &str = "https://lazjedi.github.io/thymbra/guides/writing-procedures/";
 
 /// What the commands share.
 #[derive(Debug)]
