@@ -117,6 +117,7 @@ The switches run `thymbra notifications`, so a terminal gives the same result ([
 
 - **Restart daemon** stops it and the app starts it again, for example after an update, when a bar says the daemon's version differs from the app's. It asks first: a step running at that moment is interrupted ([Approvals](/thymbra/guides/approvals/#interrupted-steps)).
 - **Start the daemon at login** registers the daemon to start when you log in, so scheduled procedures run without the app. Turning it off asks first if procedures run on a schedule. Neither starts nor stops the daemon now. It is `thymbra daemon install` and `uninstall` ([Starting at login](/thymbra/reference/cli/#starting-at-login)).
+- **Log** shows the daemon's [log](/thymbra/reference/cli/#the-daemon-log) as it grows: the last 200 lines, in your local time; **Show older lines** adds more. **Keep up to** sets how large it may grow (1, 5 or 20 MB, for every workspace), **Open log file** opens it in your default app, and **Clear log** empties it, after asking.
 
 ## App settings
 

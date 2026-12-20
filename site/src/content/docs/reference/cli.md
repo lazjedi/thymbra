@@ -27,6 +27,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `plugin add <folder> [--trust \| --dry-run] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (*Plugins*) |
 | `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground; `status --json` is what the desktop app reads |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
+| `daemon log [-n N] [--json] \| --clear \| --keep <MB>` | Show the daemon's log, empty it, or set how large it may grow (*The daemon log*) |
 | `migrate` | Upgrade the run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (*MCP server*) |
 
@@ -51,10 +52,18 @@ When the daemon is not running:
 
 More:
 
-- `.thymbra/daemon.json` names the running daemon: its process id, version and where it listens. A daemon started in the background writes its output to `.thymbra/daemon.log`.
+- `.thymbra/daemon.json` names the running daemon: its process id, version and where it listens. The daemon writes its log to `.thymbra/daemon.log` (*The daemon log*).
 - `thymbra daemon stop` returns once the daemon has stopped. Steps running at that moment are interrupted, and follow the interrupted-step rule on the next start ([Approvals](/thymbra/guides/approvals/#interrupted-steps)).
 - `thymbra daemon run` exits with code 3 when another daemon already runs the workspace.
 - A CLI of another version than the daemon says so and asks you to restart the daemon; that daemon accepts only `stop`.
+
+## The daemon log
+
+The daemon writes what it does and what goes wrong to `.thymbra/daemon.log`: one line per message, its time in UTC first. A daemon in a terminal (`thymbra daemon run`) shows the lines there too.
+
+- `thymbra daemon log` prints the last 200 lines; `-n 1000` prints more. It needs no running daemon, so it also helps when the daemon does not start. `--json` prints them as JSON, for the desktop app.
+- **Size.** The log grows to at most 1 MB, then it starts a new file and keeps the older one as `daemon.log.1`; so it takes at most twice the limit on disk. `thymbra daemon log --keep 5` sets the limit to 5 MB (1 to 100), for every workspace: it is `daemon_log_mb` in your [settings](/thymbra/reference/workspace/#user-settings). A running daemon follows a change at once.
+- `thymbra daemon log --clear` empties the log and removes the older file. A running daemon goes on writing to the empty log.
 
 ## Starting at login
 

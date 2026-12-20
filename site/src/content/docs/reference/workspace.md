@@ -16,7 +16,7 @@ my-workspace/
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock`.
 - On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` (mode `0700`), named by a hash of the workspace path. On Windows a named pipe is used instead.
-- `.thymbra/daemon.json` names the running daemon and where it listens; `.thymbra/daemon.log` is the output of a daemon started in the background ([The daemon](/thymbra/reference/cli/#the-daemon)).
+- `.thymbra/daemon.json` names the running daemon and where it listens; `.thymbra/daemon.log` is the daemon's log, and `.thymbra/daemon.log.1` the older one ([The daemon](/thymbra/reference/cli/#the-daemon)).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
 ## `thymbra.toml`
@@ -87,9 +87,10 @@ Linux `~/.config/thymbra/` (or `$XDG_CONFIG_HOME/thymbra/`), macOS `~/Library/Ap
 language = "en"             # "en" | "tr"; more via locales/<lang>.json
 os_notifications = true
 notify_on = ["waiting", "failed"]   # also "succeeded", "cancelled"
+daemon_log_mb = 1                   # 1 to 100: how large .thymbra/daemon.log may grow
 ```
 
-Which events give a notification: [OS notifications](/thymbra/reference/cli/#os-notifications). `thymbra notifications` and the app's **Notifications…** page change these two keys and keep the rest of the file.
+Which events give a notification: [OS notifications](/thymbra/reference/cli/#os-notifications). `thymbra notifications` and the app's **Notifications…** page change these two keys and keep the rest of the file. `daemon_log_mb` is how large [the daemon log](/thymbra/reference/cli/#the-daemon-log) may grow, in every workspace; `thymbra daemon log --keep` and the app's **Daemon…** page change it.
 
 The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
 
