@@ -41,3 +41,9 @@ Status: Accepted
 - Secret'lar workspace'e değil kullanıcıya aittir: aynı ad her workspace'te aynı değeri verir. Procedure yine de bir secret'ı yalnızca onaylanmış `capabilities.secrets` ile alır (ADR-004).
 - Değer, adımın `secrets` listesindeki adlar için adım başlarken okunur ve o andan itibaren run'ın log'unda ve çıktı dosyalarında `***` olarak maskelenir.
 - Değer komut satırından alınmaz: terminalde gizli sorulur, değilse stdin'den okunur.
+
+**Uygulama notu (2026-12-20, uygulamanın Secrets sayfası).**
+
+- Masaüstü uygulaması değeri tek satırlık gizli bir alanda alır ve `thymbra secret set <name>` komutunun stdin'ine yazar. Değer hiçbir komut satırına girmez, daemon'dan da geçmez. Alan, diyalog kapanınca boşaltılır.
+- Uygulama değeri hiç okumaz ve göstermez. `GET /secrets` yalnızca adları, değerin nerede durduğunu, ayarlandığı anı ve bu workspace'te kimin kullandığını verir.
+- Birden çok satırlı değerler (ör. bir anahtar dosyası) terminalden ayarlanır.

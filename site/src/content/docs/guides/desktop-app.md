@@ -51,7 +51,7 @@ The run view shows the run's state, trigger, when it was due and how far it is, 
 The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs.
 
 - **Errors** are listed with their line, in a red banner that says the schedule is paused.
-- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover.
+- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**.
 - **Run now**: with inputs, a dialog asks for them first.
 
 ## Plugins
@@ -63,6 +63,10 @@ The procedure view shows its file, schedule, next run and inputs, an outline of 
 - The built-in plugins are listed at the end; they are always trusted.
 
 The app does these through the `thymbra plugin` commands, so a terminal gives the same result.
+
+## Secrets
+
+**Secrets…** in the gear menu lists your [secrets](/thymbra/guides/secrets/#in-the-app): first the names this workspace uses that are not set, then those that are, with who uses each. You can add, replace and remove them; values are never shown. A step that failed because a secret is not set has **Set `<name>`…**; run the procedure again after it.
 
 ## New procedure
 
@@ -88,7 +92,7 @@ The daemon sends OS notifications, not the app, so they come also when the app i
 
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray** and **Plugins…**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…** and **Secrets…**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 

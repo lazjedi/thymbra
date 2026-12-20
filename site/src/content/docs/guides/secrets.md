@@ -28,6 +28,17 @@ thymbra secret rm github_token
 - **Secrets belong to you, not to a workspace**: the same name has the same value in every workspace. A procedure gets only the secrets its approved capabilities name.
 - **Without a keychain**, for example Linux without a Secret Service, the value goes into `secrets.toml` in your [user config folder](/thymbra/reference/workspace/#user-settings), readable only by you, and `set` warns you.
 
+## In the app
+
+**Secrets…** in the gear menu of the [desktop app](/thymbra/guides/desktop-app/) lists your secrets; their values are never shown:
+
+- **Needed here, not set**, on top: the names the open workspace uses that have no value yet, with who uses them: procedures and their steps, plugins, the webhook. **Set…** gives one a value.
+- **Set**: every secret you have, with when it was set and who in this workspace uses it. **In a file** marks a value kept in `secrets.toml`, as there was no keychain.
+- **Add secret…** asks for a name and a value, **Replace…** for a new value. The value is one hidden line; the eye button shows it while you type. Set a value with several lines, such as a key file, with `thymbra secret set` in a terminal.
+- **Remove** asks first. It lists the steps here that fail without the secret; procedures in other workspaces may use it too.
+
+The app runs `thymbra secret set` and `rm` and hands the value to the CLI on its input, never as an argument. Wherever a secret that is not set is named, the app offers **Set…** too: on a procedure's approval card, on a plugin's card and on a step that failed with `missing_value`.
+
 ## Give a secret to a step
 
 A secret must be in the procedure's `capabilities.secrets` and in the step's own `secrets`:
