@@ -114,4 +114,4 @@ After `run_succeeded`, `run_failed`, `run_cancelled` or `run_skipped` only a `wa
 
 ## Versioning
 
-`schema` is an integer. The core reads N and N-1, writes N. Migration runs only via `thymbra migrate` after a backup. A newer schema is opened read-only with an explanatory error.
+`schema` is an integer. The core reads N and N-1, writes N. Migration runs only via `thymbra migrate` after a backup; that command comes with schema 2, as schema 1 is the only one so far. A newer schema is opened read-only with an explanatory error.

@@ -27,7 +27,6 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background); `status --json` is for the desktop app (see *Starting at login*) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
 | `daemon log [-n N] [--json [--after <cursor>]] \| --clear \| --keep <MB>` | Show the daemon's log, empty it, or set how large it may grow (see *Daemon log*) |
-| `migrate` | Upgrade run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (see below) |
 
 `<run>` is a run id or a unique start of it, in any case (like a short git commit id); an ambiguous start is an error.
@@ -42,7 +41,7 @@ When the daemon is not running (ADR-017):
 - Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approvals revoke`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
 - `approvals` without `revoke` reads the files, like `list`.
 - Management commands (`init`, `new`, `approve-procedure`, `plugin`) do not touch run state and work without the daemon; when it runs they also notify it over IPC. `secret` needs neither a workspace nor the daemon: secrets belong to the user, and the core reads them when a step starts. `notifications` changes the user's settings without either; only `notifications test` needs the workspace's daemon, and starts it.
-- `migrate` refuses to run while the daemon is running.
+- There is no `migrate` yet: schema 1 is the only run log schema. It comes with schema 2 (`run-log.md`, *Versioning*), and refuses to run while the daemon is running.
 
 ### Daemon protocol
 
