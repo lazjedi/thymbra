@@ -6,7 +6,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
 - It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
-- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*) and `thymbra secret set | rm` (*Secrets*).
+- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*), `thymbra secret set | rm` (*Secrets*) and `thymbra notifications on | off | events` (*Notifications*).
 - Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
 
 ## Code layout
@@ -236,6 +236,20 @@ A page in the main area, opened with "Secrets…" in the settings menu (*App set
 - **Notifications.** The app sends no notifications; the daemon sends them, also when the app is closed (`docs/spec/interfaces.md`, *OS notifications*). Opening the app from a notification is not in v1.
 - **Start at login.** The app does not start at login in v1; the daemon does when installed.
 
+## Notifications
+
+A page in the main area, opened with "Notifications…" in the settings menu (*App settings*). The daemon shows the notifications, also while the app is closed, and the settings are the user's: the page says that they apply to every workspace on this computer.
+
+- **Data.** `GET /notifications` (`docs/spec/interfaces.md`, *What the answers hold*). The page reads it when it opens, when the window gets focus (a terminal may have changed the settings) and after each of its changes.
+- **OS notifications.** A list of switches:
+  - "OS notifications" (`os_notifications`), with a line that says that off means none at all;
+  - under it, one per run change in `notify_on`: "A step waits for you", "A run failed", "A run succeeded", "A run was cancelled". While OS notifications are off they are faded and do not change.
+  - A note lists what always shows while they are on: skipped occurrences, procedure files that become invalid and notify steps' messages.
+  - A switch runs `thymbra notifications on | off` or `events <list>` (`none` for an empty one); the switches wait while it runs, and the page reads the settings again. A refusal shows in a snackbar.
+  - With an invalid `settings.toml` a yellow card names the problem and says that the defaults apply; the switches are off until the file is fixed by hand, as the CLI does not write over it.
+  - "Send test notification": `POST /notifications/test` with `os`. It is off while OS notifications are off, with "OS notifications are off" next to it. Next to it the result: shown (and that the OS may be holding notifications back, as in Do Not Disturb or Focus), or the daemon's error.
+- **Webhook.** The workspace's `[notify.webhook]`, read-only, as the daemon uses it; never its URL. It names where the URL comes from (`thymbra.toml`, or a secret), the bearer token's secret and the run changes it sends, and says that a change to `thymbra.toml` applies once the daemon starts again. "Send test" posts a test message (`POST /notifications/test` with `webhook`) and shows the result like the OS test; "Open thymbra.toml" opens the file in the user's editor (ADR-007). A workspace without one says what a webhook does, with "Open thymbra.toml".
+
 ## App settings
 
 The app keeps its own settings in `ui.toml` in the user config folder (`docs/spec/workspace.md`):
@@ -249,7 +263,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins* and "Secrets…" opens *Secrets*. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets* and "Notifications…" opens *Notifications*. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -262,7 +276,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.

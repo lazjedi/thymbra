@@ -22,6 +22,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted step that is not idempotent |
 | `cancel <run>` | Cancel a run |
 | `secret set <name> \| list \| rm <name>` | Manage secrets; values are never printed (*Secrets*) |
+| `notifications [on \| off \| events <list> \| test [--webhook]]` | Show and change your OS notifications; send a test message (*OS notifications*) |
 | `plugin add <folder> [--trust \| --dry-run] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (*Plugins*) |
 | `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
@@ -44,7 +45,7 @@ When the daemon is not running:
 
 - **Read-only commands** (`list`, `runs`, `show`) read the files directly, without writing anything. `validate` always reads the files: it checks what is on disk.
 - **Commands that start or advance a run** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background and wait for it.
-- **Management commands** (`init`, `new`, `approve-procedure`, `plugin`) work without the daemon, and tell it when it runs. `secret` needs neither a workspace nor the daemon.
+- **Management commands** (`init`, `new`, `approve-procedure`, `plugin`) work without the daemon, and tell it when it runs. `secret` needs neither a workspace nor the daemon; nor does `notifications`, except `notifications test`, which starts the daemon.
 - `migrate` refuses to run while the daemon is running.
 
 More:
@@ -84,6 +85,18 @@ The daemon shows them, so they appear also when the app is closed.
 `notify_on` and `os_notifications = false`, which turns them all off, are in `settings.toml` ([User settings](/thymbra/reference/workspace/#user-settings)). It is read for each notification, so a change applies at once.
 
 The workspace's webhook gets the run changes whose kind is in its `events`, with the same title and text ([`thymbra.toml`](/thymbra/reference/workspace/#thymbratoml)).
+
+```sh
+thymbra notifications                          # the settings, and this workspace's webhook
+thymbra notifications off                      # none at all; `on` turns them on again
+thymbra notifications events waiting,failed    # which run changes give one; or `none`
+thymbra notifications test                     # a test notification from the daemon
+thymbra notifications test --webhook           # a test message to the webhook
+```
+
+- `on`, `off` and `events` change only those lines of `settings.toml` and keep the rest, comments too. An invalid file is not written over: fix it first.
+- `test` is refused while notifications are off. A webhook test has `event: test` and is about no run.
+- On Windows and macOS, notifications show as Thymbra, with its icon, once the desktop app is installed. With only the CLI they show as PowerShell (Windows) or Finder (macOS).
 
 ## Secrets
 
