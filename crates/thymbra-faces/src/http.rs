@@ -44,7 +44,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::daemon::{self, Failure, FailureKind, Shared};
-use crate::protocol::{Call, SecretName};
+use crate::protocol::Call;
 use crate::read::{self, OutputError};
 
 /// The token's file in the user config folder (`docs/spec/workspace.md`).
@@ -500,25 +500,11 @@ async fn plugins(State(f): Face_, Extension(c): By) -> Response {
     answer(&f, c, Call::ListPlugins).await
 }
 
-/// The secrets' names, where their values are and when they were set; never
-/// a value (ADR-008).
-async fn secrets(State(f): Face_) -> Response {
-    let store = f.shared.approvals.secrets();
-    match tokio::task::spawn_blocking(move || store.list()).await {
-        Ok(Ok(list)) => {
-            let names: Vec<SecretName> = list
-                .into_iter()
-                .map(|s| SecretName {
-                    name: s.name,
-                    place: s.place.as_str().into(),
-                    set_at: s.set_at,
-                })
-                .collect();
-            Json(names).into_response()
-        }
-        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
+/// The secrets' names, where their values are, when they were set and who
+/// uses them; those the workspace names without a value. Never a value
+/// (ADR-008).
+async fn secrets(State(f): Face_, Extension(c): By) -> Response {
+    answer(&f, c, Call::ListSecrets).await
 }
 
 /// The live view (ADR-010): every event written to a run log

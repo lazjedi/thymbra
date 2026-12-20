@@ -651,22 +651,62 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
     stop(tx, task).await;
 }
 
+/// The secrets page (`docs/spec/ui.md`, *Secrets*): names, never values,
+/// with who uses each, and the names used without a value.
 #[tokio::test(flavor = "multi_thread")]
-async fn secrets_are_listed_without_values() {
-    let w = World::new(&[("wait.md", WAIT.into())]);
+async fn secrets_are_listed_without_values_with_their_users() {
+    // `deploy` reads `api_key` in a step and names `hook_token` only in its
+    // capabilities; a plugin's manifest and the webhook name the others.
+    let deploy = "---\nthymbra: 1\nid: deploy\ntitle: Deploy\ncapabilities:\n  plugins: [shell]\n  secrets: [api_key, hook_token]\n---\n# Deploy\n\n## Push\n\n```step\nid: push\nexecutor: plugin:shell\nrun: deploy\nsecrets: [api_key]\nenv:\n  KEY: ${{ secrets.api_key }}\n```\n";
+    let mut w = World::new(&[("deploy.md", deploy.into()), ("wait.md", WAIT.into())]);
+    let root = w.ws.root().to_path_buf();
+    std::fs::write(
+        root.join("thymbra.toml"),
+        "[notify.webhook]\nurl_secret = \"slack_url\"\nsecret = \"hook_token\"\n",
+    )
+    .unwrap();
+    w.ws = Workspace::open(&root).unwrap();
+    let mailer = w.ws.plugins_dir().join("mailer");
+    std::fs::create_dir_all(&mailer).unwrap();
+    std::fs::write(
+        mailer.join("thymbra-plugin.toml"),
+        "id = \"mailer\"\nversion = \"1.0.0\"\ncommand = [\"node\", \"m.js\"]\nsecrets = [\"smtp_password\", \"api_key\"]\nsecret_env = { smtp_password = \"SMTP\", api_key = \"KEY\" }\n",
+    )
+    .unwrap();
     std::fs::write(
         w.dir.path().join("secrets.toml"),
-        "[api_key]\nstore = \"file\"\nset_at = \"2026-12-16T08:00:00Z\"\nvalue = \"s3cret-value\"\n",
+        "[api_key]\nstore = \"file\"\nset_at = \"2026-12-16T08:00:00Z\"\nvalue = \"s3cret-value\"\n\n\
+         [unused]\nstore = \"file\"\nset_at = \"2026-12-15T08:00:00Z\"\nvalue = \"other-s3cret\"\n",
     )
     .unwrap();
     let (tx, task, http) = w.daemon().await;
     let a = http.get("/secrets").await;
     assert_eq!(a.status, 200, "{a:?}");
+    assert!(!a.body.contains("s3cret"), "{a:?}");
+    let sep = std::path::MAIN_SEPARATOR;
+    let procedure = |steps: Value| {
+        json!({"kind": "procedure", "id": "deploy", "title": "Deploy",
+               "path": format!("procedures{sep}deploy.md"), "steps": steps})
+    };
+    let plugin = json!({"kind": "plugin", "id": "mailer", "title": "mailer",
+                        "path": format!("plugins{sep}mailer"), "steps": []});
+    let webhook =
+        json!({"kind": "webhook", "id": "", "title": "", "path": "thymbra.toml", "steps": []});
     assert_eq!(
         a.json(),
-        json!([{"name": "api_key", "place": "file", "set_at": "2026-12-16T08:00:00Z"}])
+        json!({
+            "secrets": [
+                {"name": "api_key", "place": "file", "set_at": "2026-12-16T08:00:00Z",
+                 "used_by": [procedure(json!(["push"])), plugin]},
+                {"name": "unused", "place": "file", "set_at": "2026-12-15T08:00:00Z", "used_by": []},
+            ],
+            "missing": [
+                {"name": "hook_token", "used_by": [procedure(json!([])), webhook]},
+                {"name": "slack_url", "used_by": [webhook]},
+                {"name": "smtp_password", "used_by": [plugin]},
+            ],
+        })
     );
-    assert!(!a.body.contains("s3cret"), "{a:?}");
     stop(tx, task).await;
 }
 

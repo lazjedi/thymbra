@@ -3,7 +3,7 @@
 //! The daemon and a CLI without a daemon call the same functions, so both
 //! print the same.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -26,8 +26,8 @@ use thymbra_core::workspace::{PLUGINS_DIR, Workspace, WorkspaceError};
 use crate::protocol::{
     CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, ManifestInfo, MissedInfo,
     PassedCapabilities, PluginInfo, PluginList, PluginSecret, PluginUse, PluginWait,
-    ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary,
-    StepDefinition, StepInfo, StepOutline, WaitingInfo,
+    ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, SecretList,
+    SecretName, SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline, WaitingInfo,
 };
 
 /// Every procedure file with its state and next scheduled run.
@@ -280,6 +280,106 @@ pub fn secret_names(approvals: &ApprovalStore) -> BTreeSet<String> {
         .list()
         .map(|l| l.into_iter().map(|s| s.name).collect())
         .unwrap_or_default()
+}
+
+/// The user's secrets with who uses each in `ws`, and the names `ws` uses
+/// that have no value (`docs/spec/ui.md`, *Secrets*). Never a value.
+pub fn secrets(ws: &Workspace, approvals: &ApprovalStore) -> Result<SecretList, String> {
+    let set = approvals.secrets().list().map_err(|e| e.to_string())?;
+    let mut uses = secret_uses(ws).map_err(|e| e.to_string())?;
+    let secrets = set
+        .into_iter()
+        .map(|s| SecretName {
+            used_by: uses.remove(&s.name).unwrap_or_default(),
+            name: s.name,
+            place: s.place.as_str().into(),
+            set_at: s.set_at,
+        })
+        .collect();
+    // What is left has no value.
+    let missing = uses
+        .into_iter()
+        .map(|(name, used_by)| SecretNeed { name, used_by })
+        .collect();
+    Ok(SecretList { secrets, missing })
+}
+
+/// Who names each secret in `ws`, by name: valid procedures in path order,
+/// then plugin manifests in id order, then the webhook.
+fn secret_uses(ws: &Workspace) -> Result<BTreeMap<String, Vec<SecretUse>>, WorkspaceError> {
+    let mut uses: BTreeMap<String, Vec<SecretUse>> = BTreeMap::new();
+    let mut add = |name: &str, u: SecretUse| uses.entry(name.to_string()).or_default().push(u);
+    for e in ws.load_procedures()?.entries {
+        let Some(p) = e.parsed.procedure.as_ref() else {
+            continue;
+        };
+        // The capabilities name every secret a step may read; a step's
+        // `secrets` is checked against them, but list both in case.
+        let mut names: BTreeSet<&str> = p.capabilities.secrets.iter().map(String::as_str).collect();
+        names.extend(
+            p.steps
+                .iter()
+                .flat_map(|s| s.secrets.iter().map(String::as_str)),
+        );
+        for name in names {
+            let steps = p
+                .steps
+                .iter()
+                .filter(|s| s.secrets.iter().any(|x| x == name))
+                .map(|s| s.id.clone())
+                .collect();
+            add(
+                name,
+                SecretUse {
+                    kind: "procedure".into(),
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    path: e.path.clone(),
+                    steps,
+                },
+            );
+        }
+    }
+    let dir = ws.plugins_dir();
+    for id in ws.installed_plugins() {
+        if BUILTIN_PLUGINS.contains(&id.as_str()) {
+            continue;
+        }
+        let Ok(plugin) = manifest::load(&dir, &id) else {
+            continue;
+        };
+        for name in &plugin.manifest.secrets {
+            add(
+                name,
+                SecretUse {
+                    kind: "plugin".into(),
+                    id: id.clone(),
+                    title: id.clone(),
+                    path: PathBuf::from(PLUGINS_DIR).join(&id),
+                    steps: Vec::new(),
+                },
+            );
+        }
+    }
+    if let Some(hook) = &ws.config.notify.webhook {
+        let names: BTreeSet<&String> = [&hook.url_secret, &hook.secret]
+            .into_iter()
+            .flatten()
+            .collect();
+        for name in names {
+            add(
+                name,
+                SecretUse {
+                    kind: "webhook".into(),
+                    id: String::new(),
+                    title: String::new(),
+                    path: PathBuf::from("thymbra.toml"),
+                    steps: Vec::new(),
+                },
+            );
+        }
+    }
+    Ok(uses)
 }
 
 /// How procedure `p` names plugin `id`: by its steps, or only in its

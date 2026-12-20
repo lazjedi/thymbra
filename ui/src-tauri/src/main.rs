@@ -72,6 +72,8 @@ fn main() {
             commands::plugin_trust,
             commands::plugin_untrust,
             commands::plugin_remove,
+            commands::secret_set,
+            commands::secret_remove,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");

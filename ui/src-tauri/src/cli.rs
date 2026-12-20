@@ -1,5 +1,5 @@
-//! The `thymbra` CLI, the app's only way to write files (`init`, `new`) and
-//! to start the daemon (`daemon start`, which starts it in the background as
+//! The `thymbra` CLI, the app's only way to write files (`init`, `new`,
+//! `plugin`, `secret`) and to start the daemon (`daemon start`, which starts it in the background as
 //! the CLI always does: ADR-017, `docs/spec/ui.md`).
 
 use std::ffi::{OsStr, OsString};
@@ -82,8 +82,22 @@ impl Output {
 /// the login shell's `PATH` on macOS and Linux, so that a daemon it starts
 /// finds the user's programs.
 pub fn run(cli: &Path, args: &[&OsStr]) -> std::io::Result<Output> {
+    run_with_input(cli, args, None)
+}
+
+/// [`run`], with `input` on the CLI's stdin: how a secret's value reaches
+/// `thymbra secret set`, never on the command line, where other programs
+/// could see it (ADR-008).
+pub fn run_with_input(cli: &Path, args: &[&OsStr], input: Option<&str>) -> std::io::Result<Output> {
     let mut cmd = Command::new(cli);
-    cmd.args(args).stdin(Stdio::null());
+    cmd.args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(path) = login_path() {
         cmd.env("PATH", path);
     }
@@ -95,7 +109,14 @@ pub fn run(cli: &Path, args: &[&OsStr]) -> std::io::Result<Output> {
     }
     // `daemon start` does not hand its pipes to the daemon (see
     // `crates/thymbra/src/connect.rs`), so this returns when the CLI exits.
-    let out = cmd.output()?;
+    let mut child = cmd.spawn()?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        // Dropping `stdin` at the end of this block closes it: the CLI
+        // reads to its end.
+        stdin.write_all(text.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
     Ok(Output {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -198,5 +219,19 @@ mod tests {
         let out = run(&me, &[OsStr::new("--no-such-flag")]).unwrap();
         assert!(!out.ok);
         assert!(out.stderr.contains("no-such-flag"), "{}", out.stderr);
+    }
+
+    #[test]
+    fn input_goes_to_stdin() {
+        // Programs that print their stdin as it is: `findstr ^` matches
+        // every line (Windows' `sort` would answer in UTF-16).
+        let (program, args): (&str, &[&OsStr]) = if cfg!(windows) {
+            ("findstr", &[OsStr::new("^")])
+        } else {
+            ("cat", &[])
+        };
+        let out = run_with_input(Path::new(program), args, Some("b\na\n")).unwrap();
+        assert!(out.ok, "{}", out.stderr);
+        assert_eq!(out.stdout.lines().collect::<Vec<_>>(), ["b", "a"]);
     }
 }

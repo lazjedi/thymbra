@@ -15,8 +15,19 @@ import { readEvents } from "../sse.js";
 import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
 import { parseTrayKey } from "../tray.js";
-import { installDialog, newProcedureDialog, removeDialog, runDialog, trustDialog, untrustDialog } from "./dialogs.js";
+import { setNames, unsetOf } from "../secrets.js";
+import {
+  installDialog,
+  newProcedureDialog,
+  removeDialog,
+  removeSecretDialog,
+  runDialog,
+  secretDialog,
+  trustDialog,
+  untrustDialog,
+} from "./dialogs.js";
 import { paintPlugins, revealPlugin } from "./plugins.js";
+import { paintSecrets } from "./secrets.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
@@ -92,6 +103,10 @@ export class Shell {
     this.pluginToggles = new Map();
     /** @type {string | null} a plugin card to scroll to when the page has it */
     this.reveal = null;
+    /** @type {SecretList | null} the user's secrets by name, `null` until the daemon answers */
+    this.secretList = null;
+    /** @type {string | null} why `GET /secrets` failed */
+    this.secretsError = null;
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
@@ -101,6 +116,7 @@ export class Shell {
     // are now; a terminal may have changed the plugins.
     window.addEventListener("focus", () => {
       this.loadProcedures();
+      this.loadSecrets();
       if (this.selected?.kind === "plugins") this.loadPlugins();
     });
     document.addEventListener("keydown", (e) => {
@@ -141,6 +157,8 @@ export class Shell {
     this.pluginsError = null;
     this.pluginToggles.clear();
     this.reveal = null;
+    this.secretList = null;
+    this.secretsError = null;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -233,8 +251,9 @@ export class Shell {
     switch (m.event) {
       case "procedures":
         this.loadProcedures();
-        // Who uses a plugin comes from the procedures.
+        // Who uses a plugin or a secret comes from the procedures.
         if (this.selected?.kind === "plugins") this.loadPlugins();
+        this.loadSecrets();
         break;
       case "appended":
         this.refresher?.changed(d.run_id);
@@ -258,6 +277,7 @@ export class Shell {
     this.loadProcedures();
     this.loadRuns();
     if (this.selected?.kind === "plugins") this.loadPlugins();
+    this.loadSecrets();
     if (this.selected?.kind === "run") {
       this.logs.clear();
       this.refresher?.changed(this.selected.id);
@@ -380,6 +400,8 @@ export class Shell {
   pluginsChanged() {
     this.loadPlugins();
     this.loadProcedures();
+    // A plugin's manifest may name secrets.
+    this.loadSecrets();
   }
 
   /** "Install plugin…": a folder, then what it holds, then `plugin add`. */
@@ -402,6 +424,63 @@ export class Shell {
       this.pluginToggles.set(check.id, true);
       this.reveal = check.id;
       this.pluginsChanged();
+    });
+  }
+
+  /** The secrets page (docs/spec/ui.md, Secrets). It reads `GET /secrets` each time it opens. */
+  openSecrets() {
+    this.drawer(false);
+    this.selected = { kind: "secrets" };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+    this.loadSecrets();
+  }
+
+  /**
+   * Reads the secrets' names. The procedure, the run and the plugins on
+   * screen use them too, for their "Set…" buttons.
+   */
+  async loadSecrets() {
+    const daemon = this.daemon;
+    if (!daemon || this.view.state !== "connected") return;
+    try {
+      const list = await daemon.secrets();
+      if (daemon !== this.daemon) return;
+      this.secretList = list;
+      this.secretsError = null;
+    } catch (e) {
+      if (daemon !== this.daemon) return;
+      this.secretsError = messageOf(e);
+    }
+    const kind = this.selected?.kind;
+    if (kind === "secrets" || kind === "procedure") this.paintDetail();
+    const run = this.runView?.run;
+    if (kind === "run" && run) this.runView?.update(run);
+  }
+
+  /** @param {string[]} names those of them that have no value */
+  unsetSecrets(names) {
+    return unsetOf(names, this.secretList);
+  }
+
+  /**
+   * Asks for a secret's value and stores it with `thymbra secret set`.
+   * @param {string | null} name `null`: "Add secret…", which asks for the name too
+   * @param {boolean} replace it has a value now
+   */
+  setSecret(name, replace = false) {
+    secretDialog({
+      name,
+      replace,
+      taken: setNames(this.secretList),
+      save: async (n, value) => {
+        await rust.secretSet(n, value);
+        await this.loadSecrets();
+        // A plugin's card says whether its secrets are set.
+        if (this.selected?.kind === "plugins") this.loadPlugins();
+        return this.secretList?.secrets.find((s) => s.name === n)?.place ?? null;
+      },
     });
   }
 
@@ -500,6 +579,8 @@ export class Shell {
         else snack(t("run.no_procedure_file"));
       },
       reviewPlugin: (plugin) => this.openPlugins(plugin),
+      unsetSecrets: (names) => this.unsetSecrets(names),
+      setSecret: (name) => this.setSecret(name),
       answer: (step, answer) => this.change(id, () => /** @type {Daemon} */ (this.daemon).answer(id, step, answer)),
       cancel: () => this.change(id, () => /** @type {Daemon} */ (this.daemon).cancel(id)),
     };
@@ -736,7 +817,7 @@ export class Shell {
 
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
-   * the tray", off on a desktop without a tray, and "Plugins…".
+   * the tray", off on a desktop without a tray, "Plugins…" and "Secrets…".
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -777,6 +858,16 @@ export class Shell {
             { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openPlugins(null)) },
             icon("extension"),
             h("span", { class: "txt" }, t("settings.plugins")),
+          ),
+        ),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openSecrets()) },
+            icon("key"),
+            h("span", { class: "txt" }, t("settings.secrets")),
           ),
         ),
       ),
@@ -878,6 +969,7 @@ export class Shell {
   paintDetail() {
     const detail = $("#detail");
     if (this.selected?.kind === "plugins") return this.paintPlugins(detail);
+    if (this.selected?.kind === "secrets") return this.paintSecrets(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -898,6 +990,8 @@ export class Shell {
       runNow: () => this.runNow(),
       approve: () => this.approveProcedure(),
       openRun: (run) => this.openRun(run, null),
+      unsetSecrets: (names) => this.unsetSecrets(names),
+      setSecret: (name) => this.setSecret(name),
     });
   }
 
@@ -926,6 +1020,7 @@ export class Shell {
           this.pluginsChanged();
         }),
       openFolder: (p) => rust.openPath(p.path).catch((e) => snack(messageOf(e))),
+      setSecret: (name) => this.setSecret(name),
       openProcedure: (path) => this.openProcedure(path),
       openRun: (run, step) => this.openRun(run, step),
     });
@@ -934,6 +1029,22 @@ export class Shell {
       this.reveal = null;
       revealPlugin(detail, id);
     }
+  }
+
+  /** @param {HTMLElement} detail */
+  paintSecrets(detail) {
+    paintSecrets(detail, {
+      list: this.secretList,
+      error: this.secretsError,
+      add: () => this.setSecret(null),
+      set: (name) => this.setSecret(name),
+      replace: (s) => this.setSecret(s.name, true),
+      remove: (s) =>
+        removeSecretDialog(s, async () => {
+          await rust.secretRemove(s.name);
+          await this.loadSecrets();
+        }),
+    });
   }
 
   /** The detail while the workspace has no procedures (docs/spec/ui.md, Window). */

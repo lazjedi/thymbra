@@ -413,6 +413,34 @@ pub async fn plugin_remove(id: String, state: State<'_, AppState>) -> Result<(),
         .map(drop)
 }
 
+/// `thymbra secret <args>`, for the secrets page (`docs/spec/ui.md`,
+/// *Secrets*); `input` goes to its stdin. Secrets belong to the user, so it
+/// needs no workspace.
+async fn secret_cli(args: Vec<String>, input: Option<String>) -> Result<(), String> {
+    blocking(move || {
+        let cli = cli::find()?;
+        let mut all: Vec<&OsStr> = vec![OsStr::new("secret")];
+        all.extend(args.iter().map(OsStr::new));
+        let out = cli::run_with_input(&cli, &all, input.as_deref())
+            .map_err(|e| format!("cannot run {}: {e}", cli.display()))?;
+        if out.ok { Ok(()) } else { Err(out.error()) }
+    })
+    .await
+}
+
+/// `secret set <name>`, the value on stdin, never in the arguments
+/// (ADR-008). It replaces a value the name had.
+#[tauri::command]
+pub async fn secret_set(name: String, value: String) -> Result<(), String> {
+    secret_cli(vec!["set".into(), name], Some(value)).await
+}
+
+/// `secret rm <name>`: the app has asked already.
+#[tauri::command]
+pub async fn secret_remove(name: String) -> Result<(), String> {
+    secret_cli(vec!["rm".into(), name], None).await
+}
+
 /// Opens the guide to writing procedures in the browser.
 #[tauri::command]
 pub async fn open_guide(app: AppHandle) -> Result<(), String> {

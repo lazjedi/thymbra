@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -95,6 +95,9 @@ pub enum Call {
     /// The workspace's plugins, with their trust and who uses them.
     /// Answer: [`PluginList`].
     ListPlugins,
+    /// The user's secrets by name, and those the workspace names that have
+    /// no value. Answer: [`SecretList`].
+    ListSecrets,
 
     // Agents (ADR-012), for `thymbra mcp`. None of these is a person's
     // decision; `lease` is what `claim_step` returned.
@@ -180,6 +183,7 @@ impl Call {
                 | Call::ListRuns { .. }
                 | Call::GetRun { .. }
                 | Call::ListPlugins
+                | Call::ListSecrets
         )
     }
 }
@@ -280,14 +284,50 @@ pub struct DaemonStatus {
     pub problems: Vec<String>,
 }
 
-/// A secret as local HTTP lists it (`GET /secrets`): never its value
-/// (ADR-008).
+/// The answer to `list_secrets` (`GET /secrets`). Never a value (ADR-008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretList {
+    /// The user's secrets, in name order. They belong to the user, so some
+    /// may be used only in other workspaces.
+    pub secrets: Vec<SecretName>,
+    /// Names this workspace uses that have no value, in name order: a step
+    /// that reads one fails with `missing_value`.
+    pub missing: Vec<SecretNeed>,
+}
+
+/// A secret the user has set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretName {
     pub name: String,
     /// `keychain` or `file`.
     pub place: String,
     pub set_at: Timestamp,
+    /// Who names it in this workspace.
+    pub used_by: Vec<SecretUse>,
+}
+
+/// A secret this workspace names that has no value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretNeed {
+    pub name: String,
+    pub used_by: Vec<SecretUse>,
+}
+
+/// What names a secret: a valid procedure, a plugin's manifest or the
+/// webhook in `thymbra.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretUse {
+    /// `procedure`, `plugin` or `webhook`.
+    pub kind: String,
+    /// The procedure's or the plugin's id; empty for the webhook.
+    pub id: String,
+    /// The procedure's title; the plugin's id; empty for the webhook.
+    pub title: String,
+    /// The procedure file, `plugins/<id>` or `thymbra.toml`.
+    pub path: PathBuf,
+    /// A procedure's steps whose `secrets` name it. Empty: only its
+    /// `capabilities.secrets` does, for an agent's calls.
+    pub steps: Vec<String>,
 }
 
 /// The answer to `trust_plugin`: what was trusted.

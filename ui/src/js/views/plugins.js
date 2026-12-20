@@ -20,6 +20,7 @@ import { PASSED, canTrust, notPassed, startsOpen, trustLook } from "../plugins.j
  * @property {(p: PluginInfo) => void} untrust
  * @property {(p: PluginInfo) => void} remove
  * @property {(p: PluginInfo) => void} openFolder
+ * @property {(name: string) => void} setSecret a value for a secret the manifest asks for
  * @property {(path: string) => void} openProcedure
  * @property {(run: string, step: string) => void} openRun
  */
@@ -166,7 +167,7 @@ function panel(p, d) {
         : p.trust === "changed"
           ? note("warning", t("plugins.changed_text"), "wait")
           : null,
-    m ? manifestRows(p, m) : null,
+    m ? manifestRows(p, m, d.setSecret) : null,
     missing.length ? note("info", t("plugins.not_passed", { list: missing.map((c) => `\`${c}\``).join(", ") })) : null,
     p.waiting.length ? waiting(p, d) : null,
     usedBy(p, d),
@@ -191,8 +192,9 @@ function panel(p, d) {
  * capabilities are passed on. Also used by the install dialog.
  * @param {{path: string} | null} p `null` in the install dialog: not installed yet
  * @param {ManifestInfo} m
+ * @param {(name: string) => void} [setSecret] offers "Set…" for a secret that is not set
  */
-export function manifestRows(p, m) {
+export function manifestRows(p, m, setSecret) {
   return h(
     "dl",
     { class: "kv" },
@@ -217,6 +219,13 @@ export function manifestRows(p, m) {
                 s.env ? [" → ", h("code", {}, s.env)] : null,
                 " ",
                 h("span", { class: `badge-chip ${s.set ? "ok" : "wait"}` }, t(s.set ? "plugins.secret_set" : "plugins.secret_not_set")),
+                !s.set && setSecret
+                  ? h(
+                      "button",
+                      { class: "btn text small", dataset: { key: `secret-${s.name}` }, onclick: () => setSecret(s.name) },
+                      t("action.set_secret"),
+                    )
+                  : null,
               ),
             ),
           )

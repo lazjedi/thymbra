@@ -6,7 +6,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
 - It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
-- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*) and `thymbra plugin add | trust | untrust | rm` (*Plugins*).
+- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*) and `thymbra secret set | rm` (*Secrets*).
 - Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
 
 ## Code layout
@@ -71,6 +71,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - A step that an ended run never finished, such as one that waited when the run was cancelled, shows as *Not run*.
   - A step's row ends with how long it has run or waited, or how long it took (`started_at` to `since`).
   - Live output stays open by default and keeps the last 200 lines on screen; the whole output is in the output file (ADR-010).
+  - A step that failed with `missing_value` has "Set `<name>`…" for each of its `secrets` that is not set (*Secrets*). The run is not started again: once it is set, the user runs it again.
 - **Agent steps.** These show:
   - the plan;
   - one sub-row per `tool_called`;
@@ -88,7 +89,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - With inputs, a dialog asks for them: a text field for `string` and `number`, a switch for `bool`, each filled with its default. "Run" stays off while a required input is empty or a number field holds no number (the core's syntax: `3`, `-2.5`, `1e3`). An empty number field with a default leaves the default to the core. A string with a default may be empty.
   - The values go to `POST /runs` as text. The core's refusal shows in the dialog.
   - The new run opens. A run of a procedure that needs approval starts waiting for it.
-- **Procedure approval.** A procedure that needs approval (`needs_approval`) shows a yellow card with its `capabilities` (the kinds that list something) and an "Approve" button. It says that runs wait until it is approved, and that changed `capabilities` ask again. With a shell step, the card also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them; with an agent step, that the agent's own tools are outside Thymbra's control (ADR-004, ADR-018).
+- **Procedure approval.** A procedure that needs approval (`needs_approval`) shows a yellow card with its `capabilities` (the kinds that list something) and an "Approve" button. It says that runs wait until it is approved, and that changed `capabilities` ask again. A secret in them that is not set has a "not set" badge and "Set…" (*Secrets*). With a shell step, the card also says that shell steps run with the user's permissions and that `read` / `write` are not enforced for them; with an agent step, that the agent's own tools are outside Thymbra's control (ADR-004, ADR-018).
 - **Empty procedure list.** The sidebar says "No procedures yet", and the detail shows a card:
 
   > **No procedures yet**
@@ -185,7 +186,7 @@ A page in the main area, opened with "Plugins…" in the settings menu (*App set
 - **Data.** `GET /plugins` (`docs/spec/interfaces.md`, *What the answers hold*). The page reads it when it opens, when the window gets focus (a terminal may have changed a plugin), after each of its changes, and after a `procedures` event, since who uses a plugin comes from the procedures. Steps that start or stop waiting show at the next of these.
 - **Cards.** One per external plugin, in id order, each opening like a run's step. A plugin that is not trusted, changed, broken or waited for starts open; the others closed, and a card the user opened or closed stays so while the workspace is open. The head shows the id, the version, the trust as a badge (Trusted, Not trusted, Changed, Broken) and how many steps wait. Open, it shows:
   - for a plugin that is not trusted or changed, what that means for its steps; for a broken one, why it cannot be used;
-  - the manifest: version, command, folder, secrets (each with its environment variable and whether it is set, never a value) and how `read`, `write` and `hosts` are passed on; a note names those not passed on, as the server is not held to them;
+  - the manifest: version, command, folder, secrets (each with its environment variable and whether it is set, never a value; one that is not set has "Set…", *Secrets*) and how `read`, `write` and `hosts` are passed on; a note names those not passed on, as the server is not held to them;
   - "Waiting for it": the steps of open runs that wait for its trust; a click opens the run at that step;
   - "Used by": the procedures that name it, with their steps, or "Agent calls only"; a click opens the procedure;
   - "Trust" (not trusted or changed), "Stop trusting" (trusted), "Open folder" (the OS's file manager) and "Remove".
@@ -197,6 +198,22 @@ A page in the main area, opened with "Plugins…" in the settings menu (*App set
   - "Stop trusting": steps that use it wait from their next attempt, a step running now finishes, and the same files are no longer trusted in other workspaces either; then `plugin untrust <id>`.
   - "Remove": the procedures that become invalid and those whose agents lose their calls to it, and that its trust stays; then `plugin rm <id> --yes`, the danger button.
 - The page lists no server's tools; `thymbra mcp`'s `list_plugin_tools` is for agents.
+
+## Secrets
+
+A page in the main area, opened with "Secrets…" in the settings menu (*App settings*). Secrets belong to the user, not to a workspace (`docs/spec/interfaces.md`, *Secrets*): the page says so, and that values are kept in the OS keychain and never shown.
+
+- **Data.** `GET /secrets` (`docs/spec/interfaces.md`, *What the answers hold*). The app reads it when a workspace opens, when the window gets focus (a terminal may have set one), after a `procedures` event, after a change on *Plugins* and after each of its own changes. The procedure view, the run view and the plugin cards learn from it whether a secret is set.
+- **Rows.** "Add secret…" first, then two lists of rows:
+  - "Needed here, not set": the names this workspace uses that have no value, as yellow rows, each with who uses it and "Set…";
+  - "Set": each secret with when it was set, who in this workspace uses it, or "Not used in this workspace", "Replace…" and a delete button. A value in a file, as there was no OS keychain to use, has an "In a file" badge.
+- **The value.** A dialog asks for it:
+  - a name, only for "Add secret…": letters, digits, `_` and `-`, at most 64; for a name that is set it says to use "Replace" on its row;
+  - the value: one hidden line, with a button that shows it. A value with several lines, such as a key file, is set with `thymbra secret set <name>` in a terminal, as the dialog says. "Replace" says that the value now is not shown and this one takes its place.
+  - "Save" runs `thymbra secret set <name>` with the value on its standard input, never in an argument, where other programs could see it. The CLI's refusal shows in the dialog. The field is emptied when the dialog closes.
+  - Then the list is read again. When the value went into a file, the dialog says so and why before it closes.
+- **Remove.** The delete button asks first: the steps in this workspace that read the secret fail until it is set again, the others here that name it, and that procedures in other workspaces may use it too. "Remove", the danger button, runs `thymbra secret rm <name>`.
+- **Shortcuts.** "Set…" opens the dialog for one name: on a plugin card's secret that is not set (*Plugins*), on the procedure approval card and on a step that failed with `missing_value` (*Window*).
 
 ## Tray
 
@@ -232,7 +249,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins* and "Secrets…" opens *Secrets*. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -245,7 +262,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.

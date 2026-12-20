@@ -66,6 +66,19 @@ export const pluginUntrust = (id) => invoke("plugin_untrust", { id });
 /** `plugin rm <id> --yes`: the app asked already. @param {string} id @returns {Promise<void>} */
 export const pluginRemove = (id) => invoke("plugin_remove", { id });
 
+// The secrets page's changes (docs/spec/ui.md, Secrets): `thymbra secret …`.
+
+/**
+ * `secret set <name>`, the value on the CLI's stdin, never in its arguments.
+ * @param {string} name
+ * @param {string} value
+ * @returns {Promise<void>}
+ */
+export const secretSet = (name, value) => invoke("secret_set", { name, value });
+
+/** `secret rm <name>`: the app asked already. @param {string} name @returns {Promise<void>} */
+export const secretRemove = (name) => invoke("secret_remove", { name });
+
 /** The guide to writing procedures, in the browser. @returns {Promise<void>} */
 export const openGuide = () => invoke("open_guide");
 
