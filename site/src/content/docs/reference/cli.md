@@ -18,6 +18,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `show <run>` | Show a run's steps, outputs and log; an agent step's plan, and for a plan that waits, what approving it does not cover |
 | `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted |
 | `approve-procedure <id>` | Approve a procedure's `capabilities`; runs waiting for it continue |
+| `approvals [--json] \| revoke <procedure> [--plan <step>] [--yes]` | List your procedure approvals and stored plans for this workspace; take one back (*Approvals*) |
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted step that is not idempotent |
 | `cancel <run>` | Cancel a run |
@@ -43,8 +44,8 @@ The daemon runs the workspace's procedures; one daemon per workspace. The CLI re
 
 When the daemon is not running:
 
-- **Read-only commands** (`list`, `runs`, `show`) read the files directly, without writing anything. `validate` always reads the files: it checks what is on disk.
-- **Commands that start or advance a run** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background and wait for it.
+- **Read-only commands** (`list`, `runs`, `show`, `approvals`) read the files directly, without writing anything. `validate` always reads the files: it checks what is on disk.
+- **Commands that start or advance a run** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approvals revoke`) and `thymbra mcp` start the daemon in the background and wait for it.
 - **Management commands** (`init`, `new`, `approve-procedure`, `plugin`) work without the daemon, and tell it when it runs. `secret` needs neither a workspace nor the daemon; nor does `notifications`, except `notifications test`, which starts the daemon.
 - `migrate` refuses to run while the daemon is running.
 
@@ -119,6 +120,15 @@ Secret values are in the OS keychain; the user config folder keeps their names. 
 - `plugin rm <id>` deletes `plugins/<id>/`. It lists the procedures that use the plugin and asks in a terminal; `--yes` does not ask, and without a terminal it refuses without `--yes`. Its trust stays.
 - The warning says that the plugin is not sandboxed, runs with your permissions, and is held to a procedure's capabilities only where its manifest maps them onto launch arguments.
 - `thymbra approve <run> <step>` runs one attempt of a plugin that is not trusted, without trusting it; `thymbra reject <run> <step>` fails the step.
+
+## Approvals
+
+`thymbra approvals` shows what you approved for this workspace, and takes it back ([Approvals](/thymbra/guides/approvals/#taking-an-approval-back)). Approvals are kept in your [user config folder](/thymbra/reference/workspace/#user-settings).
+
+- Without arguments it prints the procedure approvals, with when each was approved and a note when it is not in use: outdated (its `capabilities` changed since), its file has errors, or no procedure has its id now. Then the plans stored for `plan_approval: once` steps, with `(not in use)` when the step has no `plan_approval: once` now. `--json` prints the same as JSON, for the desktop app.
+- `approvals revoke <procedure>` takes back the procedure approval. Its next runs wait for a new one, and its runs that are running or waiting now are cancelled; runs that have not started or wait for a new approval are not. With such runs it lists them and asks in a terminal; `--yes` does not ask, and without a terminal it refuses unless `--yes` is given. Its stored plans stay.
+- `approvals revoke <procedure> --plan <step>` forgets that step's stored plan; its next plan asks again. No run changes.
+- `revoke` goes through the daemon and starts it if none runs, as `cancel` does. An agent cannot take back an approval: it is no MCP tool.
 
 ## MCP server
 

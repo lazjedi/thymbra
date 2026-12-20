@@ -267,7 +267,7 @@ fn waits_for_extension(st: &StepInfo) -> bool {
 }
 
 /// An agent's plan, one line per part, each with `indent`.
-fn plan_lines(plan: &Value, indent: &str) -> String {
+pub fn plan_lines(plan: &Value, indent: &str) -> String {
     let Ok(p) = serde_json::from_value::<Plan>(plan.clone()) else {
         return format!("{indent}{}\n", one_line(plan));
     };

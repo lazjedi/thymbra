@@ -6,6 +6,7 @@
 //! through it, so a run that waits for a person is never left without an
 //! owner. Management commands work on the files and tell a running daemon.
 
+mod approval;
 mod connect;
 mod install;
 mod local;
@@ -124,6 +125,14 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<NotificationsCmd>,
     },
+    /// Show this workspace's procedure approvals and stored plans, or take one back
+    Approvals {
+        /// Print the list as JSON, for the desktop app
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<ApprovalsCmd>,
+    },
     /// Install, list, trust and remove external plugins
     Plugin {
         #[command(subcommand)]
@@ -191,6 +200,21 @@ enum PluginCmd {
     Rm {
         id: String,
         /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ApprovalsCmd {
+    /// Take back a procedure's approval, which cancels its open runs; with
+    /// --plan, forget that step's stored plan instead
+    Revoke {
+        procedure: String,
+        /// The step whose stored plan (plan_approval: once) to forget
+        #[arg(long)]
+        plan: Option<String>,
+        /// Cancel the open runs without asking
         #[arg(long)]
         yes: bool,
     },
@@ -425,6 +449,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("Cancelled");
         }
         Cmd::ApproveProcedure { id } => approve_procedure(&ws, &id).await?,
+        Cmd::Approvals { json, action } => match action {
+            None => print!("{}", approval::show(&ws, json)?),
+            Some(ApprovalsCmd::Revoke {
+                procedure,
+                plan,
+                yes,
+            }) => approval::revoke(&ws, &procedure, plan.as_deref(), yes).await?,
+        },
         Cmd::Plugin { action } => match action {
             PluginCmd::Add {
                 path,

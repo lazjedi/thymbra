@@ -105,7 +105,7 @@ The same folder holds files that must not live in the workspace, so that whoever
   plan = { summary = "…", calls = [{ plugin = "http", tool = "request", hosts = ["api.example.com"] }], paths = { read = ["~/notes"] } }
   ```
 
-  A procedure with no capabilities has only `plans`. A changed `capabilities` block needs a new procedure approval, but keeps the plans: a new plan must fit the block as it is anyway. A file that cannot be read approves nothing and is never overwritten.
+  A procedure with no capabilities has only `plans`. A changed `capabilities` block needs a new procedure approval, but keeps the plans: a new plan must fit the block as it is anyway. A file that cannot be read approves nothing and is never overwritten. `thymbra approvals revoke` removes `capabilities` and `approved_at`, or with `--plan` one plan; an entry left empty is removed (`docs/spec/interfaces.md`, *Approvals*).
 - `plugin-trust.toml` — plugin trust, "don't ask again" (ADR-014). One record per trusted `id` + `version` + folder hash; trusting a changed plugin adds a record and keeps the older ones. Format:
 
   ```toml

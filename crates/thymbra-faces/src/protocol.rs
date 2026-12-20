@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -84,6 +84,14 @@ pub enum Call {
     /// Approves a procedure's `capabilities` (ADR-004).
     ApproveProcedure {
         id: String,
+    },
+    /// Takes back a procedure's approval and cancels its open runs; with
+    /// `plan`, forgets that step's stored plan instead, and no run changes
+    /// (`thymbra approvals revoke`). Answer: [`Revoked`].
+    RevokeApproval {
+        procedure: String,
+        #[serde(default)]
+        plan: Option<String>,
     },
     /// Trusts an external plugin as its folder is now (ADR-014); steps
     /// waiting for it continue. Answer: [`TrustedPlugin`].
@@ -371,6 +379,63 @@ pub struct SecretUse {
     /// A procedure's steps whose `secrets` name it. Empty: only its
     /// `capabilities.secrets` does, for an agent's calls.
     pub steps: Vec<String>,
+}
+
+/// `thymbra approvals --json`: this workspace's procedure approvals and
+/// stored plans, read from the user config folder (not a daemon method).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalList {
+    /// By procedure id.
+    pub procedures: Vec<ProcedureApproval>,
+    /// By procedure id, then step id.
+    pub plans: Vec<StoredPlanInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcedureApproval {
+    pub procedure: String,
+    /// The procedure's title, if a file declares its id.
+    pub title: Option<String>,
+    pub approved_at: Option<Timestamp>,
+    pub state: ApprovalState,
+}
+
+/// Whether an approval is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalState {
+    /// The procedure's `capabilities` are those that were approved: its runs
+    /// start without asking.
+    Approved,
+    /// Its `capabilities` changed since: it needs a new approval anyway.
+    Outdated,
+    /// Its file has errors now; it is in use again once the file is fixed,
+    /// if the block is the same.
+    Invalid,
+    /// No procedure file has its id.
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredPlanInfo {
+    pub procedure: String,
+    pub title: Option<String>,
+    pub step: String,
+    pub step_title: Option<String>,
+    pub approved_at: Timestamp,
+    /// In the plan format (`docs/spec/interfaces.md`).
+    pub plan: Value,
+    /// The step is an agent step of a valid procedure with
+    /// `plan_approval: once`: its next plan passes without asking when this
+    /// one covers it.
+    pub in_use: bool,
+}
+
+/// The answer to `revoke_approval`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked {
+    /// The open runs that were cancelled; empty for a plan.
+    pub cancelled: Vec<Ulid>,
 }
 
 /// The answer to `trust_plugin`: what was trusted.

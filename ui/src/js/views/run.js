@@ -689,7 +689,7 @@ function values(entries) {
  * @param {string} heading
  * @param {boolean} notes say what approving does not cover
  */
-function planCard(plan, heading, notes) {
+export function planCard(plan, heading, notes) {
   const card = h("div", { class: "card" }, h("div", { class: "card-h" }, icon("smart_toy"), h("span", {}, heading)));
   const p = /** @type {{summary?: unknown, calls?: unknown, paths?: {read?: unknown, write?: unknown}} | null} */ (
     plan && typeof plan === "object" ? plan : null

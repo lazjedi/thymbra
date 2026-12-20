@@ -1839,3 +1839,51 @@ async fn an_agent_calls_an_external_plugin() {
     assert_eq!(called, 9);
     assert!(engine.problems().is_empty(), "{:?}", engine.problems());
 }
+
+fn gate(plugins: &str) -> String {
+    format!(
+        "---\nthymbra: 1\nid: gate\ncapabilities:\n  plugins: [{plugins}]\n---\n# Gate\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n"
+    )
+}
+
+#[tokio::test]
+async fn revoking_an_approval_cancels_the_runs_under_it() {
+    let w = World::new(&[("gate.md", gate("shell"))], "2026-12-20T09:00:00Z");
+    let mut engine = w.engine().unwrap();
+    engine.approve_procedure("gate", Actor::Cli).unwrap();
+    let under = engine.start_run("gate", &IndexMap::new()).unwrap();
+    engine.tick();
+    assert!(matches!(
+        step_status(&engine, under, "look"),
+        StepStatus::Waiting { .. }
+    ));
+
+    // Its capabilities change: the approval is outdated, a new run waits for
+    // a new one, and the run that started before keeps its snapshot.
+    w.write("gate.md", &gate("shell, http"));
+    engine.reload().unwrap();
+    let waits = engine.start_run("gate", &IndexMap::new()).unwrap();
+    engine.tick();
+    let machine = |engine: &Engine, run| {
+        engine
+            .open_runs()
+            .find(|(id, _)| *id == run)
+            .and_then(|(_, m)| m.map(|m| m.state().awaiting_procedure_approval))
+    };
+    assert_eq!(machine(&engine, waits), Some(true));
+
+    // Revoking cancels the run under the approval; the other one still waits.
+    assert_eq!(engine.revoke_approval("gate", Actor::Cli).unwrap(), [under]);
+    assert_eq!(machine(&engine, under), None);
+    assert_eq!(machine(&engine, waits), Some(true));
+    let view = |run: Ulid| {
+        let scan = w.scan();
+        views::run_view(views::find(&scan, &run.to_string()).unwrap()).status
+    };
+    assert_eq!(view(under), Some(RunStatus::Cancelled));
+    assert_eq!(view(waits), Some(RunStatus::Waiting));
+    assert!(matches!(
+        engine.revoke_approval("gate", Actor::Cli),
+        Err(Error::NoApproval(_))
+    ));
+}
