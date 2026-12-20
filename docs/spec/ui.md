@@ -96,7 +96,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   > **No procedures yet**
   > A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.
 
-  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide, *Writing procedures* (`site/src/content/docs/guides/writing-procedures.md`), on GitHub in the browser; once the documentation site is published, its page takes that place.
+  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide, *Writing procedures*, on the documentation site in the browser (<https://lazjedi.github.io/thymbra/guides/writing-procedures/>).
 
 ### Schedule in words
 
