@@ -314,6 +314,50 @@ fn revoke_args(procedure: String, plan: Option<String>) -> Vec<OsString> {
     args
 }
 
+/// `daemon log --json`, for the Daemon page's log (`docs/spec/ui.md`,
+/// *Daemon page*): the last `lines` lines, or with `after`, the lines after
+/// that cursor of an earlier answer. `{"path", "size", "keep_mb", "lines",
+/// "more", "cursor", "reset"}`.
+#[tauri::command]
+pub async fn daemon_log(
+    lines: usize,
+    after: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let out = workspace_cli(&state, "daemon", log_args(lines, after)).await?;
+    serde_json::from_str(&out).map_err(|e| format!("the CLI's answer is not JSON: {e}"))
+}
+
+fn log_args(lines: usize, after: Option<String>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "log".into(),
+        "--json".into(),
+        "-n".into(),
+        lines.to_string().into(),
+    ];
+    if let Some(cursor) = after {
+        args.push("--after".into());
+        args.push(cursor.into());
+    }
+    args
+}
+
+/// `daemon log --keep <mb>`: the log's size limit, a user setting for every
+/// workspace.
+#[tauri::command]
+pub async fn daemon_log_keep(mb: u32, state: State<'_, AppState>) -> Result<(), String> {
+    let args = vec!["log".into(), "--keep".into(), mb.to_string().into()];
+    workspace_cli(&state, "daemon", args).await.map(drop)
+}
+
+/// `daemon log --clear`: empties the log and removes its older file; the app
+/// has asked already.
+#[tauri::command]
+pub async fn daemon_log_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let args = vec!["log".into(), "--clear".into()];
+    workspace_cli(&state, "daemon", args).await.map(drop)
+}
+
 /// "Start at login": `daemon install` or `daemon uninstall`. Neither starts
 /// nor stops the daemon.
 #[tauri::command]
@@ -579,6 +623,18 @@ pub async fn hide_to_tray(window: WebviewWindow, state: State<'_, AppState>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_is_read_from_the_end_or_after_a_cursor() {
+        assert_eq!(
+            log_args(200, None),
+            ["log", "--json", "-n", "200"].map(OsString::from)
+        );
+        assert_eq!(
+            log_args(700, Some("12.0.0".into())),
+            ["log", "--json", "-n", "700", "--after", "12.0.0"].map(OsString::from)
+        );
+    }
 
     #[test]
     fn revoking_asks_the_cli_without_its_question() {

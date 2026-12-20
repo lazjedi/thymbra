@@ -119,6 +119,19 @@ export const daemonLogin = (on) => invoke("daemon_login", { on });
 /** `daemon stop`, for "Restart daemon": the connection loop starts it again. @returns {Promise<void>} */
 export const stopDaemon = () => invoke("stop_daemon");
 
+/**
+ * The daemon log: the last `lines` lines, or with `after`, the lines after
+ * that cursor (`daemon log --json`).
+ * @param {number} lines @param {string | null} after @returns {Promise<DaemonLog>}
+ */
+export const daemonLog = (lines, after) => invoke("daemon_log", { lines, after });
+
+/** The log's size limit, a user setting (`daemon log --keep`). @param {number} mb @returns {Promise<void>} */
+export const daemonLogKeep = (mb) => invoke("daemon_log_keep", { mb });
+
+/** Empties the log and removes its older file (`daemon log --clear`). @returns {Promise<void>} */
+export const daemonLogClear = () => invoke("daemon_log_clear");
+
 /** The guide to writing procedures, in the browser. @returns {Promise<void>} */
 export const openGuide = () => invoke("open_guide");
 

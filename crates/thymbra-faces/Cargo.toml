@@ -21,6 +21,8 @@ interprocess = { version = "2.4", features = ["tokio"] }
 jiff = { version = "1.1.1", features = ["serde"] }
 # `thymbra mcp` (ADR-018): the MCP server side, on the standard streams.
 rmcp = { version = "3.14.0", default-features = false, features = ["server", "transport-io"] }
+# Whether the daemon's standard error is its log file, without `unsafe`.
+same-file = "1.0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"

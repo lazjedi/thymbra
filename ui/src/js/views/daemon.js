@@ -1,7 +1,8 @@
 // @ts-check
 // The Daemon page (docs/spec/ui.md, Daemon page), opened from the settings
 // menu or the daemon's chip in the top bar: whether this workspace's daemon
-// runs, "Restart daemon", and "Start at login". It reads
+// runs, "Restart daemon", "Start at login" and its log (`views/daemonlog.js`,
+// a section kept across draws). It reads
 // `thymbra daemon status --json`, so it also works while the app is not
 // connected; its changes go through the CLI. It is drawn again whenever its
 // data changes, and the focused control keeps its focus.
@@ -17,6 +18,7 @@ import { formatTime, t, tn } from "../i18n.js";
  * @property {boolean} busy "Start at login" is being changed
  * @property {(on: boolean) => void} login "Start at login"
  * @property {(openRuns: number) => void} restart "Restart daemon"
+ * @property {import("./daemonlog.js").LogView} log the Log section
  */
 
 /**
@@ -30,6 +32,7 @@ export function paintDaemonPage(root, d) {
       ? document.activeElement.dataset.key
       : undefined;
   const r = d.report;
+  d.log.save();
   root.replaceChildren(
     h(
       "div",
@@ -43,8 +46,10 @@ export function paintDaemonPage(root, d) {
       ),
       d.error ? h("p", { class: "dialog-error", role: "alert" }, icon("error"), h("span", {}, d.error)) : null,
       r === null ? (d.error ? null : h("p", { class: "muted" }, t("daemon_page.loading"))) : [statePart(r, d), loginPart(r, d)],
+      d.log.el,
     ),
   );
+  d.log.restore();
   if (focused) {
     const again = root.querySelector(`[data-key="${CSS.escape(focused)}"]`);
     if (again instanceof HTMLElement) again.focus({ preventScroll: true });

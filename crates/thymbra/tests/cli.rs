@@ -1005,3 +1005,85 @@ fn approvals_are_listed_and_revoked() {
     let out = w.thymbra(&["run", "gate"]).ok();
     assert!(out.stdout.contains("approv"), "{out:?}");
 }
+
+#[test]
+fn the_daemon_log_is_shown_kept_and_cleared() {
+    let w = Ws::new();
+    w.write("wait.md", WAIT);
+    let out = w.thymbra(&["daemon", "log"]).ok();
+    assert!(out.stdout.contains("no log yet"), "{out:?}");
+    started(&w.thymbra(&["run", "wait"]).ok());
+    w.wait_for_log("listening at");
+
+    // Each line once: the daemon writes the file itself, and its standard
+    // error, which goes to the same file, gets nothing more.
+    let text = std::fs::read_to_string(w.root.join(".thymbra/daemon.log")).unwrap();
+    assert_eq!(text.matches("listening at").count(), 1, "{text}");
+    let out = w.thymbra(&["daemon", "log", "-n", "1"]).ok();
+    assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
+
+    let json: Value =
+        serde_json::from_str(&w.thymbra(&["daemon", "log", "--json"]).ok().stdout).unwrap();
+    assert_eq!(json["keep_mb"], 1, "{json}");
+    assert_eq!(json["more"], false, "{json}");
+    assert_eq!(json["reset"], false, "{json}");
+    assert!(json["size"].as_u64().unwrap() > 0, "{json}");
+    assert!(
+        json["path"].as_str().unwrap().ends_with("daemon.log"),
+        "{json}"
+    );
+    let cursor = json["cursor"].as_str().unwrap().to_string();
+    // Only what came after the cursor.
+    let run = started(&w.thymbra(&["run", "wait"]).ok());
+    let short = &run[..12];
+    let mut new = Vec::new();
+    for _ in 0..100 {
+        let json: Value = serde_json::from_str(
+            &w.thymbra(&["daemon", "log", "--json", "--after", &cursor])
+                .ok()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(json["reset"], false, "{json}");
+        new = json["lines"].as_array().unwrap().clone();
+        if new.iter().any(|l| l.as_str().unwrap().contains(short)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        new.iter().any(|l| l.as_str().unwrap().contains(short)),
+        "{new:?}"
+    );
+    assert!(
+        !new.iter()
+            .any(|l| l.as_str().unwrap().contains("listening at")),
+        "{new:?}"
+    );
+    let out = w.thymbra(&["daemon", "log", "--json", "--after", "nonsense"]);
+    assert!(out.stderr.contains("is not a cursor"), "{out:?}");
+
+    // The limit is the user's setting.
+    let out = w.thymbra(&["daemon", "log", "--keep", "5"]).ok();
+    assert!(out.stdout.contains("at most 5 MB"), "{out:?}");
+    let settings = std::fs::read_to_string(w.dir.path().join("config/settings.toml")).unwrap();
+    assert!(settings.ends_with("\ndaemon_log_mb = 5\n"), "{settings}");
+    let out = w.thymbra(&["daemon", "log", "--keep", "0"]);
+    assert!(out.stderr.contains("from 1 to 100"), "{out:?}");
+
+    // Cleared, it starts again empty; an earlier cursor reads it again.
+    let out = w.thymbra(&["daemon", "log", "--clear"]).ok();
+    assert!(out.stdout.contains("Cleared"), "{out:?}");
+    let json: Value = serde_json::from_str(
+        &w.thymbra(&["daemon", "log", "--json", "--after", &cursor])
+            .ok()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(json["reset"], true, "{json}");
+    assert_eq!(json["keep_mb"], 5, "{json}");
+    w.thymbra(&["cancel", &run]).ok();
+    w.wait_for_log("Cancelled");
+    let text = std::fs::read_to_string(w.root.join(".thymbra/daemon.log")).unwrap();
+    assert!(!text.contains("listening at"), "{text}");
+}
