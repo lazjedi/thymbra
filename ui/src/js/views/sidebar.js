@@ -9,7 +9,7 @@ import { needsYou, recentRuns, waitKey } from "../runs.js";
 import { describe } from "../schedule.js";
 import { stateIcon } from "./run.js";
 
-/** @typedef {{ kind: "procedure", path: string } | { kind: "run", id: string } | { kind: "plugins" } | { kind: "secrets" } | { kind: "notifications" } | { kind: "daemon" } | { kind: "history" }} Selection */
+/** @typedef {{ kind: "procedure", path: string } | { kind: "run", id: string } | { kind: "plugins" } | { kind: "secrets" } | { kind: "notifications" } | { kind: "daemon" } | { kind: "history" } | { kind: "approvals" }} Selection */
 
 /**
  * @typedef {object} SidebarData

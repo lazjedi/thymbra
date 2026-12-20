@@ -92,6 +92,21 @@ export const notificationsTurn = (on) => invoke("notifications_turn", { on });
  */
 export const notificationsEvents = (events) => invoke("notifications_events", { events });
 
+// The Approvals page (docs/spec/ui.md, Approvals): `thymbra approvals …`
+// for the open workspace.
+
+/** `approvals --json`. @returns {Promise<ApprovalList>} */
+export const approvalsList = () => invoke("approvals_list");
+
+/**
+ * `approvals revoke <procedure> --yes`, which cancels its open runs; with
+ * `plan`, `--plan <step>`.
+ * @param {string} procedure
+ * @param {string | null} plan
+ * @returns {Promise<void>}
+ */
+export const approvalsRevoke = (procedure, plan) => invoke("approvals_revoke", { procedure, plan });
+
 // The Daemon page (docs/spec/ui.md, Daemon page): `thymbra daemon …` for
 // the open workspace.
 

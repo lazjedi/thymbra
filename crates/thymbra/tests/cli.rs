@@ -918,3 +918,90 @@ fn an_agent_client_runs_thymbra_mcp() {
     assert_eq!(errors, "");
     w.wait_for_show(&run, "claimed by test-agent");
 }
+
+/// `thymbra approvals` lists the approvals and stored plans; `revoke` takes
+/// a procedure's approval back and cancels its open runs, `--plan` forgets
+/// one stored plan (ADR-004).
+#[test]
+fn approvals_are_listed_and_revoked() {
+    let w = Ws::new();
+    let gate = "---\nthymbra: 1\nid: gate\ncapabilities:\n  plugins: [shell]\n---\n# Gate\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n";
+    w.write("gate.md", gate);
+    let out = w.thymbra(&["approvals"]).ok();
+    assert!(out.stdout.contains("no procedure approvals"), "{out:?}");
+    w.thymbra(&["approve-procedure", "gate"]).ok();
+    // A stored plan, as `plan_approval: once` keeps one; `look` is no agent step.
+    let file = w.dir.path().join("config/approvals.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let key = text
+        .lines()
+        .next()
+        .unwrap()
+        .trim_matches(['[', ']'])
+        .to_string();
+    std::fs::write(
+        &file,
+        format!("{text}\n[{key}.plans.look]\napproved_at = \"2026-12-20T10:00:00Z\"\nplan = {{ summary = \"Look around\" }}\n"),
+    )
+    .unwrap();
+    let out = w.thymbra(&["approvals"]).ok();
+    assert!(
+        out.stdout.contains("gate                 approved"),
+        "{out:?}"
+    );
+    assert!(out.stdout.contains("gate › look"), "{out:?}");
+    assert!(out.stdout.contains("(not in use)"), "{out:?}");
+    assert!(out.stdout.contains("    Look around"), "{out:?}");
+    let json: Value =
+        serde_json::from_str(&w.thymbra(&["approvals", "--json"]).ok().stdout).unwrap();
+    assert_eq!(json["procedures"][0]["state"], "approved", "{json}");
+    assert_eq!(json["procedures"][0]["title"], "Gate", "{json}");
+    assert_eq!(json["plans"][0]["step"], "look", "{json}");
+    assert_eq!(json["plans"][0]["in_use"], false, "{json}");
+
+    // A changed block makes the approval outdated.
+    w.write("gate.md", &gate.replace("[shell]", "[shell, http]"));
+    let json: Value =
+        serde_json::from_str(&w.thymbra(&["approvals", "--json"]).ok().stdout).unwrap();
+    assert_eq!(json["procedures"][0]["state"], "outdated", "{json}");
+    w.write("gate.md", gate);
+
+    // An open run is cancelled with the approval, but not without asking.
+    let run = started(&w.thymbra(&["run", "gate"]).ok());
+    w.wait_for_show(&run, "waiting (needs_input)");
+    let out = w.thymbra(&["approvals", "revoke", "gate"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("add --yes"), "{out:?}");
+    let out = w.thymbra(&["approvals", "revoke", "gate", "--yes"]).ok();
+    assert!(
+        out.stdout.contains("Revoked the approval of `gate`"),
+        "{out:?}"
+    );
+    assert!(
+        out.stdout.contains(&format!("Cancelled run {run}")),
+        "{out:?}"
+    );
+    w.wait_for_show(&run, "Status     cancelled");
+    let out = w.thymbra(&["approvals", "revoke", "gate"]);
+    assert!(out.stderr.contains("`gate` has no approval"), "{out:?}");
+
+    // The plan stays until it is forgotten.
+    let out = w.thymbra(&["approvals"]).ok();
+    assert!(!out.stdout.contains("Procedure approvals"), "{out:?}");
+    assert!(out.stdout.contains("gate › look"), "{out:?}");
+    let out = w
+        .thymbra(&["approvals", "revoke", "gate", "--plan", "look"])
+        .ok();
+    assert!(
+        out.stdout.contains("Forgot the stored plan of step `look`"),
+        "{out:?}"
+    );
+    let out = w.thymbra(&["approvals", "revoke", "gate", "--plan", "look"]);
+    assert!(out.stderr.contains("has no stored plan"), "{out:?}");
+    let out = w.thymbra(&["approvals"]).ok();
+    assert!(out.stdout.contains("no procedure approvals"), "{out:?}");
+
+    // The next run waits for a new approval.
+    let out = w.thymbra(&["run", "gate"]).ok();
+    assert!(out.stdout.contains("approv"), "{out:?}");
+}

@@ -92,6 +92,38 @@ interface DaemonReport {
   linger: boolean;
 }
 
+/** `thymbra approvals --json`: this workspace's approvals and stored plans (the Approvals page). */
+interface ApprovalList {
+  /** By procedure id. */
+  procedures: ProcedureApproval[];
+  /** By procedure id, then step id. */
+  plans: StoredPlan[];
+}
+
+/** `approved`: in use; `outdated`: the capabilities changed since; `invalid`: the file has errors now; `gone`: no file has the id. */
+type ApprovalState = "approved" | "outdated" | "invalid" | "gone";
+
+interface ProcedureApproval {
+  procedure: string;
+  /** `null` when no valid file has the id. */
+  title: string | null;
+  approved_at: Timestamp | null;
+  state: ApprovalState;
+}
+
+/** A `plan_approval: once` step's last approved plan. */
+interface StoredPlan {
+  procedure: string;
+  title: string | null;
+  step: string;
+  step_title: string | null;
+  approved_at: Timestamp;
+  /** In the plan format: `summary`, `calls`, `paths`. */
+  plan: unknown;
+  /** An agent step of a valid procedure with `plan_approval: once`. */
+  in_use: boolean;
+}
+
 /** One of `GET /procedures`. */
 interface ProcedureInfo {
   /** `null` if even the id could not be read. */

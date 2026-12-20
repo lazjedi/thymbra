@@ -283,6 +283,37 @@ pub async fn daemon_status(state: State<'_, AppState>) -> Result<Value, String> 
     serde_json::from_str(&out).map_err(|e| format!("the CLI's answer is not JSON: {e}"))
 }
 
+/// `approvals --json`, for the Approvals page (`docs/spec/ui.md`,
+/// *Approvals*): `{"procedures", "plans"}`.
+#[tauri::command]
+pub async fn approvals_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let out = workspace_cli(&state, "approvals", vec!["--json".into()]).await?;
+    serde_json::from_str(&out).map_err(|e| format!("the CLI's answer is not JSON: {e}"))
+}
+
+/// `approvals revoke <procedure> --yes`, which cancels the procedure's open
+/// runs, or with `plan`, `--plan <step>`: the app has asked already.
+#[tauri::command]
+pub async fn approvals_revoke(
+    procedure: String,
+    plan: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    workspace_cli(&state, "approvals", revoke_args(procedure, plan))
+        .await
+        .map(drop)
+}
+
+fn revoke_args(procedure: String, plan: Option<String>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["revoke".into(), procedure.into()];
+    if let Some(step) = plan {
+        args.push("--plan".into());
+        args.push(step.into());
+    }
+    args.push("--yes".into());
+    args
+}
+
 /// "Start at login": `daemon install` or `daemon uninstall`. Neither starts
 /// nor stops the daemon.
 #[tauri::command]
@@ -548,6 +579,18 @@ pub async fn hide_to_tray(window: WebviewWindow, state: State<'_, AppState>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoking_asks_the_cli_without_its_question() {
+        assert_eq!(
+            revoke_args("gate".into(), None),
+            ["revoke", "gate", "--yes"].map(OsString::from)
+        );
+        assert_eq!(
+            revoke_args("gate".into(), Some("look".into())),
+            ["revoke", "gate", "--plan", "look", "--yes"].map(OsString::from)
+        );
+    }
 
     #[test]
     fn events_for_the_cli() {

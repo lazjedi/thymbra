@@ -18,13 +18,16 @@ import { parseTrayKey } from "../tray.js";
 import { setNames, unsetOf } from "../secrets.js";
 import { withEvent } from "../notifications.js";
 import { scheduled } from "../daemon.js";
+import { approvalOf, openRunsOf, revokeAsks } from "../approvals.js";
 import {
+  forgetPlanDialog,
   installDialog,
   loginOffDialog,
   newProcedureDialog,
   removeDialog,
   removeSecretDialog,
   restartDialog,
+  revokeDialog,
   runDialog,
   secretDialog,
   trustDialog,
@@ -34,6 +37,7 @@ import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
 import { paintNotifications } from "./notifications.js";
 import { paintDaemonPage } from "./daemon.js";
+import { paintApprovals } from "./approvals.js";
 import { closeMenu, popup } from "./menu.js";
 import { paintHistory } from "./history.js";
 import { PAGE, startFilter } from "../history.js";
@@ -132,6 +136,10 @@ export class Shell {
     this.daemonReportError = null;
     /** "Start at login" is being changed */
     this.loginBusy = false;
+    /** @type {ApprovalList | null} this workspace's approvals and stored plans, `null` until the CLI answers */
+    this.approvalList = null;
+    /** @type {string | null} why `approvals --json` failed */
+    this.approvalsError = null;
     /** @type {import("../history.js").HistoryFilter} the Runs page's filters, kept while the workspace is open */
     this.historyFilter = startFilter();
     /** how many rows the Runs page shows */
@@ -155,6 +163,8 @@ export class Shell {
       if (this.selected?.kind === "notifications") this.loadNotifications();
       // A terminal may have run `thymbra daemon install` or `stop`.
       if (this.selected?.kind === "daemon") this.loadDaemonPage();
+      // ... or `thymbra approvals revoke`.
+      this.loadApprovals();
     });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -200,6 +210,8 @@ export class Shell {
     this.daemonReport = null;
     this.daemonReportError = null;
     this.loginBusy = false;
+    this.approvalList = null;
+    this.approvalsError = null;
     this.historyFilter = startFilter();
     this.historyShown = PAGE;
     this.historyScroll = 0;
@@ -301,6 +313,8 @@ export class Shell {
         // Who uses a plugin or a secret comes from the procedures.
         if (this.selected?.kind === "plugins") this.loadPlugins();
         this.loadSecrets();
+        // An approval given or taken back.
+        this.loadApprovals();
         break;
       case "appended":
         this.refresher?.changed(d.run_id);
@@ -327,6 +341,7 @@ export class Shell {
     this.loadSecrets();
     if (this.selected?.kind === "notifications") this.loadNotifications();
     if (this.selected?.kind === "daemon") this.loadDaemonPage();
+    this.loadApprovals();
     if (this.selected?.kind === "run") {
       this.logs.clear();
       this.refresher?.changed(this.selected.id);
@@ -575,6 +590,61 @@ export class Shell {
     this.paintSidebar();
     this.paintDetail();
     $("#detail").scrollTop = this.historyScroll;
+  }
+
+  /** The Approvals page (docs/spec/ui.md, Approvals); it asks the CLI each time it opens. */
+  openApprovals() {
+    this.drawer(false);
+    this.selected = { kind: "approvals" };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+    this.loadApprovals();
+  }
+
+  /** `approvals --json`: for the page and the procedure page's "Approved … · Revoke…". */
+  async loadApprovals() {
+    const ws = this.ws;
+    try {
+      const l = await rust.approvalsList();
+      if (ws !== this.ws) return;
+      this.approvalList = l;
+      this.approvalsError = null;
+    } catch (e) {
+      if (ws !== this.ws) return;
+      this.approvalsError = messageOf(e);
+    }
+    if (this.selected?.kind === "approvals" || this.selected?.kind === "procedure") this.paintDetail();
+  }
+
+  /**
+   * Takes back a procedure's approval, which cancels its open runs; it asks
+   * first unless the entry is unused and cancels nothing.
+   * @param {ProcedureApproval} a
+   */
+  revokeApproval(a) {
+    const revoke = async () => {
+      await rust.approvalsRevoke(a.procedure, null);
+      await this.loadApprovals();
+      this.loadProcedures();
+    };
+    const runs = this.runs ?? [];
+    const plans = (this.approvalList?.plans ?? []).some((p) => p.procedure === a.procedure);
+    if (revokeAsks(a, runs)) revokeDialog(a, openRunsOf(runs, a.procedure), plans, revoke);
+    else revoke().catch((e) => snack(messageOf(e)));
+  }
+
+  /**
+   * Forgets a stored plan; it asks first while the plan is in use.
+   * @param {StoredPlan} p
+   */
+  forgetPlan(p) {
+    const forget = async () => {
+      await rust.approvalsRevoke(p.procedure, p.step);
+      await this.loadApprovals();
+    };
+    if (p.in_use) forgetPlanDialog(p, forget);
+    else forget().catch((e) => snack(messageOf(e)));
   }
 
   /** The Daemon page (docs/spec/ui.md, Daemon page); it asks the CLI each time it opens. */
@@ -1031,7 +1101,7 @@ export class Shell {
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
    * the tray", off on a desktop without a tray, "Plugins…", "Secrets…",
-   * "Notifications…" and "Daemon…".
+   * "Notifications…", "Approvals…" and "Daemon…".
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -1092,6 +1162,16 @@ export class Shell {
             { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openNotifications()) },
             icon("notifications"),
             h("span", { class: "txt" }, t("settings.notifications")),
+          ),
+        ),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openApprovals()) },
+            icon("verified_user"),
+            h("span", { class: "txt" }, t("settings.approvals")),
           ),
         ),
         h(
@@ -1216,6 +1296,7 @@ export class Shell {
     if (this.selected?.kind === "notifications") return this.paintNotifications(detail);
     if (this.selected?.kind === "daemon") return this.paintDaemonPage(detail);
     if (this.selected?.kind === "history") return this.paintHistory(detail);
+    if (this.selected?.kind === "approvals") return this.paintApprovals(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -1237,6 +1318,8 @@ export class Shell {
       approve: () => this.approveProcedure(),
       openRun: (run) => this.openRun(run, null),
       showAll: () => this.openHistory({ procedure: p.id ?? undefined }),
+      approval: p.state === "ok" ? approvalOf(this.approvalList, p.id) : null,
+      revoke: (a) => this.revokeApproval(a),
       unsetSecrets: (names) => this.unsetSecrets(names),
       setSecret: (name) => this.setSecret(name),
     });
@@ -1308,6 +1391,20 @@ export class Shell {
         this.changeNotifications(() => rust.notificationsEvents(withEvent(n?.notify_on ?? [], event, on))),
       test: (channel) => this.testNotification(channel),
       openConfig: () => rust.openPath("thymbra.toml").catch((e) => snack(messageOf(e))),
+    });
+  }
+
+  /** @param {HTMLElement} detail */
+  paintApprovals(detail) {
+    paintApprovals(detail, {
+      list: this.approvalList,
+      error: this.approvalsError,
+      revoke: (a) => this.revokeApproval(a),
+      forget: (p) => this.forgetPlan(p),
+      openProcedure: (id) => {
+        const path = this.procedures?.find((p) => p.id === id)?.path;
+        if (path) this.openProcedure(path);
+      },
     });
   }
 

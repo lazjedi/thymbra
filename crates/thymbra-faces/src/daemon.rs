@@ -40,8 +40,8 @@ use crate::http;
 use crate::notify::{Decision, Notification, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
-    PlanInfo, PluginTool, PluginTools, Request, Response, Started, TestChannel, ToolResult,
-    TrustedPlugin, VERSION, code,
+    PlanInfo, PluginTool, PluginTools, Request, Response, Revoked, Started, TestChannel,
+    ToolResult, TrustedPlugin, VERSION, code,
 };
 use crate::read;
 
@@ -138,7 +138,10 @@ impl From<engine::Error> for Failure {
     fn from(e: engine::Error) -> Failure {
         use engine::Error as E;
         let kind = match &e {
-            E::Find(FindError::NotFound(_)) | E::UnknownProcedure(_) => FailureKind::NotFound,
+            E::Find(FindError::NotFound(_))
+            | E::UnknownProcedure(_)
+            | E::NoApproval(_)
+            | E::NoStoredPlan { .. } => FailureKind::NotFound,
             E::Find(FindError::Ambiguous(_))
             | E::Input(_)
             | E::Run(run::EngineError::BadPlan(_))
@@ -821,6 +824,16 @@ fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Resu
         )),
         Call::Cancel { run } => done(engine.command(&run, Command::Cancel { by })),
         Call::ApproveProcedure { id } => done(engine.approve_procedure(&id, by)),
+        Call::RevokeApproval { procedure, plan } => match plan {
+            Some(step) => engine
+                .forget_plan(&procedure, &step)
+                .map(|()| to_value(&Revoked { cancelled: vec![] }))
+                .map_err(Failure::from),
+            None => engine
+                .revoke_approval(&procedure, by)
+                .map(|cancelled| to_value(&Revoked { cancelled }))
+                .map_err(Failure::from),
+        },
         Call::TrustPlugin { id } => engine
             .trust_plugin(&id, by)
             .map(|t| {

@@ -3,11 +3,12 @@
 // procedure's inputs, the question before cancelling a run, "New procedure",
 // the note at the first close to the tray, the plugins page's install,
 // trust, untrust and remove, a secret's value and its removal, and the Daemon
-// page's restart and "Start at login" off. They use the page's one
+// page's restart and "Start at login" off, and the Approvals page's revoke
+// and forget. They use the page's one
 // `<dialog id="dialog">`; Escape closes it as Cancel.
 
 import { $, h, icon, inlineCode } from "../dom.js";
-import { t, tn } from "../i18n.js";
+import { formatTime, t, tn } from "../i18n.js";
 import { messageOf } from "../connection.js";
 import { idProblem, suggestId } from "../ids.js";
 import { body, initial, problem } from "../inputs.js";
@@ -610,5 +611,57 @@ export function loginOffDialog(procedures, turnOff) {
     ok: t("action.turn_off"),
     okIcon: "block",
     act: turnOff,
+  });
+}
+
+/**
+ * Taking back procedure `a`'s approval (ADR-004): its next runs wait for a
+ * new one, and its open runs are cancelled.
+ * @param {ProcedureApproval} a
+ * @param {RunSummary[]} open its open runs
+ * @param {boolean} plans whether it has stored plans, which stay
+ * @param {() => Promise<void>} revoke
+ */
+export function revokeDialog(a, open, plans, revoke) {
+  const name = a.title ?? a.procedure;
+  actDialog({
+    title: t("approvals.revoke_title", { name }),
+    body: [
+      h("p", {}, t(a.state === "approved" || a.state === "invalid" ? "approvals.revoke_text" : "approvals.forget_text")),
+      open.length
+        ? [
+            warn("warning", tn("approvals.revoke_runs", open.length)),
+            h(
+              "ul",
+              { class: "plain uses" },
+              open.map((r) =>
+                h("li", {}, h("b", {}, formatTime(r.created ?? r.scheduled_for)), ` · ${t(`run.status.${r.status ?? "unreadable"}`)}`),
+              ),
+            ),
+          ]
+        : null,
+      plans ? h("p", { class: "muted" }, t("approvals.revoke_plans")) : null,
+    ],
+    ok: t(a.state === "approved" || a.state === "invalid" ? "action.revoke" : "action.forget"),
+    okIcon: "block",
+    danger: true,
+    act: revoke,
+  });
+}
+
+/**
+ * Forgetting a stored plan that is in use: the step's next plan asks a
+ * person again. No run changes.
+ * @param {StoredPlan} p
+ * @param {() => Promise<void>} forget
+ */
+export function forgetPlanDialog(p, forget) {
+  actDialog({
+    title: t("approvals.forget_plan_title", { step: p.step_title ?? p.step }),
+    body: [h("p", {}, t("approvals.forget_plan_text", { name: p.title ?? p.procedure }))],
+    ok: t("action.forget"),
+    okIcon: "delete",
+    danger: true,
+    act: forget,
   });
 }

@@ -61,6 +61,8 @@ fn main() {
             commands::connection,
             commands::start_daemon,
             commands::daemon_status,
+            commands::approvals_list,
+            commands::approvals_revoke,
             commands::daemon_login,
             commands::stop_daemon,
             commands::open_path,

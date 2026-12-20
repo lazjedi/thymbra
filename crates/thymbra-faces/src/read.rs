@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::Serialize;
-use thymbra_core::approvals::ApprovalStore;
+use thymbra_core::approvals::{ApprovalStore, capabilities_hash};
 use thymbra_core::diagnostics::Diagnostic;
 use thymbra_core::interp::{Reference, Template};
 use thymbra_core::plugins::manifest::{self, Manifest};
 use thymbra_core::plugins::trust::TrustStatus;
-use thymbra_core::procedure::{BUILTIN_PLUGINS, Executor, Procedure, Step};
+use thymbra_core::procedure::{BUILTIN_PLUGINS, Executor, PlanApproval, Procedure, Step};
 use thymbra_core::run::{self, RunStatus, StepState, StepStatus};
 use thymbra_core::runlog::store::{self, RunScan};
 use thymbra_core::runlog::{
@@ -25,11 +25,12 @@ use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
 use thymbra_core::workspace::{NotifyEvent, PLUGINS_DIR, Workspace, WorkspaceError};
 
 use crate::protocol::{
-    CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, ManifestInfo, MissedInfo,
-    NotificationSettings, PassedCapabilities, PluginInfo, PluginList, PluginSecret, PluginUse,
-    PluginWait, ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary,
-    SecretList, SecretName, SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline,
-    WaitingInfo, WebhookInfo,
+    ApprovalList, ApprovalState, CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo,
+    InputOutline, ManifestInfo, MissedInfo, NotificationSettings, PassedCapabilities, PluginInfo,
+    PluginList, PluginSecret, PluginUse, PluginWait, ProcedureApproval, ProcedureDetail,
+    ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, SecretList, SecretName,
+    SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline, StoredPlanInfo, WaitingInfo,
+    WebhookInfo,
 };
 
 /// Every procedure file with its state and next scheduled run.
@@ -303,6 +304,56 @@ pub fn notifications(ws: &Workspace, settings: Option<&Path>) -> NotificationSet
             events: names(&h.events),
         }),
     }
+}
+
+/// `ws`'s procedure approvals and stored plans, each with whether it is in
+/// use (`thymbra approvals`, ADR-004).
+pub fn approvals(ws: &Workspace, approvals: &ApprovalStore) -> Result<ApprovalList, String> {
+    let records = approvals.records().map_err(|e| e.to_string())?;
+    let set = ws.load_procedures().map_err(|e| e.to_string())?;
+    let invalid: BTreeSet<&str> = set
+        .invalid()
+        .filter_map(|e| e.parsed.declared_id.as_deref())
+        .collect();
+    let mut list = ApprovalList {
+        procedures: Vec::new(),
+        plans: Vec::new(),
+    };
+    for r in records {
+        let p = set.get(&r.procedure_id);
+        let title = p.map(|p| p.title.clone());
+        if r.capabilities.is_some() {
+            let state = match p {
+                Some(p) if r.capabilities == Some(capabilities_hash(&p.capabilities)) => {
+                    ApprovalState::Approved
+                }
+                Some(_) => ApprovalState::Outdated,
+                None if invalid.contains(r.procedure_id.as_str()) => ApprovalState::Invalid,
+                None => ApprovalState::Gone,
+            };
+            list.procedures.push(ProcedureApproval {
+                procedure: r.procedure_id.clone(),
+                title: title.clone(),
+                approved_at: r.approved_at,
+                state,
+            });
+        }
+        for plan in r.plans {
+            let step = p.and_then(|p| p.steps.iter().find(|s| s.id == plan.step));
+            let in_use = p.is_some_and(|p| p.plan_approval == PlanApproval::Once)
+                && step.is_some_and(|s| s.executor == Executor::Agent);
+            list.plans.push(StoredPlanInfo {
+                procedure: r.procedure_id.clone(),
+                title: title.clone(),
+                step_title: step.map(|s| s.title.clone()),
+                step: plan.step,
+                approved_at: plan.approved_at,
+                plan: serde_json::to_value(&plan.plan).unwrap_or_default(),
+                in_use,
+            });
+        }
+    }
+    Ok(list)
 }
 
 /// The user's secrets with who uses each in `ws`, and the names `ws` uses

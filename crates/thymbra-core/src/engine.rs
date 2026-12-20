@@ -93,6 +93,10 @@ pub enum Error {
     Ended(Ulid),
     #[error("run {0} has not started yet")]
     NotStarted(Ulid),
+    #[error("`{0}` has no approval in this workspace")]
+    NoApproval(String),
+    #[error("step `{step}` of `{procedure}` has no stored plan")]
+    NoStoredPlan { procedure: String, step: String },
     /// An agent's call was not made (ADR-018). The log has it as
     /// `tool_called`, with this reason.
     #[error("{0}")]
@@ -1425,6 +1429,47 @@ impl Engine {
             .collect();
         for run_id in waiting {
             self.command(&run_id.to_string(), Command::ApproveProcedure { by })?;
+        }
+        Ok(())
+    }
+
+    /// Takes back the approval of procedure `procedure_id` (ADR-004): its
+    /// next runs wait for a new one, and its open runs are cancelled, by
+    /// `by`. Its stored plans stay. Returns the cancelled runs. The
+    /// procedure need not be valid, or still there.
+    pub fn revoke_approval(&mut self, procedure_id: &str, by: Actor) -> Result<Vec<Ulid>> {
+        if !self.approvals.revoke(procedure_id)? {
+            return Err(Error::NoApproval(procedure_id.into()));
+        }
+        let _ = self.events.send(EngineEvent::ProceduresChanged);
+        // The runs that run under the approval are cancelled. A pending run
+        // has no machine yet: when it starts it finds no approval and waits
+        // for one, like the runs that wait for a new approval already.
+        let open: Vec<Ulid> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| {
+                r.setup.header.procedure_id == procedure_id
+                    && r.machine
+                        .as_ref()
+                        .is_some_and(|m| !m.state().awaiting_procedure_approval)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for run_id in &open {
+            self.command(&run_id.to_string(), Command::Cancel { by })?;
+        }
+        Ok(open)
+    }
+
+    /// Forgets the stored plan of `step` of procedure `procedure_id`: its
+    /// next plan asks a person again (ADR-004). Runs are not touched.
+    pub fn forget_plan(&mut self, procedure_id: &str, step: &str) -> Result<()> {
+        if !self.approvals.forget_plan(procedure_id, step)? {
+            return Err(Error::NoStoredPlan {
+                procedure: procedure_id.into(),
+                step: step.into(),
+            });
         }
         Ok(())
     }

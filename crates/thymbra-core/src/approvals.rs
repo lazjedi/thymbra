@@ -98,6 +98,27 @@ struct StoredPlan {
     plan: Plan,
 }
 
+/// One procedure's entry for this workspace, as `thymbra approvals` lists
+/// it: its approval, if any, and its stored plans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalRecord {
+    pub procedure_id: String,
+    /// The hash of the `capabilities` block that was approved; `None`: only
+    /// plans were stored.
+    pub capabilities: Option<String>,
+    pub approved_at: Option<Timestamp>,
+    /// In step order of their ids.
+    pub plans: Vec<PlanRecord>,
+}
+
+/// A stored `plan_approval: once` plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanRecord {
+    pub step: String,
+    pub approved_at: Timestamp,
+    pub plan: Plan,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
     #[error("no user config folder (set {CONFIG_DIR_ENV})")]
@@ -210,6 +231,71 @@ impl ApprovalStore {
         self.write(&all)
     }
 
+    /// This workspace's entries, by procedure id. An unreadable file is an
+    /// error, not an empty list.
+    pub fn records(&self) -> Result<Vec<ApprovalRecord>, ApprovalError> {
+        let prefix = format!("{}/", self.workspace);
+        Ok(self
+            .read()?
+            .into_iter()
+            .filter_map(|(key, e)| {
+                let id = key.strip_prefix(&prefix)?.to_string();
+                Some(ApprovalRecord {
+                    procedure_id: id,
+                    capabilities: e.capabilities,
+                    approved_at: e.approved_at,
+                    plans: e
+                        .plans
+                        .into_iter()
+                        .map(|(step, p)| PlanRecord {
+                            step,
+                            approved_at: p.approved_at,
+                            plan: p.plan,
+                        })
+                        .collect(),
+                })
+            })
+            .collect())
+    }
+
+    /// Takes back the approval of procedure `procedure_id`; its stored plans
+    /// stay. Says whether there was one.
+    pub fn revoke(&self, procedure_id: &str) -> Result<bool, ApprovalError> {
+        let mut all = self.read()?;
+        let key = self.key(procedure_id);
+        let Some(entry) = all.get_mut(&key) else {
+            return Ok(false);
+        };
+        if entry.capabilities.is_none() {
+            return Ok(false);
+        }
+        entry.capabilities = None;
+        entry.approved_at = None;
+        if entry.plans.is_empty() {
+            all.remove(&key);
+        }
+        self.write(&all)?;
+        Ok(true)
+    }
+
+    /// Forgets the stored plan of `step`, so that its next plan asks a
+    /// person again. Says whether there was one.
+    pub fn forget_plan(&self, procedure_id: &str, step: &str) -> Result<bool, ApprovalError> {
+        let mut all = self.read()?;
+        let key = self.key(procedure_id);
+        let Some(entry) = all.get_mut(&key) else {
+            return Ok(false);
+        };
+        if entry.plans.remove(step).is_none() {
+            return Ok(false);
+        }
+        if entry.plans.is_empty() && entry.capabilities.is_none() {
+            all.remove(&key);
+        }
+        self.write(&all)?;
+        Ok(true)
+    }
+
     fn write(&self, all: &BTreeMap<String, Entry>) -> Result<(), ApprovalError> {
         let err = |message: String| ApprovalError::File {
             path: self.path.clone(),
@@ -319,6 +405,42 @@ mod tests {
 
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(".plans.fetch"), "{text}");
+    }
+
+    #[test]
+    fn approvals_and_plans_are_listed_and_taken_back_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("approvals.toml");
+        let (ws_a, ws_b) = (dir.path().join("a"), dir.path().join("b"));
+        let a = ApprovalStore::at(file.clone(), &ws_a);
+        let b = ApprovalStore::at(file.clone(), &ws_b);
+        let p = procedure("capabilities:\n  plugins: [shell]\n");
+        let plan = Plan::from_value(serde_json::json!({"summary": "Look"})).unwrap();
+        let at: Timestamp = "2026-12-20T10:00:00Z".parse().unwrap();
+        a.approve(&p, at).unwrap();
+        a.remember_plan("p", "look", &plan, at).unwrap();
+        a.remember_plan("q", "sum", &plan, at).unwrap();
+        b.approve(&p, at).unwrap();
+
+        let records = a.records().unwrap();
+        assert_eq!(records.len(), 2, "only this workspace's: {records:?}");
+        assert_eq!(records[0].procedure_id, "p");
+        assert_eq!(records[0].approved_at, Some(at));
+        assert_eq!(records[0].plans[0].step, "look");
+        assert_eq!(records[1].procedure_id, "q");
+        assert_eq!(records[1].capabilities, None);
+
+        // Revoking keeps the plans; forgetting the last of them drops the entry.
+        assert!(a.revoke("p").unwrap());
+        assert!(!a.is_approved(&p));
+        assert_eq!(a.stored_plan("p", "look"), Some(plan.clone()));
+        assert!(!a.revoke("p").unwrap(), "nothing left to revoke");
+        assert!(a.forget_plan("p", "look").unwrap());
+        assert!(!a.forget_plan("p", "look").unwrap());
+        assert!(a.forget_plan("q", "sum").unwrap());
+        assert!(a.records().unwrap().is_empty());
+        // The other workspace keeps its approval.
+        assert!(b.is_approved(&p));
     }
 
     #[test]
