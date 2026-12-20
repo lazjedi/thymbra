@@ -44,7 +44,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::daemon::{self, Failure, FailureKind, Shared};
-use crate::protocol::Call;
+use crate::protocol::{Call, TestChannel};
 use crate::read::{self, OutputError};
 
 /// The token's file in the user config folder (`docs/spec/workspace.md`).
@@ -156,6 +156,8 @@ fn router(face: Arc<Face>) -> Router {
         .route("/runs/{run}/steps/{step}/output", get(output))
         .route("/plugins", get(plugins))
         .route("/secrets", get(secrets))
+        .route("/notifications", get(notifications))
+        .route("/notifications/test", post(test_notification))
         .route("/events", get(events))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "no such resource") })
         .layer(middleware::from_fn_with_state(face.clone(), guard))
@@ -505,6 +507,27 @@ async fn plugins(State(f): Face_, Extension(c): By) -> Response {
 /// (ADR-008).
 async fn secrets(State(f): Face_, Extension(c): By) -> Response {
     answer(&f, c, Call::ListSecrets).await
+}
+
+/// The user's notification settings and the workspace's webhook, without
+/// its URL.
+async fn notifications(State(f): Face_, Extension(c): By) -> Response {
+    answer(&f, c, Call::GetNotifications).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestNotification {
+    channel: TestChannel,
+}
+
+/// `{"channel": "os" | "webhook"}`: sends a test message; `204` once it is
+/// sent.
+async fn test_notification(State(f): Face_, Extension(c): By, bytes: Bytes) -> Response {
+    match body::<TestNotification>(&bytes) {
+        Ok(b) => answer(&f, c, Call::TestNotification { channel: b.channel }).await,
+        Err(r) => r,
+    }
 }
 
 /// The live view (ADR-010): every event written to a run log

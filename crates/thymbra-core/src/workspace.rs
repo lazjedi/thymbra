@@ -186,6 +186,19 @@ pub enum NotifyEvent {
 }
 
 impl NotifyEvent {
+    /// Every kind, in the order they are listed.
+    pub const ALL: [NotifyEvent; 4] = [
+        NotifyEvent::Waiting,
+        NotifyEvent::Failed,
+        NotifyEvent::Succeeded,
+        NotifyEvent::Cancelled,
+    ];
+
+    /// The kind named `name`, as in `thymbra.toml` and `settings.toml`.
+    pub fn parse(name: &str) -> Option<NotifyEvent> {
+        NotifyEvent::ALL.into_iter().find(|e| e.as_str() == name)
+    }
+
     /// The name used in `thymbra.toml` and `settings.toml`.
     pub fn as_str(self) -> &'static str {
         match self {

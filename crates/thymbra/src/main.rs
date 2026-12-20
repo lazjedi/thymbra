@@ -9,6 +9,7 @@
 mod connect;
 mod install;
 mod local;
+mod notifications;
 mod os_notify;
 mod plugin;
 mod render;
@@ -118,6 +119,11 @@ enum Cmd {
         #[command(subcommand)]
         action: SecretCmd,
     },
+    /// Show and change your OS notifications, and send a test message
+    Notifications {
+        #[command(subcommand)]
+        action: Option<NotificationsCmd>,
+    },
     /// Install, list, trust and remove external plugins
     Plugin {
         #[command(subcommand)]
@@ -140,6 +146,23 @@ enum SecretCmd {
     List,
     /// Remove a secret and its value
     Rm { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum NotificationsCmd {
+    /// Show OS notifications (for every workspace)
+    On,
+    /// Show none at all
+    Off,
+    /// Which run changes give one: a list of waiting, failed, succeeded,
+    /// cancelled (e.g. `waiting,failed`), or `none`
+    Events { list: String },
+    /// Send a test notification through the daemon (starts it)
+    Test {
+        /// To the workspace's webhook instead
+        #[arg(long)]
+        webhook: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -264,9 +287,32 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    // Notification settings are the user's too; only a test needs the
+    // workspace's daemon.
+    if let Cmd::Notifications { action } = &cli.command {
+        match action {
+            None => {
+                let ws = match cli.workspace {
+                    Some(d) => Some(open_workspace(Some(d))?),
+                    None => Workspace::find(&std::env::current_dir()?).ok(),
+                };
+                print!("{}", notifications::show(ws.as_ref())?);
+            }
+            Some(NotificationsCmd::On) => notifications::turn(true)?,
+            Some(NotificationsCmd::Off) => notifications::turn(false)?,
+            Some(NotificationsCmd::Events { list }) => notifications::events(list)?,
+            Some(NotificationsCmd::Test { webhook }) => {
+                let ws = open_workspace(cli.workspace)?;
+                notifications::test(&ws, *webhook).await?;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let ws = open_workspace(cli.workspace)?;
     match cli.command {
-        Cmd::Init { .. } | Cmd::Secret { .. } => unreachable!("handled above"),
+        Cmd::Init { .. } | Cmd::Secret { .. } | Cmd::Notifications { .. } => {
+            unreachable!("handled above")
+        }
         Cmd::New { id, title } => {
             let path = local::new_procedure(&ws, &id, title.as_deref())?;
             println!("Created {}", path.display());
@@ -522,7 +568,7 @@ async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
         clock: Arc::new(SystemClock),
         approvals: approvals(&ws)?,
         settings: UserSettings::default_path(),
-        notifier: Arc::new(os_notify::OsNotifier),
+        notifier: Arc::new(os_notify::OsNotifier::for_this_computer()),
         http_token: approvals::config_dir().map(|d| d.join(http::TOKEN_FILE)),
     };
     match daemon::run(ws, services, shutdown_signal()).await {

@@ -418,3 +418,29 @@ interface SecretUse {
   /** A procedure's steps that read it; empty: only its `capabilities.secrets`. */
   steps: string[];
 }
+
+// ---------- Notifications (`GET /notifications`) ----------
+
+/** A run change that can give a notification. */
+type NotifyEvent = "waiting" | "failed" | "succeeded" | "cancelled";
+
+/** The user's notification settings and the workspace's webhook. */
+interface NotificationSettings {
+  /** From `settings.toml`, for every workspace. */
+  os_notifications: boolean;
+  /** In the order of `EVENTS` in `js/notifications.js`. */
+  notify_on: NotifyEvent[];
+  /** Why `settings.toml` cannot be read; the defaults apply meanwhile. */
+  problem: string | null;
+  /** As the daemon read `thymbra.toml` when it started; `null`: none. */
+  webhook: WebhookInfo | null;
+}
+
+/** A webhook without its URL. */
+interface WebhookInfo {
+  /** The secret that holds the URL; `null`: the URL is in `thymbra.toml`. */
+  url_secret: string | null;
+  /** The secret sent as a bearer token. */
+  secret: string | null;
+  events: NotifyEvent[];
+}

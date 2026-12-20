@@ -74,6 +74,8 @@ fn main() {
             commands::plugin_remove,
             commands::secret_set,
             commands::secret_remove,
+            commands::notifications_turn,
+            commands::notifications_events,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");

@@ -20,14 +20,16 @@ use thymbra_core::runlog::store::{self, RunScan};
 use thymbra_core::runlog::{
     ApprovalSubject, Event, EventRecord, OccurrenceSkipReason, sidecar_dir,
 };
+use thymbra_core::settings::UserSettings;
 use thymbra_core::views::{self, FindError, ProcedureView, RunView, Waiting};
-use thymbra_core::workspace::{PLUGINS_DIR, Workspace, WorkspaceError};
+use thymbra_core::workspace::{NotifyEvent, PLUGINS_DIR, Workspace, WorkspaceError};
 
 use crate::protocol::{
     CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo, InputOutline, ManifestInfo, MissedInfo,
-    PassedCapabilities, PluginInfo, PluginList, PluginSecret, PluginUse, PluginWait,
-    ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, SecretList,
-    SecretName, SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline, WaitingInfo,
+    NotificationSettings, PassedCapabilities, PluginInfo, PluginList, PluginSecret, PluginUse,
+    PluginWait, ProcedureDetail, ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary,
+    SecretList, SecretName, SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline,
+    WaitingInfo, WebhookInfo,
 };
 
 /// Every procedure file with its state and next scheduled run.
@@ -280,6 +282,27 @@ pub fn secret_names(approvals: &ApprovalStore) -> BTreeSet<String> {
         .list()
         .map(|l| l.into_iter().map(|s| s.name).collect())
         .unwrap_or_default()
+}
+
+/// The user's notification settings from `settings` (`None`: the
+/// defaults) and the webhook of `ws` as it was opened, without its URL.
+pub fn notifications(ws: &Workspace, settings: Option<&Path>) -> NotificationSettings {
+    let (s, problem) = match settings.map(UserSettings::load) {
+        None => (UserSettings::default(), None),
+        Some(Ok(s)) => (s, None),
+        Some(Err(e)) => (UserSettings::default(), Some(e)),
+    };
+    let names = |events: &[NotifyEvent]| events.iter().map(|e| e.as_str().to_string()).collect();
+    NotificationSettings {
+        os_notifications: s.os_notifications,
+        notify_on: names(&s.notify_on),
+        problem,
+        webhook: ws.config.notify.webhook.as_ref().map(|h| WebhookInfo {
+            url_secret: h.url_secret.clone(),
+            secret: h.secret.clone(),
+            events: names(&h.events),
+        }),
+    }
 }
 
 /// The user's secrets with who uses each in `ws`, and the names `ws` uses

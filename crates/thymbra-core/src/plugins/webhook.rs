@@ -90,13 +90,15 @@ impl Target {
 /// One message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message<'a> {
-    /// `message` for a `plugin:notify` step, else the run change: `waiting`,
-    /// `failed`, `succeeded`, `cancelled`.
+    /// `message` for a `plugin:notify` step, `test` for a test message
+    /// (`thymbra notifications test --webhook`), else the run change:
+    /// `waiting`, `failed`, `succeeded`, `cancelled`.
     pub event: &'a str,
     pub title: &'a str,
     pub message: &'a str,
-    pub procedure: &'a str,
-    pub run: Ulid,
+    /// The procedure and run it is about; `None` for a test message.
+    pub procedure: Option<&'a str>,
+    pub run: Option<Ulid>,
     pub step: Option<&'a str>,
 }
 
@@ -108,9 +110,13 @@ impl Message<'_> {
             "title": self.title,
             "message": self.message,
             "event": self.event,
-            "procedure": self.procedure,
-            "run": self.run.to_string(),
         });
+        if let Some(procedure) = self.procedure {
+            v["procedure"] = procedure.into();
+        }
+        if let Some(run) = self.run {
+            v["run"] = run.to_string().into();
+        }
         if let Some(step) = self.step {
             v["step"] = step.into();
         }
@@ -194,8 +200,8 @@ mod tests {
             event: "message",
             title: "Backup",
             message: "Done",
-            procedure: "backup",
-            run: "01M9RDSB45GBNZWE1DDA8X0KR7".parse().unwrap(),
+            procedure: Some("backup"),
+            run: Some("01M9RDSB45GBNZWE1DDA8X0KR7".parse().unwrap()),
             step: Some("done"),
         };
         assert_eq!(
@@ -209,6 +215,19 @@ mod tests {
                 "run": "01M9RDSB45GBNZWE1DDA8X0KR7",
                 "step": "done",
             })
+        );
+        // A test message is about no run.
+        let t = Message {
+            event: "test",
+            title: "Thymbra",
+            message: "A test",
+            procedure: None,
+            run: None,
+            step: None,
+        };
+        assert_eq!(
+            t.body(),
+            json!({"text": "Thymbra\nA test", "title": "Thymbra", "message": "A test", "event": "test"})
         );
     }
 }

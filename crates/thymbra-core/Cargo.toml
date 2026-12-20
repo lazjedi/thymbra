@@ -32,6 +32,7 @@ shlex = "2.0.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt", "macros", "process", "io-util", "time", "sync", "fs"] }
 toml = "1.2.3"
+toml_edit = "0.25.21"
 ulid = { version = "3.0.0", features = ["serde"] }
 
 [lints]

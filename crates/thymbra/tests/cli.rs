@@ -714,6 +714,42 @@ fn plugins_are_added_listed_and_trusted() {
     }
 }
 
+/// `thymbra notifications`: the user's settings, changed in `settings.toml`
+/// with the rest of the file kept; a test message goes through the daemon,
+/// which follows `os_notifications`.
+#[test]
+fn notification_settings_are_shown_and_changed() {
+    let w = Ws::new();
+    // The test's settings turn them off, so that no test shows one.
+    let out = w.thymbra(&["notifications"]).ok();
+    assert_eq!(
+        out.stdout,
+        "OS notifications: off\nOn: waiting, failed\n\
+         Always: skipped occurrences, invalid files, notify steps\n\
+         Webhook (this workspace): none\n"
+    );
+    let file = w.dir.path().join("config/settings.toml");
+    std::fs::write(&file, "# my settings\nlanguage = \"en\"\n").unwrap();
+    w.thymbra(&["notifications", "events", "failed,cancelled"])
+        .ok();
+    let out = w.thymbra(&["notifications", "off"]).ok();
+    assert!(out.stdout.contains("OS notifications are off"), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# my settings\nlanguage = \"en\"\nnotify_on = [\"failed\", \"cancelled\"]\n\
+         os_notifications = false\n"
+    );
+    let out = w.thymbra(&["notifications", "events", "often"]);
+    assert_ne!(out.code, Some(0), "{out:?}");
+
+    // Off: the daemon refuses the test, so nothing shows.
+    let out = w.thymbra(&["notifications", "test"]);
+    assert_ne!(out.code, Some(0), "{out:?}");
+    assert!(out.stderr.contains("OS notifications are off"), "{out:?}");
+    let out = w.thymbra(&["notifications", "test", "--webhook"]);
+    assert!(out.stderr.contains("no [notify.webhook]"), "{out:?}");
+}
+
 #[test]
 fn secrets_are_set_listed_used_and_removed() {
     let w = Ws::new();
