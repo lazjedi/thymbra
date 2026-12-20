@@ -98,6 +98,26 @@ thymbra resolve <run> <step> cancel-run   # stop the run
 
 The app offers the same three buttons. A human step that was waiting simply waits again.
 
+## Taking an approval back
+
+An approval stays until you take it back. To see what you approved for this workspace:
+
+```sh
+thymbra approvals
+```
+
+It lists the procedure approvals and the plans `plan_approval: once` keeps, with a note on those no longer in use: a procedure whose capabilities changed since, whose file has errors, or that is gone; a plan whose step no longer has `plan_approval: once`.
+
+```sh
+thymbra approvals revoke weekly-photo-backup                 # the procedure approval
+thymbra approvals revoke morning-brief --plan summarize      # one stored plan
+```
+
+- **Revoking a procedure approval** makes its next runs, scheduled ones too, wait for a new one. Its runs that are running or waiting now are cancelled: the command lists them and asks first (`--yes` does not ask). Its stored plans stay; forget them one by one.
+- **Forgetting a plan** makes the step's next plan ask you again. No run changes.
+
+In the app, **Approvals…** in the gear menu does the same, and an approved procedure's page has **Revoke…** next to when it was approved.
+
 ## Who approved
 
 Every decision is an event in the run log with who made it: `by: cli`, `by: ui` or `by: http`, and `by: stored` for a `once` plan or a trust that was already on record.

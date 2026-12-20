@@ -52,3 +52,10 @@ Status: Accepted
 - `once` planları `approvals.toml`'da, procedure kaydının altında adım başına saklanır (`plans.<adım>`). `capabilities` değişince procedure onayı yenilenir ama planlar silinmez, çünkü yeni plan zaten güncel tavana uymak zorundadır. Saklanan planın kapsadığı plan `approved` (`by: stored`) ile geçer ve saklanan plan değişmez; bir insanın onayladığı plan ise eskisinin yerini alır.
 - Yerleşik plugin araçlarının adları: `shell.run`, `http.request`, `notify.send`, `git.commit`, `git.push`.
 - `thymbra show` planı gösterir. Bekleyen bir planda iki uyarıyı da yazar: agent'ın kendi araçları denetim dışıdır ve shell çağrısı varsa `read`/`write` ona uygulanmaz. `thymbra approve` bir planı onaylayınca planı aynı uyarılarla yazar.
+
+**Uygulama notu (2026-12-20, onayları geri almak).**
+
+- `thymbra approvals [--json]` bu workspace'in procedure onaylarını ve saklanan `once` planlarını listeler; `thymbra approvals revoke <procedure> [--plan <adım>]` birini geri alır. Masaüstü uygulamasının *Approvals* sayfası ikisini de CLI ile yapar. Geri almak MCP aracı değildir: agent bir onayı geri alamaz.
+- Procedure onayı ile her saklanan plan ayrı ayrı geri alınır. Procedure onayını geri almak planlara dokunmaz.
+- Procedure onayını geri almak, o onayın altında çalışan run'ları iptal eder: çalışan ya da bekleyen run'lar. Henüz başlamamış (`pending`) ya da yeni onay bekleyen run'lar iptal edilmez; onlar zaten yeni bir onay bekler. Sonraki run'lar, zamanlanmış olanlar da, yeni onay bekler (`what: procedure`). İptal run'ların olduğu yerde olmalıdır; bu yüzden `revoke` daemon'dan geçer ve gerekirse onu başlatır (`cancel` gibi).
+- Bir planı unutmak hiçbir run'ı değiştirmez; adımın sonraki planı yine bir insana sorulur.

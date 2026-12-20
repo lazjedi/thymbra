@@ -51,7 +51,7 @@ The run view shows the run's state, trigger, when it was due and how far it is, 
 The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs; with more than 20, **Show all N runs** opens them on the Runs page.
 
 - **Errors** are listed with their line, in a red banner that says the schedule is paused.
-- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**.
+- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**. An approved one says when it was approved, with **Revoke…**.
 - **Run now**: with inputs, a dialog asks for them first.
 
 ### All runs
@@ -71,6 +71,15 @@ The app does these through the `thymbra plugin` commands, so a terminal gives th
 ## Secrets
 
 **Secrets…** in the gear menu lists your [secrets](/thymbra/guides/secrets/#in-the-app): first the names this workspace uses that are not set, then those that are, with who uses each. You can add, replace and remove them; values are never shown. A step that failed because a secret is not set has **Set `<name>`…**; run the procedure again after it.
+
+## Approvals
+
+**Approvals…** in the gear menu lists what you [approved](/thymbra/guides/approvals/#taking-an-approval-back) for this workspace: the procedures, then the plans `plan_approval: once` keeps, each shown as on its run. One no longer in use is marked: outdated, its file has errors, gone, or not in use.
+
+- **Revoke** takes back a procedure approval. It asks first, and lists the runs it cancels: those running or waiting now. Its next runs wait until you approve it again.
+- **Forget** removes a stored plan; the step's next plan asks you again. On an entry no longer in use it does not ask.
+
+The app does these through `thymbra approvals`, so a terminal gives the same result.
 
 ## New procedure
 
@@ -111,7 +120,7 @@ The switches run `thymbra notifications`, so a terminal gives the same result ([
 
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…**, **Notifications…** and **Daemon…**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…**, **Notifications…**, **Approvals…** and **Daemon…**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 

@@ -6,7 +6,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
 - It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
-- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*), `thymbra secret set | rm` (*Secrets*), `thymbra notifications on | off | events` (*Notifications*) and `thymbra daemon install | uninstall | stop` (*Daemon page*).
+- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*), `thymbra secret set | rm` (*Secrets*), `thymbra notifications on | off | events` (*Notifications*), `thymbra daemon install | uninstall | stop` (*Daemon page*) and `thymbra approvals revoke` (*Approvals*).
 - Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
 
 ## Code layout
@@ -80,6 +80,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   The agent's own tools do not appear (ADR-018).
 - **Procedure view.** It shows:
   - the file path, schedule (words, the expression and `tz`), next run, "Run now" and "Open in editor";
+  - for an approved procedure, "Approved <time>" with "Revoke…", which asks as on *Approvals*;
   - the validation errors, each with its line and message, in a red banner that says the schedule is paused; warnings of a valid file in a yellow one;
   - its inputs: name, type, and the default or "Required";
   - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`, `on_failure: continue`, `choice`); a file without steps says how to write one;
@@ -277,6 +278,16 @@ A page in the main area, opened with "Daemon…" in the settings menu (*App sett
   - The switch waits while the CLI runs, then the page reads the state again. A refusal shows in a snackbar, or in the dialog.
   - The entry starts the programs of the CLI that registered it: in a release build those bundled with the app (`thymbra-daemon.exe` on Windows), which stay where the installer put them.
 
+## Approvals
+
+A page in the main area, opened with "Approvals…" in the settings menu (*App settings*). It says that approvals are the user's, kept in the user config folder and not in the workspace (ADR-004).
+
+- **Data.** `thymbra --workspace <folder> approvals --json` (`docs/spec/interfaces.md`, *Approvals*): the app reads them through the CLI, as it writes them. It reads them when a workspace opens, when the window gets focus (a terminal may have approved or revoked one), after a `procedures` event (an approval sends one) and after each of its changes. The procedure view learns from it whether a procedure is approved.
+- **Procedures.** One row per procedure approval: its title (a click opens the procedure), when it was approved, and "Revoke". One not in use is faded, with a badge (Outdated, File has errors, Gone) and a line that says what it means; "File has errors" still counts as in use, as it applies again once the file is fixed. An unused one has "Forget".
+- **Stored plans.** Under a line on what `plan_approval: once` does, one card per stored plan: "procedure › step", when it was approved, the plan as the run view shows one, and "Forget". One whose step is no agent step with `plan_approval: once` now has a "Not in use" badge.
+- **Taking back.** "Revoke" asks first: the procedure's next runs, scheduled ones too, wait until it is approved again; the runs it cancels (running or waiting under it), listed with their time and status, in the error color; and, when it has stored plans, that they stay. Then `approvals revoke <procedure> --yes`, the danger button. "Forget" on a plan in use asks first that the step's next plan asks a person again and that no run changes; then `approvals revoke <procedure> --plan <step>`. "Forget" on an entry not in use, which cancels nothing, does not ask. A refusal shows in the dialog or in a snackbar.
+- An empty page says that approving a procedure or a plan with `plan_approval: once` lists it here.
+
 ## App settings
 
 The app keeps its own settings in `ui.toml` in the user config folder (`docs/spec/workspace.md`):
@@ -290,7 +301,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets*, "Notifications…" opens *Notifications* and "Daemon…" opens *Daemon page*. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets*, "Notifications…" opens *Notifications*, "Approvals…" opens *Approvals* and "Daemon…" opens *Daemon page*. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -303,7 +314,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off; the Runs page's filters, its days and its procedure choices. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off; the Runs page's filters, its days and its procedure choices; the Approvals page's runs that revoking cancels and which entries ask first. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor, "Start at login" (the entry made and removed, the daemon started at the next login).

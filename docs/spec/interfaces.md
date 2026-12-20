@@ -17,6 +17,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `show <run>` | Show a run's steps, outputs and log; an agent step's plan, and for a plan that waits, what approving it does not cover (*Plan format*) |
 | `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted. After approving a plan, `approve` prints it with the same notes as `show` |
 | `approve-procedure <id>` | Approve a procedure's `capabilities` (stored in the user config folder, ADR-004); runs waiting with `what: procedure` continue |
+| `approvals [--json] \| revoke <procedure> [--plan <step>] [--yes]` | List this workspace's procedure approvals and stored plans; take one back (see *Approvals*) |
 | `complete <run> <step> [--choice x]` | Finish a human step |
 | `resolve <run> <step> retry \| mark-done \| cancel-run` | Decide what happens to an interrupted non-idempotent step (ADR-002) |
 | `cancel <run>` | Cancel a run |
@@ -37,14 +38,15 @@ The CLI reaches a running daemon over local IPC: a Unix socket at `.thymbra/daem
 When the daemon is not running (ADR-017):
 
 - Read-only commands (`list`, `runs`, `show`) read the files directly, without the lock and without writing anything. `validate` always reads the files, daemon or not: it checks what is on disk.
-- Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
+- Commands that start or advance a run (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approvals revoke`) and `thymbra mcp` start the daemon in the background, wait for its socket, then go through IPC.
+- `approvals` without `revoke` reads the files, like `list`.
 - Management commands (`init`, `new`, `approve-procedure`, `plugin`) do not touch run state and work without the daemon; when it runs they also notify it over IPC. `secret` needs neither a workspace nor the daemon: secrets belong to the user, and the core reads them when a step starts. `notifications` changes the user's settings without either; only `notifications test` needs the workspace's daemon, and starts it.
 - `migrate` refuses to run while the daemon is running.
 
 ### Daemon protocol
 
 - The first request on a connection is `hello` with the client's `protocol` and `version`; the answer gives the daemon's `protocol`, `version` and `pid`. If they differ, the client says so and asks for a restart, and the daemon accepts only `shutdown` on that connection. `hello` and `shutdown` never change shape, so any version can stop any daemon.
-- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `trust_plugin`, `reload`, `shutdown`; for the UI also `list_plugins` (`GET /plugins`), `list_secrets` (`GET /secrets`), `get_notifications` (`GET /notifications`) and `test_notification` (`POST /notifications/test`; also for `thymbra notifications test`). For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step`, `list_plugin_tools`, `call_tool` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
+- Methods mirror the CLI: `status`, `list_procedures`, `list_runs`, `get_run`, `start_run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approve_procedure`, `revoke_approval`, `trust_plugin`, `reload`, `shutdown`; for the UI also `list_plugins` (`GET /plugins`), `list_secrets` (`GET /secrets`), `get_notifications` (`GET /notifications`) and `test_notification` (`POST /notifications/test`; also for `thymbra notifications test`). For `thymbra mcp` also `get_procedure` and the agent methods: `list_agent_steps`, `claim_step`, `heartbeat`, `submit_plan`, `report_progress`, `complete_step`, `fail_step`, `list_plugin_tools`, `call_tool` (*MCP*). Error codes: `-32700` not JSON, `-32600` unknown method or bad `params`, `-32000` the request failed (the message says why), `-32001` no `hello` yet, or another version.
 - `.thymbra/daemon.json` names the running daemon: `pid`, `version`, `endpoint` (socket path or pipe name), `http` (where local HTTP listens, e.g. `127.0.0.1:49152`; absent when it does not) and `started`. Clients take the endpoint from it. The daemon removes it and its socket when it stops; after a crash both stay and the next daemon replaces them. Only a daemon that holds the lock removes a socket file; clients delete nothing.
 - `thymbra daemon run` exits with code 3 when another core holds the lock. When two commands start a daemon at once, one daemon wins and both commands use it.
 - `thymbra daemon stop` returns once the lock is free. Steps running at that moment are interrupted and follow ADR-002 on the next start.
@@ -113,6 +115,17 @@ Secret values are in the OS keychain (ADR-008); the user config folder keeps the
 - `plugin rm <id>` removes `plugins/<id>/`. It first lists the procedures that use the plugin: those with its steps become invalid, those that only name it in `capabilities.plugins` lose their agent's calls to it. In a terminal it then asks (`y` to remove); `--yes` does not ask, and without a terminal it refuses unless `--yes` is given. It refuses a built-in id and an id that is not one folder name. A running daemon reads `procedures/` again at once. Trust records stay: the same files installed again are trusted at once.
 - The warning says that the plugin is not sandboxed, runs with the user's permissions, and is held to a procedure's capabilities only where its manifest maps them onto launch arguments (ADR-005).
 - A step whose plugin is not trusted, or changed since it was, waits (`docs/spec/run-log.md`, *Plugin trust*). `thymbra approve <run> <step>` runs that one attempt without trusting the plugin; `thymbra reject <run> <step>` fails the step.
+
+### Approvals
+
+`thymbra approvals` shows what the user approved for this workspace (ADR-004; the file: `docs/spec/workspace.md`, `approvals.toml`), and takes it back.
+
+- Without arguments it prints the procedure approvals, each with its id, when it was approved and a note when it is not in use: `outdated` (its `capabilities` changed since), its file has errors now (it applies again once the file is fixed, if the block stays), or no procedure has this id now. Then the stored plans of `plan_approval: once` steps, each with its procedure, step and time, the plan as `show` prints one, and `(not in use)` when the step is no agent step with `plan_approval: once` now.
+- `--json` prints the same for the desktop app: `{"procedures": [...], "plans": [...]}`. A procedure entry has `procedure`, `title` (`null` when no valid file has the id), `approved_at` and `state`: `approved`, `outdated`, `invalid` or `gone`. A plan entry has `procedure`, `title`, `step`, `step_title`, `approved_at`, `plan` (as in `show`) and `in_use`.
+- `revoke <procedure>` takes back the procedure approval: the next runs, scheduled ones too, wait for a new one (`what: procedure`), and the runs under it are cancelled: those running or waiting, not those pending or waiting for a new approval, which wait for one after it as well. With such runs it lists them and asks in a terminal (`y`); `--yes` does not ask, and without a terminal it refuses unless `--yes` is given. The stored plans stay.
+- `revoke <procedure> --plan <step>` forgets that step's stored plan: its next plan asks a person again. No run changes.
+- Both go through the daemon (`revoke_approval` with `procedure` and an optional `plan`; the answer has `cancelled`, the run ids), which they start, as the cancelling has to happen where the runs are. Taking back something that is not there is an error that names it.
+- Neither is an MCP tool or a local HTTP resource: an agent cannot take back an approval, and the app runs the CLI.
 
 ## MCP — stdio server for agents
 
