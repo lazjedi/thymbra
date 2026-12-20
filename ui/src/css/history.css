@@ -1,0 +1,36 @@
+/* The Runs page (docs/spec/ui.md, Runs). Its rows are the procedure page's
+   (procedure.css). */
+
+.history .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.filter {
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 4px; height: 32px; max-width: 280px; padding: 0 8px 0 12px;
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-small); background: transparent;
+  color: var(--md-sys-color-on-surface-variant); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
+}
+.filter::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; opacity: 0; z-index: -1; pointer-events: none; }
+.filter:hover::before { opacity: .08; }
+.filter .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filter .icon { font-size: 18px; }
+.filter.set { border-color: transparent; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.history .total { margin: 12px 0 0; font-size: 13px; }
+.history .day + .day { margin-top: 8px; }
+.history .more { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; }
+.history .note-card { margin-top: 24px; }
+.history .note-card .btn { margin-top: 6px; margin-left: -12px; }
+
+/* The filter menus: a tick for the chosen one; boxes for the statuses. */
+.filter-menu .icon-space { width: 24px; flex: none; }
+.filter-menu .menu-item { min-height: 40px; }
+.filter-menu .box {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; margin: 0 3px; flex: none;
+  border: 2px solid var(--md-sys-color-on-surface-variant); border-radius: 2px;
+}
+.filter-menu .box.on { border-color: var(--md-sys-color-primary); background: var(--md-sys-color-primary); }
+.filter-menu .box .icon { font-size: 16px; color: var(--md-sys-color-on-primary); }
+
+/* "All runs" next to *Recent runs*, "← Runs" over a run opened from the
+   page, and "Show all N runs" under a procedure's runs. */
+.nav-h .all-runs { height: 28px; margin: -4px -8px -4px 0; padding: 0 10px; font-size: 13px; }
+.nav-h .all-runs[aria-current="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.btn.back { margin: -6px 0 6px -12px; }
+.btn.all-runs:not(.small) { margin: 8px 0 0 -12px; }

@@ -34,6 +34,9 @@ import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
 import { paintNotifications } from "./notifications.js";
 import { paintDaemonPage } from "./daemon.js";
+import { closeMenu, popup } from "./menu.js";
+import { paintHistory } from "./history.js";
+import { PAGE, startFilter } from "../history.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
@@ -129,6 +132,14 @@ export class Shell {
     this.daemonReportError = null;
     /** "Start at login" is being changed */
     this.loginBusy = false;
+    /** @type {import("../history.js").HistoryFilter} the Runs page's filters, kept while the workspace is open */
+    this.historyFilter = startFilter();
+    /** how many rows the Runs page shows */
+    this.historyShown = PAGE;
+    /** where the Runs page was scrolled to when a run opened from it */
+    this.historyScroll = 0;
+    /** the run on screen was opened from the Runs page: it has "← Runs" */
+    this.fromHistory = false;
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
@@ -189,6 +200,10 @@ export class Shell {
     this.daemonReport = null;
     this.daemonReportError = null;
     this.loginBusy = false;
+    this.historyFilter = startFilter();
+    this.historyShown = PAGE;
+    this.historyScroll = 0;
+    this.fromHistory = false;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -326,7 +341,7 @@ export class Shell {
       if (daemon !== this.daemon) return;
       this.runs = runs;
       this.paintSidebar();
-      if (this.selected?.kind === "procedure") this.paintDetail();
+      if (this.selected?.kind === "procedure" || this.selected?.kind === "history") this.paintDetail();
     } catch {
       // As in `loadProcedures`.
     }
@@ -341,7 +356,7 @@ export class Shell {
     if (daemon !== this.daemon) return;
     this.runs = upsert(this.runs ?? [], summaryOf(run));
     this.paintSidebar();
-    if (this.selected?.kind === "procedure") this.paintDetail();
+    if (this.selected?.kind === "procedure" || this.selected?.kind === "history") this.paintDetail();
     if (this.selected?.kind !== "run" || this.selected.id !== run.run_id || !this.runView) return;
     if (this.runView.run?.run_id === run.run_id) {
       this.runView.update(run);
@@ -376,6 +391,8 @@ export class Shell {
       if (step) this.runView.focus(step);
       return;
     }
+    this.fromHistory = this.selected?.kind === "history";
+    if (this.fromHistory) this.historyScroll = $("#detail").scrollTop;
     this.selected = { kind: "run", id };
     this.focusStep = step;
     this.logs.clear();
@@ -538,6 +555,26 @@ export class Shell {
     this.testing[channel] = false;
     this.tested[channel] = r;
     if (this.selected?.kind === "notifications") this.paintDetail();
+  }
+
+  /**
+   * The Runs page (docs/spec/ui.md, Runs). "All runs" keeps the last
+   * filters; a procedure's "Show all N runs" shows all of its runs; "← Runs"
+   * comes back to the rows and the place the user left.
+   * @param {{ procedure?: string, back?: boolean }} [o]
+   */
+  openHistory(o = {}) {
+    this.drawer(false);
+    if (o.procedure !== undefined) this.historyFilter = { procedure: o.procedure, statuses: [], range: "all" };
+    if (!o.back) {
+      this.historyShown = PAGE;
+      this.historyScroll = 0;
+    }
+    this.selected = { kind: "history" };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+    $("#detail").scrollTop = this.historyScroll;
   }
 
   /** The Daemon page (docs/spec/ui.md, Daemon page); it asks the CLI each time it opens. */
@@ -758,6 +795,7 @@ export class Shell {
       setSecret: (name) => this.setSecret(name),
       answer: (step, answer) => this.change(id, () => /** @type {Daemon} */ (this.daemon).answer(id, step, answer)),
       cancel: () => this.change(id, () => /** @type {Daemon} */ (this.daemon).cancel(id)),
+      back: this.fromHistory ? () => this.openHistory({ back: true }) : null,
     };
   }
 
@@ -1163,6 +1201,7 @@ export class Shell {
       openProcedure: (path) => this.openProcedure(path),
       openRun: (id, step) => this.openRun(id, step),
       newProcedure: () => this.newProcedure(),
+      openHistory: () => this.openHistory(),
     });
     this.feed.update(this.runs);
   }
@@ -1176,6 +1215,7 @@ export class Shell {
     if (this.selected?.kind === "secrets") return this.paintSecrets(detail);
     if (this.selected?.kind === "notifications") return this.paintNotifications(detail);
     if (this.selected?.kind === "daemon") return this.paintDaemonPage(detail);
+    if (this.selected?.kind === "history") return this.paintHistory(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -1196,6 +1236,7 @@ export class Shell {
       runNow: () => this.runNow(),
       approve: () => this.approveProcedure(),
       openRun: (run) => this.openRun(run, null),
+      showAll: () => this.openHistory({ procedure: p.id ?? undefined }),
       unsetSecrets: (names) => this.unsetSecrets(names),
       setSecret: (name) => this.setSecret(name),
     });
@@ -1271,6 +1312,27 @@ export class Shell {
   }
 
   /** @param {HTMLElement} detail */
+  paintHistory(detail) {
+    paintHistory(detail, {
+      runs: this.runs,
+      procedures: this.procedures ?? [],
+      filter: this.historyFilter,
+      shown: this.historyShown,
+      now: Date.now(),
+      setFilter: (f) => {
+        this.historyFilter = f;
+        this.historyShown = PAGE;
+        this.paintDetail();
+      },
+      more: () => {
+        this.historyShown += PAGE;
+        this.paintDetail();
+      },
+      openRun: (run) => this.openRun(run, null),
+    });
+  }
+
+  /** @param {HTMLElement} detail */
   paintDaemonPage(detail) {
     paintDaemonPage(detail, {
       report: this.daemonReport,
@@ -1311,34 +1373,6 @@ export class Shell {
 }
 
 /**
- * Shows the menu `list` under `anchor`, until a click outside it, Escape or
- * one of its items closes it.
- * @param {HTMLElement} anchor
- * @param {HTMLElement} list
- */
-function popup(anchor, list) {
-  const r = anchor.getBoundingClientRect();
-  list.style.top = `${r.bottom + 4}px`;
-  document.body.append(list);
-  // Under the button, moved left as far as the window's edge asks.
-  list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - list.offsetWidth - 8))}px`;
-  anchor.setAttribute("aria-expanded", "true");
-  const first = list.querySelector("button:not(:disabled)");
-  if (first instanceof HTMLElement) first.focus();
-  setTimeout(() => document.addEventListener("click", outside, true));
-  /** @param {MouseEvent} e */
-  function outside(e) {
-    const target = e.target instanceof Node ? e.target : null;
-    // An item closes the menu itself, or keeps it open.
-    if (target && list.isConnected && list.contains(target)) return;
-    document.removeEventListener("click", outside, true);
-    // A click on the button closes it through the button's own handler.
-    if (target && anchor.contains(target)) return;
-    closeMenu();
-  }
-}
-
-/**
  * @param {string} kind `wait`, `error` or ``
  * @param {string} sym
  * @param {string} text
@@ -1346,15 +1380,4 @@ function popup(anchor, list) {
  */
 function bar(kind, sym, text, ...buttons) {
   return h("div", { class: `bar ${kind}`.trim(), role: kind === "error" ? "alert" : "status" }, icon(sym), h("span", { class: "txt" }, text), buttons);
-}
-
-/** Closes the workspace menu; says whether one was open. */
-function closeMenu() {
-  const menu = document.getElementById("menu");
-  if (!menu) return false;
-  menu.remove();
-  for (const b of document.querySelectorAll('[aria-haspopup="menu"][aria-expanded="true"]')) {
-    b.setAttribute("aria-expanded", "false");
-  }
-  return true;
 }

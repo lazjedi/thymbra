@@ -79,6 +79,22 @@ export function formatTime(at) {
 }
 
 /**
+ * A day as the UI shows it, e.g. "Fri, Dec 18", with the year when it is
+ * not the year of `now`.
+ * @param {number} day ms, a moment of that day
+ * @param {number} now
+ */
+export function formatDay(day, now) {
+  const d = new Date(day);
+  return new Intl.DateTimeFormat(lang, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: d.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric",
+  }).format(d);
+}
+
+/**
  * Sets the strings, for the app and for tests.
  * @param {string} language
  * @param {Record<string, string>} chosen

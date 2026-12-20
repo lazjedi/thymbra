@@ -32,6 +32,7 @@ import { confirmDialog } from "./dialogs.js";
  * @property {(step: string, answer: StepAnswer) => Promise<void>} answer answers a waiting
  *   step; rejects when the daemon refused, after saying why
  * @property {() => Promise<void>} cancel cancels the run; rejects as `answer` does
+ * @property {(() => void) | null} back "← Runs" when the run was opened from the Runs page
  */
 
 /** Material Symbols for executors; an external plugin gets `extension`. */
@@ -326,7 +327,11 @@ export class RunView {
         )
       : null;
     const forProcedure = open && run.waiting.some((w) => w.step === null);
+    const back = this.host.back;
     const parts = [
+      back
+        ? h("button", { class: "btn text small back", onclick: back }, icon("arrow_back"), t("action.back_to_runs"))
+        : null,
       h("div", { class: "crumb" }, icon("history"), h("span", {}, t("run.crumb")), h("code", { title: run.run_id }, run.run_id)),
       h("h1", {}, run.title ?? run.procedure_id),
       h("div", { class: "chips" }, chips),

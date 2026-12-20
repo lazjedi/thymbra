@@ -57,10 +57,10 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim. While it can scroll up or down, a blurred fog covers that edge of the list.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
   - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure".
-  - **Recent runs:** the 20 newest runs and every unfinished one, newest first.
+  - **Recent runs:** the 20 newest runs and every unfinished one, newest first. "All runs" next to the heading opens *Runs*.
 - **Run view.**
   - The wave of a filling bar flows back, from the bar's head to its start.
-  - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress.
+  - The header shows the procedure title, run id, state chip, trigger, `scheduled_for`, elapsed time or duration, and the overall progress. A run opened from *Runs* has "← Runs" above it.
   - Overall progress is the finished steps out of the steps on the path the run took; skipped steps leave the count (ADR-010).
   - Actions: "Open in editor" and, while the run is open, "Cancel run". "Cancel run" asks first, with "Keep running" focused; it is the only action that asks (also the one after an interruption).
   - A run that waits for its procedure's approval says so under the header, with "Review procedure".
@@ -83,7 +83,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   - the validation errors, each with its line and message, in a red banner that says the schedule is paused; warnings of a valid file in a yellow one;
   - its inputs: name, type, and the default or "Required";
   - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`, `on_failure: continue`, `choice`); a file without steps says how to write one;
-  - the procedure's 20 newest runs, and how many older ones there are.
+  - the procedure's 20 newest runs; with more, "Show all N runs" opens *Runs* filtered to the procedure, for all time.
 - **Run now.** An invalid procedure has no "Run now".
   - Without inputs, the run starts at once.
   - With inputs, a dialog asks for them: a text field for `string` and `number`, a switch for `bool`, each filled with its default. "Run" stays off while a required input is empty or a number field holds no number (the core's syntax: `3`, `-2.5`, `1e3`). An empty number field with a default leaves the default to the core. A string with a default may be empty.
@@ -250,6 +250,21 @@ A page in the main area, opened with "Notifications…" in the settings menu (*A
   - "Send test notification": `POST /notifications/test` with `os`. It is off while OS notifications are off, with "OS notifications are off" next to it. Next to it the result: shown (and that the OS may be holding notifications back, as in Do Not Disturb or Focus), or the daemon's error.
 - **Webhook.** The workspace's `[notify.webhook]`, read-only, as the daemon uses it; never its URL. It names where the URL comes from (`thymbra.toml`, or a secret), the bearer token's secret and the run changes it sends, and says that a change to `thymbra.toml` applies once the daemon starts again. "Send test" posts a test message (`POST /notifications/test` with `webhook`) and shows the result like the OS test; "Open thymbra.toml" opens the file in the user's editor (ADR-007). A workspace without one says what a webhook does, with "Open thymbra.toml".
 
+## Runs
+
+The workspace's run history, a page in the main area (ADR-010), opened with "All runs" in the sidebar or "Show all N runs" on a procedure.
+
+- **Data.** The runs the app already has from `GET /runs` (*Data*); the page filters, sorts and pages them itself, so it follows the runs live and needs nothing from the daemon. A run's time is `created`, else `scheduled_for`, as in *Recent runs*.
+- **Filters.** Three buttons over the list, each with a menu; a button that narrows the list is filled.
+  - Procedure: "All procedures" or one, by name: the workspace's procedures and those that are gone but have runs (named by their newest run's title).
+  - Status: "Any status", or any number of succeeded, failed, cancelled, waiting, running, pending and skipped, ticked in a menu that stays open. A run that cannot be read has no status, so only "Any status" shows it.
+  - Time: today (from the local midnight), the last 7 days, the last 30 days, all time. The page starts with the last 7 days.
+  - The filters stay while the workspace is open; "Show all N runs" sets the procedure and all time. Under the buttons, how many runs the filters keep; when none, "No run matches these filters" with "Clear filters".
+- **Rows.** Newest first, under a heading per local day ("Today", "Yesterday", then the date, with the year when it is not this year). Each row has the run's state icon, the procedure's title when the run started, and the time of day, status, trigger and duration; a click opens the run.
+- **Paging.** The first 50 rows, then "Show 50 more" (or fewer, as many as are left) with how many show out of how many. A filter change starts again at 50.
+- **Back.** A run opened from the page has "← Runs" (*Run view*), which brings back the page as it was: the filters, the rows shown and the scroll position. "All runs" keeps the filters but starts at the top.
+- A very long history makes `GET /runs` itself long; reading runs in pages from the daemon waits for the SQLite index (ADR-006).
+
 ## Daemon page
 
 A page in the main area, opened with "Daemon…" in the settings menu (*App settings*) or with the daemon's chip in the top bar ("Daemon running"). It is about the open workspace's daemon: each workspace has its own.
@@ -288,7 +303,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off; the Runs page's filters, its days and its procedure choices. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor, "Start at login" (the entry made and removed, the daemon started at the next login).
