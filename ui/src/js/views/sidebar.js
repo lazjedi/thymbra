@@ -1,6 +1,6 @@
 // @ts-check
 // The sidebar (docs/spec/ui.md, Window): *Needs you*, *Procedures* (with
-// the schedule in words) and *Recent runs*. It is drawn again whenever its data changes; the focused
+// the schedule in words) and *Recent runs*, with "All runs". It is drawn again whenever its data changes; the focused
 // item keeps its focus.
 
 import { h, icon } from "../dom.js";
@@ -9,7 +9,7 @@ import { needsYou, recentRuns, waitKey } from "../runs.js";
 import { describe } from "../schedule.js";
 import { stateIcon } from "./run.js";
 
-/** @typedef {{ kind: "procedure", path: string } | { kind: "run", id: string } | { kind: "plugins" } | { kind: "secrets" } | { kind: "notifications" } | { kind: "daemon" }} Selection */
+/** @typedef {{ kind: "procedure", path: string } | { kind: "run", id: string } | { kind: "plugins" } | { kind: "secrets" } | { kind: "notifications" } | { kind: "daemon" } | { kind: "history" }} Selection */
 
 /**
  * @typedef {object} SidebarData
@@ -19,6 +19,7 @@ import { stateIcon } from "./run.js";
  * @property {(path: string) => void} openProcedure
  * @property {(run: string, step: string | null) => void} openRun
  * @property {() => void} newProcedure
+ * @property {() => void} openHistory "All runs": the Runs page
  */
 
 /**
@@ -140,7 +141,17 @@ function runsSection(d) {
       : runs.length === 0
         ? h("p", { class: "empty" }, icon("history"), t("runs.none"))
         : runs.map((r) => runItem(r, d));
-  return h("section", { class: "nav-sec" }, h("h2", { class: "nav-h" }, t("runs.heading")), body);
+  const all = h(
+    "button",
+    {
+      class: "btn text small all-runs",
+      dataset: { key: "all-runs" },
+      "aria-current": String(d.selected?.kind === "history"),
+      onclick: () => d.openHistory(),
+    },
+    t("action.all_runs"),
+  );
+  return h("section", { class: "nav-sec" }, h("h2", { class: "nav-h" }, t("runs.heading"), h("span", { class: "spacer" }), all), body);
 }
 
 /** @param {RunSummary} r @param {SidebarData} d */

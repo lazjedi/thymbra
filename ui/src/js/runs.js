@@ -22,7 +22,7 @@ export function isOpen(r) {
 const ms = (at) => Date.parse(at);
 
 /** When the run was made: `created`, else its `scheduled_for`. @param {RunSummary} r */
-const made = (r) => ms(r.created ?? r.scheduled_for);
+export const made = (r) => ms(r.created ?? r.scheduled_for);
 
 /**
  * Newest first; run ids break ties, since a ULID sorts by its time.

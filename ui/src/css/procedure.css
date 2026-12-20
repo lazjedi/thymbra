@@ -74,3 +74,5 @@ span.switch { display: inline-block; }
   .outline li { grid-template-columns: 22px minmax(0, 1fr); }
   .outline .exec { grid-column: 2; justify-self: start; }
 }
+/* A run's state icon keeps its color, as in the sidebar. */
+.proc-runs .si .icon { color: inherit; }

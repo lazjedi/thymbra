@@ -25,6 +25,7 @@ const RUNS_SHOWN = 20;
  * @property {() => void} runNow
  * @property {() => void} approve
  * @property {(run: string) => void} openRun
+ * @property {() => void} showAll "Show all N runs": the Runs page, filtered to this procedure
  * @property {(names: string[]) => string[]} unsetSecrets those of `names` that have no value
  * @property {(name: string) => void} setSecret
  */
@@ -270,12 +271,19 @@ function runs(d) {
             shown.map((r) => runButton(r, "row-btn", false, () => d.openRun(r.run_id), [formatTime(r.created ?? r.scheduled_for), runLine(r)])),
           )
         : h("p", { class: "muted" }, t("detail.no_runs")),
-    all.length > shown.length ? h("p", { class: "muted" }, tn("detail.older_runs", all.length - shown.length)) : null,
+    all.length > shown.length
+      ? h(
+          "button",
+          { class: "btn text all-runs", dataset: { key: "all-runs" }, onclick: d.showAll },
+          icon("history"),
+          tn("detail.all_runs", all.length),
+        )
+      : null,
   ];
 }
 
-/** "Succeeded · Manual · 12s". @param {RunSummary} r */
-function runLine(r) {
+/** "Succeeded · Manual · 12s"; the Runs page uses it too. @param {RunSummary} r */
+export function runLine(r) {
   const parts = [t(`run.status.${r.status ?? "unreadable"}`), t(`run.trigger.${r.trigger}`)];
   if (r.started_at && r.ended_at) parts.push(duration(Date.parse(r.ended_at) - Date.parse(r.started_at)));
   return parts.join(" · ");
