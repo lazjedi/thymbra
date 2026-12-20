@@ -32,7 +32,7 @@ When the workspace's daemon is not running, the app starts it, also when a daemo
 
 - **Needs you**, at the top of the sidebar: every step that waits for a person, longest wait first. A click opens the run at that step.
 - **Procedures**: each with its schedule in words, and the number of errors of an invalid one. **+** makes a new procedure.
-- **Recent runs**: the 20 newest runs and every one still open.
+- **Recent runs**: the 20 newest runs and every one still open. **All runs** opens the whole history.
 
 ### A run
 
@@ -48,11 +48,15 @@ The run view shows the run's state, trigger, when it was due and how far it is, 
 
 ### A procedure
 
-The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs.
+The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs; with more than 20, **Show all N runs** opens them on the Runs page.
 
 - **Errors** are listed with their line, in a red banner that says the schedule is paused.
 - **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**.
 - **Run now**: with inputs, a dialog asks for them first.
+
+### All runs
+
+**All runs** shows every run of the workspace, newest first, by day. Filter them by procedure, by status (tick as many as you like) and by time: today, the last 7 days (where it starts), the last 30 days or all time. 50 runs show at first; **Show more** adds the next ones. A run opened from here has **← Runs**, which brings you back to where you were.
 
 ## Plugins
 
