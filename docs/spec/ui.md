@@ -6,7 +6,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 
 - The UI shows procedures, their validation errors, runs and their live progress. It approves, rejects, completes and cancels (ADR-010).
 - It never writes a procedure file and never edits one; "Open in editor" hands the file to the user's editor (ADR-007).
-- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*), `thymbra secret set | rm` (*Secrets*) and `thymbra notifications on | off | events` (*Notifications*).
+- It writes files only through the bundled CLI: `thymbra init` (*Workspace*), `thymbra new` (*New procedure*), `thymbra plugin add | trust | untrust | rm` (*Plugins*), `thymbra secret set | rm` (*Secrets*), `thymbra notifications on | off | events` (*Notifications*) and `thymbra daemon install | uninstall | stop` (*Daemon page*).
 - Everything else goes through the daemon's local HTTP (`docs/spec/interfaces.md`, *Local HTTP*).
 
 ## Code layout
@@ -156,7 +156,7 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
   - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
   - If `daemon.json` is gone, or nothing answers at its address, the daemon stopped, and the app starts it once. A daemon that answers with an error (a wrong token) is not started again.
   - While it is not connected, the bar shows the error with "Retry now" and "Start daemon".
-- **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"). The app still connects.
+- **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"), with "Restart daemon" (*Daemon page*). The app still connects.
 
 ## Workspace
 
@@ -234,7 +234,7 @@ A page in the main area, opened with "Secrets…" in the settings menu (*App set
 - **Who decides.** JavaScript has the runs, so it works out what the tray shows and gives it to the Rust side (`set_tray`), with the labels from `locales/en.json`, whenever that changes. It keeps doing so while the window is hidden.
 - **The menu.** "Open Thymbra", then up to five waiting steps, the longest wait first ("Confirm · Daily backup"; a click opens the step, or a procedure approval's procedure), then "Quit Thymbra (the daemon keeps running)". A left click on the icon opens the window on Windows and Linux; on macOS any click shows the menu, as menu bar items do, and the Dock icon also opens the window.
 - **Notifications.** The app sends no notifications; the daemon sends them, also when the app is closed (`docs/spec/interfaces.md`, *OS notifications*). Opening the app from a notification is not in v1.
-- **Start at login.** The app does not start at login in v1; the daemon does when installed.
+- **Start at login.** The app does not start at login in v1; the daemon does when installed (*Daemon page*).
 
 ## Notifications
 
@@ -250,6 +250,18 @@ A page in the main area, opened with "Notifications…" in the settings menu (*A
   - "Send test notification": `POST /notifications/test` with `os`. It is off while OS notifications are off, with "OS notifications are off" next to it. Next to it the result: shown (and that the OS may be holding notifications back, as in Do Not Disturb or Focus), or the daemon's error.
 - **Webhook.** The workspace's `[notify.webhook]`, read-only, as the daemon uses it; never its URL. It names where the URL comes from (`thymbra.toml`, or a secret), the bearer token's secret and the run changes it sends, and says that a change to `thymbra.toml` applies once the daemon starts again. "Send test" posts a test message (`POST /notifications/test` with `webhook`) and shows the result like the OS test; "Open thymbra.toml" opens the file in the user's editor (ADR-007). A workspace without one says what a webhook does, with "Open thymbra.toml".
 
+## Daemon page
+
+A page in the main area, opened with "Daemon…" in the settings menu (*App settings*) or with the daemon's chip in the top bar ("Daemon running"). It is about the open workspace's daemon: each workspace has its own.
+
+- **Data.** `thymbra --workspace <folder> daemon status --json` (`docs/spec/interfaces.md`, *Starting at login*), not local HTTP, so the page also answers while the app is not connected. The page reads it when it opens, when the window gets focus (a terminal may have run `daemon install` or `stop`), after connecting, when the connection is lost, and after each of its changes.
+- **State.** A card: "Running" with a green dot, the process id and version, since when it runs, where local HTTP listens and how many runs have not ended, and the problems the daemon reports; or the CLI's `problem` with a yellow dot; or "Not running" with a red one, and that the app starts it when it connects.
+- **"Restart daemon"** (only while it runs). A dialog asks first: the daemon stops and the app starts it again; with open runs it warns, in the error color, that a running step is interrupted, that a step that can be repeated runs again and any other waits for a person to retry it, mark it done or cancel the run (ADR-002, ADR-012). Then the app runs `daemon stop` and its connection loop starts the daemon again at once ("Starting the daemon…"). The version bar (*Daemon*) has the same button and dialog.
+- **Start at login.** A switch, "Start the daemon at login", for this workspace and this user only. On, its line says where it is registered (for example "Registered: Task Scheduler task \Thymbra\daemon-…"); off, that scheduled procedures run only while the app or a terminal has started the daemon. A note says that turning it on or off does not start or stop the daemon now. On Linux, while it is on, a note gives `loginctl enable-linger` for running also while logged out; the app never runs it.
+  - On runs `daemon install`. Off runs `daemon uninstall`; if the workspace has procedures with a schedule that are not invalid, a dialog first lists them (with the schedule in words) and says that after the next login they run only once the app or a terminal starts the daemon, which keeps running now.
+  - The switch waits while the CLI runs, then the page reads the state again. A refusal shows in a snackbar, or in the dialog.
+  - The entry starts the programs of the CLI that registered it: in a release build those bundled with the app (`thymbra-daemon.exe` on Windows), which stay where the installer put them.
+
 ## App settings
 
 The app keeps its own settings in `ui.toml` in the user config folder (`docs/spec/workspace.md`):
@@ -263,7 +275,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets* and "Notifications…" opens *Notifications*. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets*, "Notifications…" opens *Notifications* and "Daemon…" opens *Daemon page*. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -276,7 +288,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
-- By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor.
+- By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor, "Start at login" (the entry made and removed, the daemon started at the next login).

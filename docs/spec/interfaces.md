@@ -23,7 +23,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `secret set <name> \| list \| rm <name>` | Manage secrets; values are never printed (see *Secrets*) |
 | `notifications [on \| off \| events <list> \| test [--webhook]]` | Show and change the user's OS notifications; send a test message (see *OS notifications*) |
 | `plugin add <folder> [--trust \| --dry-run [--json]] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (see *Plugins*) |
-| `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background) |
+| `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background); `status --json` is for the desktop app (see *Starting at login*) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
 | `migrate` | Upgrade run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (see below) |
@@ -66,6 +66,7 @@ A daemon that a command starts in the background gets none of that command's sta
 - Registering does not start the daemon (`thymbra daemon start` does), and `uninstall` does not stop it (`thymbra daemon stop` does). Installing again replaces the entry, e.g. after the program moved.
 - Linux: the unit runs while the user is logged in; `loginctl enable-linger` keeps it running otherwise. It is suggested, never run.
 - `thymbra daemon status` says whether the daemon is registered. `list` and `validate` add a note when scheduled procedures exist and the daemon is not running.
+- `thymbra daemon status --json` prints the same as one object, for the desktop app's Daemon page (`docs/spec/ui.md`): `daemon` (what `GET /status` gives, or `null` when no daemon of this version answers), `problem` (why there is none although something runs: a daemon of another version, or a core that holds the lock and does not answer; else `null`), `starts_at_login` (where it is registered, as `status` prints it, e.g. `Task Scheduler task \Thymbra\daemon-<hash>`, or `null`) and `linger` (`true` on Linux, where the entry runs only while the user is logged in).
 
 ### OS notifications
 

@@ -24,7 +24,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `secret set <name> \| list \| rm <name>` | Manage secrets; values are never printed (*Secrets*) |
 | `notifications [on \| off \| events <list> \| test [--webhook]]` | Show and change your OS notifications; send a test message (*OS notifications*) |
 | `plugin add <folder> [--trust \| --dry-run] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (*Plugins*) |
-| `daemon start \| stop \| status \| run` | Control the background core; `run` keeps it in the foreground |
+| `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground; `status --json` is what the desktop app reads |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
 | `migrate` | Upgrade the run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (*MCP server*) |
@@ -68,7 +68,7 @@ More:
 - On macOS and Linux the registration keeps the `PATH` of the terminal that ran `install`, so shell steps find the same programs as with `daemon start`.
 - Registering does not start the daemon (`thymbra daemon start` does), and `uninstall` does not stop it (`thymbra daemon stop` does). Installing again replaces the entry, for example after the program moved.
 - On Linux the unit runs while you are logged in; `loginctl enable-linger` keeps it running otherwise.
-- `thymbra daemon status` says whether the daemon is registered.
+- `thymbra daemon status` says whether the daemon is registered. The desktop app's **Daemon…** page has a switch for the same ([The desktop app](/thymbra/guides/desktop-app/#daemon)).
 
 ## OS notifications
 

@@ -98,9 +98,16 @@ The daemon sends OS notifications, not the app, so they come also when the app i
 
 The switches run `thymbra notifications`, so a terminal gives the same result ([OS notifications](/thymbra/reference/cli/#os-notifications)). On Windows and macOS, notifications show as Thymbra once the app is installed.
 
+## Daemon
+
+**Daemon…** in the gear menu, or a click on **Daemon running** in the top bar, shows this workspace's daemon: whether it runs, its process and version, since when, and how many runs have not ended.
+
+- **Restart daemon** stops it and the app starts it again, for example after an update, when a bar says the daemon's version differs from the app's. It asks first: a step running at that moment is interrupted ([Approvals](/thymbra/guides/approvals/#interrupted-steps)).
+- **Start the daemon at login** registers the daemon to start when you log in, so scheduled procedures run without the app. Turning it off asks first if procedures run on a schedule. Neither starts nor stops the daemon now. It is `thymbra daemon install` and `uninstall` ([Starting at login](/thymbra/reference/cli/#starting-at-login)).
+
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…** and **Notifications…**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…**, **Notifications…** and **Daemon…**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 
