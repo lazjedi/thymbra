@@ -317,8 +317,8 @@ async fn accept_loop(listener: Listener, shared: Arc<Shared>) {
     }
 }
 
-/// Prints problems and notices to the daemon's output (`.thymbra/daemon.log`
-/// when started in the background) and shows notifications.
+/// Writes problems and notices to the daemon log (`logfile`) and shows
+/// notifications.
 async fn watch_events(
     mut events: tokio::sync::broadcast::Receiver<EngineEvent>,
     mut notifications: Notifications,
@@ -440,8 +440,9 @@ fn tell(notifications: &mut Notifications, notifier: &Arc<dyn Notifier>, event: 
     }
 }
 
+/// One line in the daemon log, with the time now (`logfile::write`).
 pub(crate) fn log(message: &str) {
-    eprintln!("{} {message}", Timestamp::now());
+    crate::logfile::write(message);
 }
 
 /// Where a connection is in the handshake.

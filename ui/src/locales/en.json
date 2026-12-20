@@ -8,6 +8,7 @@
   "action.cancel": "Cancel",
   "action.cancel_run": "Cancel run",
   "action.clear_filters": "Clear filters",
+  "action.clear_log": "Clear log",
   "action.create": "Create",
   "action.create_workspace": "Create workspace here",
   "action.dismiss": "Dismiss",
@@ -21,6 +22,7 @@
   "action.open_config": "Open thymbra.toml",
   "action.open_folder": "Open folder…",
   "action.open_in_editor": "Open in editor",
+  "action.open_log": "Open log file",
   "action.open_other": "Open another folder…",
   "action.open_plugin_folder": "Open folder",
   "action.open_procedures": "Open procedures folder",
@@ -110,6 +112,16 @@
   "daemon.running": "Daemon running",
   "daemon.starting": "Starting the daemon…",
   "daemon.title": "Daemon {version}, local HTTP on {http}",
+
+  "daemon_log.clear_text": "This workspace's daemon log and its older file are deleted. The daemon goes on writing to the empty log.",
+  "daemon_log.clear_title": "Clear the daemon log?",
+  "daemon_log.empty": "The daemon has written nothing yet.",
+  "daemon_log.keep": "Keep up to {mb} MB",
+  "daemon_log.keep_note": "Over the limit, the log starts a new file and keeps one older file of as much. The limit is yours: it applies to every workspace.",
+  "daemon_log.mb": "{mb} MB",
+  "daemon_log.more": "Show older lines",
+  "daemon_log.size": "{n} {unit} on disk",
+  "daemon_log.title": "Log",
 
   "daemon_page.http": "Local HTTP on {http}, for this app",
   "daemon_page.linger": "It runs while you are logged in. To keep it running after you log out: `loginctl enable-linger`",
@@ -459,6 +471,10 @@
   "trust.title": "Trust `{id}`?",
   "trust.waiting.one": "The step waiting for it goes on.",
   "trust.waiting.other": "The {count} steps waiting for it go on.",
+
+  "unit.B": "bytes",
+  "unit.KB": "KB",
+  "unit.MB": "MB",
 
   "untrust.everywhere": "Trust belongs to the folder's files, so the same files in another workspace are no longer trusted either.",
   "untrust.text": "Steps that use `{id}` wait from their next attempt until you trust it again. A step running now finishes.",

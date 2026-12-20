@@ -26,6 +26,7 @@ All three faces call the same core API. Rule that holds everywhere: **human deci
 | `plugin add <folder> [--trust \| --dry-run [--json]] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (see *Plugins*) |
 | `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground (what `start` runs in the background); `status --json` is for the desktop app (see *Starting at login*) |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (launchd / systemd user unit / Task Scheduler) |
+| `daemon log [-n N] [--json [--after <cursor>]] \| --clear \| --keep <MB>` | Show the daemon's log, empty it, or set how large it may grow (see *Daemon log*) |
 | `migrate` | Upgrade run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (see below) |
 
@@ -64,11 +65,22 @@ A daemon that a command starts in the background gets none of that command's sta
 | Linux | systemd user unit `~/.config/systemd/user/thymbra-<hash>.service` (or under `$XDG_CONFIG_HOME`), then `systemctl --user enable`; `Restart=on-failure` except exit code 3 | `thymbra --workspace <dir> daemon run` |
 | Windows | Task Scheduler task `\Thymbra\daemon-<hash>`: at this user's logon, interactive, least privilege, no time limit | `thymbra-daemon.exe --workspace <dir>`, which runs `thymbra daemon run` without a console window |
 
-- The daemon's output is appended to `.thymbra/daemon.log`. On macOS and Linux the registration carries the `PATH` (and `THYMBRA_CONFIG_DIR`, if set) of the terminal that ran `install`, so shell steps find the same programs as with `daemon start`.
+- The daemon's output is appended to `.thymbra/daemon.log` (*Daemon log*). On macOS and Linux the registration carries the `PATH` (and `THYMBRA_CONFIG_DIR`, if set) of the terminal that ran `install`, so shell steps find the same programs as with `daemon start`.
 - Registering does not start the daemon (`thymbra daemon start` does), and `uninstall` does not stop it (`thymbra daemon stop` does). Installing again replaces the entry, e.g. after the program moved.
 - Linux: the unit runs while the user is logged in; `loginctl enable-linger` keeps it running otherwise. It is suggested, never run.
 - `thymbra daemon status` says whether the daemon is registered. `list` and `validate` add a note when scheduled procedures exist and the daemon is not running.
 - `thymbra daemon status --json` prints the same as one object, for the desktop app's Daemon page (`docs/spec/ui.md`): `daemon` (what `GET /status` gives, or `null` when no daemon of this version answers), `problem` (why there is none although something runs: a daemon of another version, or a core that holds the lock and does not answer; else `null`), `starts_at_login` (where it is registered, as `status` prints it, e.g. `Task Scheduler task \Thymbra\daemon-<hash>`, or `null`) and `linger` (`true` on Linux, where the entry runs only while the user is logged in).
+
+### Daemon log
+
+The daemon writes its log itself, to `.thymbra/daemon.log`: one line per message, its UTC time first (`2026-12-20T15:46:49.4622122Z invalid: …`); a message of several lines keeps its line breaks, and its next lines have no time. The lines are written as the daemon says them; the log is for finding out what happened, not a format to parse.
+
+- **Size.** `daemon_log_mb` in the user's `settings.toml` (`docs/spec/workspace.md`, *User settings*; 1 to 100, default 1) is how large the file may grow. A line that would take it over the limit first turns it into `daemon.log.1`, in place of the older one, and the line starts a new `daemon.log`. So the log takes at most twice the limit on disk. The limit is read when the file is over 1 MB, so a change applies to a running daemon at once.
+- **Standard error.** The programs that start the daemon (*Starting at login*, and `daemon start`) still send its standard error to `daemon.log`, for what comes before the log is open. The daemon writes each line to its standard error too, unless that is the log file itself (or its older file): so a daemon in a terminal (`daemon run`) shows its lines there, and none shows twice in the file. A panic is written to the log.
+- `thymbra daemon log` prints the last 200 lines (`-n` changes it), from `daemon.log.1` too when `daemon.log` has fewer. It reads the files: no daemon is needed.
+- `--json` prints `{"path", "size", "keep_mb", "lines", "more", "cursor", "reset"}`: the path of `daemon.log`, both files' bytes, the limit, the lines oldest first, whether older lines are left, and a cursor. `--after <cursor>` prints only the whole lines written since that answer (a line still being written waits for the next read); when the log was turned over or emptied since, `reset` is `true` and `lines` are the last ones, as without it. The desktop app reads it every 2 s this way (`docs/spec/ui.md`, *Daemon page*).
+- `--clear` empties `daemon.log` and removes `daemon.log.1`; a running daemon goes on writing at the start of the empty file. It does not ask: running it is the answer.
+- `--keep <MB>` sets `daemon_log_mb`, as `notifications` sets its keys (*OS notifications*): only that key changes, a missing file is made, an invalid one is refused. It is the user's: it applies to every workspace.
 
 ### OS notifications
 

@@ -8,6 +8,7 @@
 
 mod approval;
 mod connect;
+mod daemon_log;
 mod install;
 mod local;
 mod notifications;
@@ -32,6 +33,7 @@ use thymbra_core::settings::UserSettings;
 use thymbra_core::workspace::{LockError, Workspace};
 use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::http;
+use thymbra_faces::logfile;
 use thymbra_faces::mcp;
 use thymbra_faces::protocol::{
     Call, DaemonStatus, ProcedureInfo, RunInfo, RunSummary, Started, VERSION,
@@ -245,6 +247,24 @@ enum DaemonCmd {
         /// Print what would be removed; change nothing
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Show the daemon's log (.thymbra/daemon.log), empty it, or set how much is kept
+    Log {
+        /// How many of the last lines to show
+        #[arg(short = 'n', long, default_value_t = 200)]
+        lines: usize,
+        /// Print them as JSON, for the desktop app
+        #[arg(long)]
+        json: bool,
+        /// With --json: only the lines after the `cursor` of an earlier answer
+        #[arg(long, requires = "json", value_name = "CURSOR")]
+        after: Option<String>,
+        /// Empty the log and remove its older file
+        #[arg(long, conflicts_with_all = ["json", "keep"])]
+        clear: bool,
+        /// Keep at most this many MB (1 to 100), and one older file of as much; for every workspace
+        #[arg(long, value_name = "MB", conflicts_with = "json")]
+        keep: Option<u32>,
     },
 }
 
@@ -558,6 +578,21 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
         DaemonCmd::Run => return run_daemon(ws).await,
         DaemonCmd::Install { dry_run } => print!("{}", install::install(&ws, dry_run)?),
         DaemonCmd::Uninstall { dry_run } => print!("{}", install::uninstall(&ws, dry_run)?),
+        DaemonCmd::Log {
+            lines,
+            json,
+            after,
+            clear,
+            keep,
+        } => {
+            if clear {
+                print!("{}", daemon_log::clear(&ws)?);
+            } else if let Some(mb) = keep {
+                print!("{}", daemon_log::keep(mb)?);
+            } else {
+                print!("{}", daemon_log::show(&ws, lines, json, after.as_deref())?);
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -650,6 +685,9 @@ async fn serve_mcp(ws: Workspace) -> anyhow::Result<()> {
 
 /// The daemon in the foreground, until Ctrl-C, SIGTERM or `daemon stop`.
 async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
+    // The daemon writes its log itself, and keeps it under the user's limit.
+    let state = ws.create_state_dir().context("cannot create .thymbra/")?;
+    logfile::start(logfile::LogFile::new(&state, UserSettings::default_path()));
     let services = daemon::Services {
         clock: Arc::new(SystemClock),
         approvals: approvals(&ws)?,
@@ -660,7 +698,7 @@ async fn run_daemon(ws: Workspace) -> anyhow::Result<ExitCode> {
     match daemon::run(ws, services, shutdown_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(DaemonError::Engine(engine::Error::Lock(LockError::Held(_)))) => {
-            eprintln!("error: another Thymbra core is running for this workspace");
+            logfile::write("error: another Thymbra core is running for this workspace");
             Ok(ExitCode::from(EXIT_LOCK_HELD))
         }
         Err(e) => Err(e).context("the daemon stopped"),

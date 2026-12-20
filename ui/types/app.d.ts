@@ -80,6 +80,24 @@ interface DaemonStatus {
   problems: string[];
 }
 
+/** `thymbra daemon log --json`: the daemon log, read by the CLI (the Daemon page's Log). */
+interface DaemonLog {
+  /** `.thymbra/daemon.log`. */
+  path: string;
+  /** Bytes of the log and its older file. */
+  size: number;
+  /** The size limit, `daemon_log_mb` in `settings.toml`. */
+  keep_mb: number;
+  /** Oldest first, each as written: `<UTC time> <text>`, or text only for a message's next lines. With `--after`: the new ones only, unless `reset`. */
+  lines: string[];
+  /** Whether older lines are left (not with `--after`). */
+  more: boolean;
+  /** For the next read with `--after`. */
+  cursor: string;
+  /** The log was turned over or cleared since the cursor: `lines` are the last ones. */
+  reset: boolean;
+}
+
 /** `thymbra daemon status --json`: the CLI's, not the daemon's HTTP (the Daemon page). */
 interface DaemonReport {
   /** What a daemon of the CLI's version says; `null`: none answers. */

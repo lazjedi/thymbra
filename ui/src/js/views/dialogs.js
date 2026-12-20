@@ -3,8 +3,8 @@
 // procedure's inputs, the question before cancelling a run, "New procedure",
 // the note at the first close to the tray, the plugins page's install,
 // trust, untrust and remove, a secret's value and its removal, and the Daemon
-// page's restart and "Start at login" off, and the Approvals page's revoke
-// and forget. They use the page's one
+// page's restart, "Start at login" off and "Clear log", and the Approvals
+// page's revoke and forget. They use the page's one
 // `<dialog id="dialog">`; Escape closes it as Cancel.
 
 import { $, h, icon, inlineCode } from "../dom.js";
@@ -587,6 +587,22 @@ export function restartDialog(openRuns, restart) {
     okIcon: "restart_alt",
     danger: openRuns > 0,
     act: restart,
+  });
+}
+
+/**
+ * "Clear log": the daemon log and its older file are emptied; the daemon
+ * goes on writing.
+ * @param {() => Promise<void>} clear
+ */
+export function clearLogDialog(clear) {
+  actDialog({
+    title: t("daemon_log.clear_title"),
+    body: [h("p", {}, t("daemon_log.clear_text"))],
+    ok: t("action.clear_log"),
+    okIcon: "delete",
+    danger: true,
+    act: clear,
   });
 }
 

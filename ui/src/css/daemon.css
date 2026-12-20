@@ -12,3 +12,16 @@
 .daemon-card > p.muted { margin: 10px 0 0; font-size: 13px; }
 .daemon-page .always { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; max-width: 68ch; }
 .daemon-page .always .icon { font-size: 18px; }
+
+/* The Log: a box like a step's live output (run.css, .log), taller, with
+   each line's local time in its own column. "Keep up to" is a filter button
+   (history.css). */
+.daemon-log .log-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 32px; }
+.daemon-log .log-top .sec { margin: 0; }
+.daemon-log .log-size { font-size: 13px; }
+.daemon-log .log-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.daemon-log > .dialog-error, .daemon-log > p.muted:not(.always) { margin: 12px 0 0; }
+.daemon-lines { max-height: 420px; margin-top: 12px; }
+.daemon-lines .ln { display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; }
+.daemon-lines .lt { min-width: 8ch; color: var(--md-sys-color-on-surface-variant); }
+.daemon-lines .log-more { margin: 0 0 8px; font-family: inherit; }

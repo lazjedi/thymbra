@@ -79,6 +79,26 @@ export function formatTime(at) {
 }
 
 /**
+ * A log line's time, with seconds: "18:46:49" on the day of `now`, else
+ * with its day too, "Dec 19, 18:46:49".
+ * @param {number} at ms
+ * @param {number} now
+ */
+export function formatLogTime(at, now) {
+  const { hourCycle } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+  const d = new Date(at);
+  const today = d.toDateString() === new Date(now).toDateString();
+  return new Intl.DateTimeFormat(lang, {
+    day: today ? undefined : "numeric",
+    month: today ? undefined : "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle,
+  }).format(d);
+}
+
+/**
  * A day as the UI shows it, e.g. "Fri, Dec 18", with the year when it is
  * not the year of `now`.
  * @param {number} day ms, a moment of that day

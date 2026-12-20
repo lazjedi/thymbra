@@ -11,6 +11,11 @@ use crate::workspace::NotifyEvent;
 
 pub const SETTINGS_FILE: &str = "settings.toml";
 
+/// The daemon log's size limit, in MB (`daemon_log_mb`): at least this…
+pub const MIN_LOG_MB: u32 = 1;
+/// …and at most this.
+pub const MAX_LOG_MB: u32 = 100;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UserSettings {
@@ -20,6 +25,9 @@ pub struct UserSettings {
     pub os_notifications: bool,
     /// Which run changes give one.
     pub notify_on: Vec<NotifyEvent>,
+    /// How large the daemon log may grow, in MB, before it is turned over;
+    /// it keeps one older file of as much (`thymbra_faces::logfile`).
+    pub daemon_log_mb: u32,
 }
 
 impl Default for UserSettings {
@@ -28,6 +36,7 @@ impl Default for UserSettings {
             language: "en".into(),
             os_notifications: true,
             notify_on: vec![NotifyEvent::Waiting, NotifyEvent::Failed],
+            daemon_log_mb: MIN_LOG_MB,
         }
     }
 }
@@ -49,7 +58,14 @@ impl UserSettings {
     }
 
     pub fn parse(src: &str) -> Result<UserSettings, String> {
-        toml::from_str(src).map_err(|e| e.message().to_string())
+        let s: UserSettings = toml::from_str(src).map_err(|e| e.message().to_string())?;
+        if !(MIN_LOG_MB..=MAX_LOG_MB).contains(&s.daemon_log_mb) {
+            return Err(format!(
+                "daemon_log_mb is {}; it must be from {MIN_LOG_MB} to {MAX_LOG_MB}",
+                s.daemon_log_mb
+            ));
+        }
+        Ok(s)
     }
 
     /// Changes the notification settings in `file`: `os_notifications` when
@@ -63,6 +79,37 @@ impl UserSettings {
         enabled: Option<bool>,
         events: Option<&[NotifyEvent]>,
     ) -> Result<UserSettings, String> {
+        Self::edit(file, |doc| {
+            if let Some(on) = enabled {
+                doc["os_notifications"] = toml_edit::value(on);
+            }
+            if let Some(events) = events {
+                let mut list = toml_edit::Array::new();
+                for e in NotifyEvent::ALL.into_iter().filter(|e| events.contains(e)) {
+                    list.push(e.as_str());
+                }
+                doc["notify_on"] = toml_edit::value(list);
+            }
+        })
+    }
+
+    /// Sets `daemon_log_mb` in `file`, as [`set_notifications`] sets its
+    /// keys. A size out of range is refused.
+    ///
+    /// [`set_notifications`]: UserSettings::set_notifications
+    pub fn set_daemon_log_mb(file: &Path, mb: u32) -> Result<UserSettings, String> {
+        Self::edit(file, |doc| {
+            doc["daemon_log_mb"] = toml_edit::value(i64::from(mb))
+        })
+    }
+
+    /// Changes `file` with `change`, keeping the rest of it, comments too. A
+    /// missing file is made; an invalid one is refused, and so is a change
+    /// that would make it invalid.
+    fn edit(
+        file: &Path,
+        change: impl FnOnce(&mut toml_edit::DocumentMut),
+    ) -> Result<UserSettings, String> {
         let src = match std::fs::read_to_string(file) {
             Ok(src) => src,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -71,16 +118,7 @@ impl UserSettings {
         let fix = |e: String| format!("{}: {e}; fix it first", file.display());
         Self::parse(&src).map_err(fix)?;
         let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| fix(format!("{e}")))?;
-        if let Some(on) = enabled {
-            doc["os_notifications"] = toml_edit::value(on);
-        }
-        if let Some(events) = events {
-            let mut list = toml_edit::Array::new();
-            for e in NotifyEvent::ALL.into_iter().filter(|e| events.contains(e)) {
-                list.push(e.as_str());
-            }
-            doc["notify_on"] = toml_edit::value(list);
-        }
+        change(&mut doc);
         let text = doc.to_string();
         let settings = Self::parse(&text)?;
         crate::fsutil::write_private(file, &text)
@@ -109,6 +147,28 @@ mod tests {
     fn mistakes_are_errors() {
         assert!(UserSettings::parse("os_notification = false").is_err());
         assert!(UserSettings::parse("notify_on = [\"sometimes\"]").is_err());
+        let e = UserSettings::parse("daemon_log_mb = 0").unwrap_err();
+        assert!(e.contains("from 1 to 100"), "{e}");
+        assert!(UserSettings::parse("daemon_log_mb = 101").is_err());
+        assert!(UserSettings::parse("daemon_log_mb = -1").is_err());
+    }
+
+    #[test]
+    fn the_log_size_is_set_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        assert_eq!(UserSettings::default().daemon_log_mb, 1);
+        std::fs::write(&file, "# mine\nos_notifications = false\n").unwrap();
+        let s = UserSettings::set_daemon_log_mb(&file, 20).unwrap();
+        assert_eq!(s.daemon_log_mb, 20);
+        assert!(!s.os_notifications);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# mine\nos_notifications = false\ndaemon_log_mb = 20\n"
+        );
+        let e = UserSettings::set_daemon_log_mb(&file, 500).unwrap_err();
+        assert!(e.contains("from 1 to 100"), "{e}");
+        assert_eq!(UserSettings::load(&file).unwrap().daemon_log_mb, 20);
     }
 
     #[test]

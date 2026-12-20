@@ -77,3 +77,10 @@ Karar: CLI komutları ve `thymbra mcp` süreci, çalışan daemon'a işletim sis
 - 4c'deki Windows kısıtı çözüldü. Komut, daemon'u başlatmadan önce kendi üç standart handle'ının (stdin, stdout, stderr) miras işaretini `SetHandleInformation` ile kaldırır. Böylece daemon bu pipe'ları almaz; `out=$(thymbra run x)` ve agent istemcisinin başlattığı `thymbra mcp` komut bitince kapanır.
 - Bu, Thymbra'daki tek `unsafe` koddur (`crates/thymbra/src/connect.rs`). Workspace `unsafe`'i yasaklar (`forbid`); `thymbra` crate'i yalnızca bu fonksiyon için izin verebilsin diye `deny` kullanır. Kararlı Rust'ta `CommandExt::inherit_handles` henüz yoktur; çıkınca bu kod kaldırılabilir.
 - Test: `crates/thymbra/tests/cli.rs`, `a_daemon_started_from_a_pipe_does_not_hold_it`. Düzeltme olmadan pipe 35 saniye açık kaldı.
+
+**Uygulama notu (2026-12-20, daemon log'u).**
+
+- Daemon log'unu (`.thymbra/daemon.log`) artık kendisi yazar ve boyutunu sınırlar: kullanıcının `settings.toml`'undaki `daemon_log_mb` (1–100 MB, varsayılan 1). Sınırı aşacak bir satır önce dosyayı `daemon.log.1` yapar (eskisinin yerine); log diskte en çok iki kat sınır kadar yer tutar. Daemon'u başlatan üç yol (arka planda `daemon start`, Windows'ta `thymbra-daemon.exe`, launchd ve systemd) aynı kodla döndürülür.
+- Başlatıcılar daemon'un stderr'ini yine `daemon.log`'a yönlendirir; log açılmadan önceki hatalar için. Daemon bir satırı stderr'e de yazar, ama stderr log dosyasının kendisiyse yazmaz (`same-file` crate'i, `unsafe` olmadan): terminaldeki `daemon run` satırları görür, dosyada hiçbir satır iki kez çıkmaz. Panic'ler de log'a yazılır.
+- `thymbra daemon log` dosyaları okur, daemon gerekmez: son satırlar, `--json --after <imleç>` ile yalnızca yeni satırlar (masaüstü uygulaması 2 sn'de bir böyle okur), `--clear` ile boşaltma, `--keep <MB>` ile sınır.
+- Satırlar daemon'un yazdığı gibi kalır (bazıları Rust'ın `Debug` biçiminde); log tanı içindir, ayrıştırılacak bir biçim değildir.

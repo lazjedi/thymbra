@@ -22,6 +22,7 @@ import { approvalOf, openRunsOf, revokeAsks } from "../approvals.js";
 import {
   forgetPlanDialog,
   installDialog,
+  clearLogDialog,
   loginOffDialog,
   newProcedureDialog,
   removeDialog,
@@ -37,6 +38,8 @@ import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
 import { paintNotifications } from "./notifications.js";
 import { paintDaemonPage } from "./daemon.js";
+import { LogView } from "./daemonlog.js";
+import { LogState, MORE_LINES, POLL_MS } from "../daemonlog.js";
 import { paintApprovals } from "./approvals.js";
 import { closeMenu, popup } from "./menu.js";
 import { paintHistory } from "./history.js";
@@ -136,6 +139,17 @@ export class Shell {
     this.daemonReportError = null;
     /** "Start at login" is being changed */
     this.loginBusy = false;
+    /** @type {ReturnType<typeof setInterval> | null} reads the daemon log every 2 s while the Daemon page shows */
+    this.logTimer = null;
+    /** @type {LogState} the lines of the daemon log the page has */
+    this.daemonLog = new LogState();
+    /** @type {string | null} why `daemon log --json` failed */
+    this.daemonLogError = null;
+    /** a read of the log is on its way */
+    this.logReading = false;
+    /** @type {"full" | "after" | null} a read asked for while one was on its way */
+    this.logPending = null;
+    this.logView = this.newLogView();
     /** @type {ApprovalList | null} this workspace's approvals and stored plans, `null` until the CLI answers */
     this.approvalList = null;
     /** @type {string | null} why `approvals --json` failed */
@@ -162,7 +176,10 @@ export class Shell {
       // A terminal may have changed the settings.
       if (this.selected?.kind === "notifications") this.loadNotifications();
       // A terminal may have run `thymbra daemon install` or `stop`.
-      if (this.selected?.kind === "daemon") this.loadDaemonPage();
+      if (this.selected?.kind === "daemon") {
+        this.loadDaemonPage();
+        this.readLog(false);
+      }
       // ... or `thymbra approvals revoke`.
       this.loadApprovals();
     });
@@ -210,6 +227,12 @@ export class Shell {
     this.daemonReport = null;
     this.daemonReportError = null;
     this.loginBusy = false;
+    this.stopLog();
+    this.daemonLog = new LogState();
+    this.daemonLogError = null;
+    this.logReading = false;
+    this.logPending = null;
+    this.logView = this.newLogView();
     this.approvalList = null;
     this.approvalsError = null;
     this.historyFilter = startFilter();
@@ -655,6 +678,80 @@ export class Shell {
     this.paintSidebar();
     this.paintDetail();
     this.loadDaemonPage();
+    this.startLog();
+  }
+
+  /** The Daemon page's Log section, empty: one per open workspace. */
+  newLogView() {
+    return new LogView({
+      keep: (mb) =>
+        rust
+          .daemonLogKeep(mb)
+          .then(() => this.readLog(false))
+          .catch((e) => snack(messageOf(e))),
+      open: () => rust.openPath(".thymbra/daemon.log").catch((e) => snack(messageOf(e))),
+      clear: () =>
+        clearLogDialog(async () => {
+          await rust.daemonLogClear();
+          await this.readLog(false);
+        }),
+      more: () => {
+        this.daemonLog.wanted += MORE_LINES;
+        this.readLog(true);
+      },
+    });
+  }
+
+  /**
+   * Reads the log now, then every 2 s while the Daemon page shows and the
+   * window can be seen, in front or not (not minimized, not in the tray).
+   */
+  startLog() {
+    this.stopLog();
+    this.readLog(this.daemonLog.cursor === null);
+    this.logTimer = setInterval(() => {
+      if (this.selected?.kind !== "daemon") return this.stopLog();
+      if (document.hidden) return;
+      this.readLog(false);
+    }, POLL_MS);
+  }
+
+  stopLog() {
+    if (this.logTimer !== null) clearInterval(this.logTimer);
+    this.logTimer = null;
+  }
+
+  /**
+   * `daemon log --json`: with `full`, the last lines in place of those
+   * shown; otherwise the lines after the cursor (all of them again if the
+   * log was turned over or cleared). One read at a time; one asked for
+   * meanwhile follows it.
+   * @param {boolean} full
+   */
+  async readLog(full) {
+    if (this.logReading) {
+      this.logPending = full || this.logPending === "full" ? "full" : "after";
+      return;
+    }
+    const ws = this.ws;
+    const state = this.daemonLog;
+    const after = full ? null : state.cursor;
+    this.logReading = true;
+    try {
+      const answer = await rust.daemonLog(state.wanted, after);
+      if (ws !== this.ws || state !== this.daemonLog) return;
+      state.apply(answer, after !== null);
+      this.daemonLogError = null;
+    } catch (e) {
+      if (ws !== this.ws || state !== this.daemonLog) return;
+      this.daemonLogError = messageOf(e);
+    } finally {
+      if (state === this.daemonLog) this.logReading = false;
+    }
+    if (this.selected?.kind === "daemon") this.logView.paint(state, this.daemonLogError);
+    const next = this.logPending;
+    this.logPending = null;
+    if (next) await this.readLog(next === "full");
   }
 
   /** `daemon status --json`: it works also while the app is not connected. */
@@ -1437,7 +1534,9 @@ export class Shell {
       busy: this.loginBusy,
       login: (on) => this.setLogin(on),
       restart: (openRuns) => this.restartDaemon(openRuns),
+      log: this.logView,
     });
+    this.logView.paint(this.daemonLog, this.daemonLogError);
   }
 
   /** The detail while the workspace has no procedures (docs/spec/ui.md, Window). */
