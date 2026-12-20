@@ -21,4 +21,4 @@ npm run preview   # serves dist/
 
 Links between pages start with the base, `/thymbra/`: `[CLI](/thymbra/reference/cli/)`. `npm run build` checks every one of them, headings after `#` too (`starlight-links-validator`); CI runs it (`.github/workflows/ci.yml`, job `site`).
 
-The site is not published yet. `site` and `base` in `astro.config.mjs` are those of a GitHub Pages project site.
+The site is published on GitHub Pages at <https://lazjedi.github.io/thymbra/>: `.github/workflows/pages.yml` builds and deploys it after every change to `site/` on `main`, and CI's `site` job builds it for pull requests. `site` and `base` in `astro.config.mjs` are those of that project site.
