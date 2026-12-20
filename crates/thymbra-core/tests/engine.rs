@@ -631,10 +631,18 @@ async fn serve_runs_jobs() {
     .unwrap();
     assert_eq!(answer.await.unwrap(), Ok(0));
 
-    // Closing the channel stops the loop and releases the lock.
+    // Closing the channel stops the loop and releases the lock. On Linux a
+    // process another test starts meanwhile holds a copy of the lock's file
+    // for a moment, between its fork and its exec (flock is per open file),
+    // so the lock may look held a little longer.
     drop(jobs);
     served.await.unwrap();
-    assert!(!Workspace::open(&w.root).unwrap().is_locked());
+    let ws = Workspace::open(&w.root).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while ws.is_locked() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!ws.is_locked());
 }
 
 /// The core was down for nine minutes: on start, what was missed follows
