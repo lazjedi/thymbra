@@ -383,3 +383,38 @@ interface PluginCheck {
   id: string;
   manifest: ManifestInfo;
 }
+
+// ---------- Secrets (`GET /secrets`) ----------
+
+/** The user's secrets by name, never a value (ADR-008). */
+interface SecretList {
+  /** In name order; some may be used only in other workspaces. */
+  secrets: SecretEntry[];
+  /** Names this workspace uses that have no value, in name order. */
+  missing: SecretNeed[];
+}
+
+interface SecretEntry {
+  name: string;
+  place: "keychain" | "file";
+  set_at: Timestamp;
+  /** Who names it in this workspace. */
+  used_by: SecretUse[];
+}
+
+interface SecretNeed {
+  name: string;
+  used_by: SecretUse[];
+}
+
+/** A valid procedure, a plugin's manifest or the webhook in `thymbra.toml`. */
+interface SecretUse {
+  kind: "procedure" | "plugin" | "webhook";
+  /** The procedure's or plugin's id; empty for the webhook. */
+  id: string;
+  title: string;
+  /** The procedure file, `plugins/<id>` or `thymbra.toml`. */
+  path: string;
+  /** A procedure's steps that read it; empty: only its `capabilities.secrets`. */
+  steps: string[];
+}

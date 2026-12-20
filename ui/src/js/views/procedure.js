@@ -25,6 +25,8 @@ const RUNS_SHOWN = 20;
  * @property {() => void} runNow
  * @property {() => void} approve
  * @property {(run: string) => void} openRun
+ * @property {(names: string[]) => string[]} unsetSecrets those of `names` that have no value
+ * @property {(name: string) => void} setSecret
  */
 
 /**
@@ -117,6 +119,7 @@ function approval(d, o) {
     ["plugins", c.plugins],
     ["secrets", c.secrets],
   ];
+  const unset = new Set(d.unsetSecrets(c.secrets));
   const shell = o.steps.some((s) => s.executor === "plugin:shell") || c.plugins.includes("shell");
   const agent = o.steps.some((s) => s.executor === "agent");
   return h(
@@ -129,7 +132,25 @@ function approval(d, o) {
       { class: "kv" },
       rows
         .filter(([, list]) => list.length)
-        .map(([k, list]) => [h("dt", {}, k), h("dd", {}, list.map((x, i) => [i ? " " : null, h("code", {}, x)]))]),
+        .map(([k, list]) => [
+          h("dt", {}, k),
+          h(
+            "dd",
+            {},
+            list.map((x, i) => [
+              i ? " " : null,
+              h("code", {}, x),
+              // A secret without a value: its steps would fail.
+              k === "secrets" && unset.has(x)
+                ? [
+                    " ",
+                    h("span", { class: "badge-chip wait" }, t("plugins.secret_not_set")),
+                    h("button", { class: "btn text small", dataset: { key: `secret-${x}` }, onclick: () => d.setSecret(x) }, t("action.set_secret")),
+                  ]
+                : null,
+            ]),
+          ),
+        ]),
     ),
     shell ? note("warning", t("approve.shell")) : null,
     agent ? note("info", t("approve.agent")) : null,

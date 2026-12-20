@@ -102,6 +102,11 @@ export class Daemon {
     return this.get("/plugins");
   }
 
+  /** The user's secrets by name, and those the workspace uses without a value. @returns {Promise<SecretList>} */
+  secrets() {
+    return this.get("/secrets");
+  }
+
   /**
    * @param {{procedure?: string, status?: RunStatus}} [filter]
    * @returns {Promise<RunSummary[]>}

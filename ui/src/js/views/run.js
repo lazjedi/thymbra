@@ -27,6 +27,8 @@ import { confirmDialog } from "./dialogs.js";
  * @property {(() => void) | null} openEditor opens the procedure file; `null` when it is not known
  * @property {() => void} openProcedure shows the run's procedure, for its approval
  * @property {(plugin: string) => void} reviewPlugin shows the plugins page at this plugin's card
+ * @property {(names: string[]) => string[]} unsetSecrets those of `names` that have no value
+ * @property {(name: string) => void} setSecret asks for a secret's value
  * @property {(step: string, answer: StepAnswer) => Promise<void>} answer answers a waiting
  *   step; rejects when the daemon refused, after saying why
  * @property {() => Promise<void>} cancel cancels the run; rejects as `answer` does
@@ -242,6 +244,20 @@ export class RunView {
   }
 
   /**
+   * "Set `name`…" for each secret the failed step read without a value.
+   * @param {string[]} names
+   */
+  secretButtons(names) {
+    return h(
+      "div",
+      { class: "btn-row" },
+      names.map((n) =>
+        h("button", { class: "btn tonal", onclick: () => this.host.setSecret(n) }, icon("key"), h("span", {}, inlineCode(t("action.set_named_secret", { name: n })))),
+      ),
+    );
+  }
+
+  /**
    * Sends a person's answer. The buttons stay off when it went through:
    * the run, read again, no longer waits there.
    * @param {string} step
@@ -388,9 +404,11 @@ export class RunView {
     els.meta.replaceChildren(...meta(s, look, wait, live));
     els.time.textContent = stepTime(s, runOpen);
 
-    const sig = JSON.stringify([look, s.reason, s.what, s.message, s.plan, s.plan_approved, s.extension, s.review, s.outputs, s.agent]);
+    // A step that failed for a secret without a value (`missing_value`).
+    const unset = look === "failed" && s.reason === "missing_value" ? this.host.unsetSecrets(s.definition.secrets ?? []) : [];
+    const sig = JSON.stringify([look, s.reason, s.what, s.message, s.plan, s.plan_approved, s.extension, s.review, s.outputs, s.agent, unset]);
     if (els.sig !== sig) {
-      const buttons = look === "waiting" ? this.buttons(s, wait) : null;
+      const buttons = look === "waiting" ? this.buttons(s, wait) : unset.length ? this.secretButtons(unset) : null;
       els.top.replaceChildren(...top(s, look, wait), ...(buttons ? [buttons] : []));
       els.bottom.replaceChildren(...bottom(s, look, wait));
       els.sig = sig;

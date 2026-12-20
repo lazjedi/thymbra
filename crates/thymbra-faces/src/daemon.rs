@@ -583,6 +583,9 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
         Call::ListPlugins => read::plugins(&ws, &approvals)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e.to_string())),
+        Call::ListSecrets => read::secrets(&ws, &approvals)
+            .map(|v| to_value(&v))
+            .map_err(|e| Failure::new(Internal, e)),
         other => Err(Failure::new(
             Internal,
             format!("`{other:?}` is not a read-only request"),

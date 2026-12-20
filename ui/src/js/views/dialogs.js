@@ -1,8 +1,8 @@
 // @ts-check
 // The app's dialogs over the window (docs/spec/ui.md): "Run now" with the
 // procedure's inputs, the question before cancelling a run, "New procedure",
-// the note at the first close to the tray, and the plugins page's install,
-// trust, untrust and remove. They use the page's one
+// the note at the first close to the tray, the plugins page's install,
+// trust, untrust and remove, and a secret's value and its removal. They use the page's one
 // `<dialog id="dialog">`; Escape closes it as Cancel.
 
 import { $, h, icon, inlineCode } from "../dom.js";
@@ -11,7 +11,9 @@ import { messageOf } from "../connection.js";
 import { idProblem, suggestId } from "../ids.js";
 import { body, initial, problem } from "../inputs.js";
 import { notPassed, removeEffects } from "../plugins.js";
+import { nameProblem, stepUses } from "../secrets.js";
 import { manifestRows, useLine } from "./plugins.js";
+import { useText } from "./secrets.js";
 
 /** @returns {HTMLDialogElement} */
 const dialogEl = () => /** @type {HTMLDialogElement} */ ($("#dialog"));
@@ -397,6 +399,163 @@ export function removeDialog(p, remove) {
       calls.length ? [warn("info", t("remove.calls")), names(calls)] : null,
       !invalid.length && !calls.length ? h("p", { class: "muted" }, t("remove.unused")) : null,
       h("p", { class: "muted" }, t("remove.trust_stays")),
+    ],
+    ok: t("action.remove"),
+    okIcon: "delete",
+    danger: true,
+    act: remove,
+  });
+}
+
+/**
+ * A secret's value (docs/spec/ui.md, Secrets): one hidden line, with a
+ * button that shows it while typing; the value it has now is never shown.
+ * Without `name` it asks for one too ("Add secret…"). `save` stores it and
+ * resolves where the value went; a value in a file says so before the
+ * dialog closes.
+ * @param {object} o
+ * @param {string | null} o.name the secret's, or `null` for a new one
+ * @param {boolean} o.replace it has a value now
+ * @param {Set<string>} o.taken names that are set, which a new one cannot have
+ * @param {(name: string, value: string) => Promise<"keychain" | "file" | null>} o.save
+ */
+export function secretDialog(o) {
+  const dialog = dialogEl();
+  const error = h("p", { class: "dialog-error", role: "alert", hidden: true });
+  const cancel = h("button", { class: "btn text", type: "button", onclick: () => dialog.close() }, t("action.cancel"));
+  const ok = h("button", { class: "btn filled", type: "submit" }, icon("key"), t("action.save"));
+  const nameField = o.name
+    ? null
+    : /** @type {HTMLInputElement} */ (
+        h("input", { type: "text", id: "secret-name", class: "text-field mono", autocomplete: "off", spellcheck: "false" })
+      );
+  const nameNote = h("span", { class: "field-note muted" }, inlineCode(t("secret.name_rule")));
+  const value = /** @type {HTMLInputElement} */ (
+    h("input", {
+      type: "password",
+      id: "secret-value",
+      class: "text-field mono",
+      autocomplete: "off",
+      spellcheck: "false",
+      "aria-describedby": "secret-value-note",
+    })
+  );
+  const eye = h(
+    "button",
+    {
+      class: "icon-btn eye",
+      type: "button",
+      "aria-label": t("secret.show"),
+      title: t("secret.show"),
+      "aria-pressed": "false",
+      onclick: () => {
+        const shown = value.type === "password";
+        value.type = shown ? "text" : "password";
+        eye.setAttribute("aria-pressed", String(shown));
+        eye.replaceChildren(icon(shown ? "visibility_off" : "visibility"));
+        value.focus();
+      },
+    },
+    icon("visibility"),
+  );
+  const name = () => o.name ?? nameField?.value ?? "";
+
+  const check = () => {
+    const p = nameField ? nameProblem(nameField.value, o.taken) : null;
+    if (nameField) {
+      const bad = p === "invalid" || p === "taken";
+      nameNote.classList.toggle("field-error", bad);
+      nameNote.classList.toggle("muted", !bad);
+      nameNote.replaceChildren(...inlineCode(bad ? t(`secret.name_${p}`) : t("secret.name_rule")));
+    }
+    const fine = p === null && value.value !== "";
+    ok.disabled = !fine;
+    return fine;
+  };
+  nameField?.addEventListener("input", check);
+  value.addEventListener("input", check);
+
+  /** After a value went to a file, not the keychain: said once, then OK. */
+  const inFile = () => {
+    const done = h("button", { class: "btn filled", type: "button", onclick: () => dialog.close() }, t("action.ok"));
+    dialog.replaceChildren(
+      h("h2", {}, ...inlineCode(t("secret.saved_title", { name: name() }))),
+      h("p", { class: "hint" }, icon("warning"), h("span", {}, inlineCode(t("secret.in_file")))),
+      h("div", { class: "actions" }, done),
+    );
+    done.focus();
+  };
+
+  const form = h(
+    "form",
+    {
+      method: "dialog",
+      onsubmit: async (/** @type {SubmitEvent} */ e) => {
+        e.preventDefault();
+        if (!check()) return;
+        const fields = [ok, cancel, value, eye, ...(nameField ? [nameField] : [])];
+        for (const f of fields) f.disabled = true;
+        error.hidden = true;
+        try {
+          const place = await o.save(name(), value.value);
+          value.value = "";
+          if (place === "file") inFile();
+          else dialog.close();
+        } catch (err) {
+          error.replaceChildren(icon("error"), h("span", {}, messageOf(err)));
+          error.hidden = false;
+          for (const f of fields) f.disabled = false;
+          check();
+        }
+      },
+    },
+    h(
+      "h2",
+      {},
+      ...inlineCode(o.name ? t(o.replace ? "secret.replace_title" : "secret.set_title", { name: o.name }) : t("secret.add_title")),
+    ),
+    h("p", {}, inlineCode(t(o.replace ? "secret.replace_text" : "secret.text"))),
+    h(
+      "div",
+      { class: "fields" },
+      nameField ? h("div", { class: "field" }, h("label", { for: "secret-name" }, t("secret.name")), nameField, nameNote) : null,
+      h(
+        "div",
+        { class: "field" },
+        h("label", { for: "secret-value" }, t("secret.value")),
+        h("div", { class: "secret-input" }, value, eye),
+        h("span", { class: "field-note muted", id: "secret-value-note" }, inlineCode(t("secret.one_line"))),
+      ),
+    ),
+    error,
+    h("div", { class: "actions" }, cancel, ok),
+  );
+  // Nothing of the value stays in the page once the dialog is closed.
+  dialog.addEventListener("close", () => (value.value = ""), { once: true });
+  dialog.replaceChildren(form);
+  check();
+  dialog.showModal();
+  (nameField ?? value).focus();
+}
+
+/**
+ * Removing secret `s`: who uses it here, and that other workspaces may too.
+ * @param {SecretEntry} s
+ * @param {() => Promise<void>} remove
+ */
+export function removeSecretDialog(s, remove) {
+  const fail = stepUses(s.used_by);
+  const others = s.used_by.filter((u) => !fail.includes(u));
+  /** @param {SecretUse[]} list */
+  const names = (list) => h("ul", { class: "plain uses" }, list.map((u) => h("li", {}, useText(u))));
+  actDialog({
+    title: t("secret.remove_title", { name: s.name }),
+    body: [
+      h("p", {}, inlineCode(t(s.place === "file" ? "secret.remove_text_file" : "secret.remove_text"))),
+      fail.length ? [warn("warning", t("secret.remove_fails")), names(fail)] : null,
+      others.length ? [warn("info", t("secret.remove_others")), names(others)] : null,
+      !s.used_by.length ? h("p", { class: "muted" }, t("secret.remove_unused")) : null,
+      h("p", { class: "muted" }, t("secret.remove_everywhere")),
     ],
     ok: t("action.remove"),
     okIcon: "delete",
