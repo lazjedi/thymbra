@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 13;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -98,6 +98,15 @@ pub enum Call {
     /// The user's secrets by name, and those the workspace names that have
     /// no value. Answer: [`SecretList`].
     ListSecrets,
+    /// The user's notification settings and the workspace's webhook.
+    /// Answer: [`NotificationSettings`].
+    GetNotifications,
+    /// Sends a test message: an OS notification, refused while they are
+    /// off, or a post to the workspace's webhook. Answer: `null`; a message
+    /// that cannot be sent is an error that says why.
+    TestNotification {
+        channel: TestChannel,
+    },
 
     // Agents (ADR-012), for `thymbra mcp`. None of these is a person's
     // decision; `lease` is what `claim_step` returned.
@@ -184,6 +193,7 @@ impl Call {
                 | Call::GetRun { .. }
                 | Call::ListPlugins
                 | Call::ListSecrets
+                | Call::GetNotifications
         )
     }
 }
@@ -282,6 +292,39 @@ pub struct DaemonStatus {
     pub open_runs: usize,
     /// Problems no request was waiting for, e.g. a log that could not be written.
     pub problems: Vec<String>,
+}
+
+/// Where `test_notification` sends its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestChannel {
+    Os,
+    Webhook,
+}
+
+/// The answer to `get_notifications` (`GET /notifications`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSettings {
+    /// From the user's `settings.toml`, for every workspace.
+    pub os_notifications: bool,
+    /// The run changes that give one: `waiting`, `failed`, `succeeded`,
+    /// `cancelled`.
+    pub notify_on: Vec<String>,
+    /// Why `settings.toml` cannot be read; the defaults apply meanwhile.
+    pub problem: Option<String>,
+    /// The workspace's `[notify.webhook]` as the daemon uses it, read from
+    /// `thymbra.toml` when it started.
+    pub webhook: Option<WebhookInfo>,
+}
+
+/// A webhook without its URL, which may be a secret itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookInfo {
+    /// The secret that holds the URL; `None`: the URL is in `thymbra.toml`.
+    pub url_secret: Option<String>,
+    /// The secret sent as a bearer token.
+    pub secret: Option<String>,
+    pub events: Vec<String>,
 }
 
 /// The answer to `list_secrets` (`GET /secrets`). Never a value (ADR-008).

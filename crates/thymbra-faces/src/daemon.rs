@@ -28,6 +28,7 @@ use thymbra_core::procedure::PlanApproval;
 use thymbra_core::run::{self, Command};
 use thymbra_core::runlog::Actor;
 use thymbra_core::secrets::SecretStore;
+use thymbra_core::settings::UserSettings;
 use thymbra_core::views::FindError;
 use thymbra_core::workspace::{NotifyEvent, Webhook, Workspace};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -36,11 +37,11 @@ use tokio::task::JoinSet;
 
 use crate::endpoint::{DaemonFile, Endpoint};
 use crate::http;
-use crate::notify::{Decision, Notifications, Notifier, WebhookNote, for_webhook};
+use crate::notify::{Decision, Notification, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
-    PlanInfo, PluginTool, PluginTools, Request, Response, Started, ToolResult, TrustedPlugin,
-    VERSION, code,
+    PlanInfo, PluginTool, PluginTools, Request, Response, Started, TestChannel, ToolResult,
+    TrustedPlugin, VERSION, code,
 };
 use crate::read;
 
@@ -95,6 +96,11 @@ pub(crate) struct Shared {
     started: Timestamp,
     /// Where local HTTP listens, e.g. `127.0.0.1:49152`.
     http: Option<String>,
+    /// The user's `settings.toml`, for `get_notifications`; `None`: the
+    /// defaults.
+    settings: Option<PathBuf>,
+    /// Shows `test_notification`'s OS notification.
+    notifier: Arc<dyn Notifier>,
     /// For the live view's subscribers.
     pub(crate) subscriptions: Subscriptions,
 }
@@ -187,7 +193,7 @@ pub async fn run(
     };
     // What happened while the engine opened: interrupted steps, invalid
     // files, runs for missed occurrences.
-    let mut notifications = Notifications::new(settings);
+    let mut notifications = Notifications::new(settings.clone());
     let mut tellers = Tellers {
         notifications: &mut notifications,
         notifier: &notifier,
@@ -249,6 +255,8 @@ pub async fn run(
         shutdown: Notify::new(),
         started,
         http: http_addr,
+        settings,
+        notifier: notifier.clone(),
         subscriptions: engine.subscriptions(),
     });
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
@@ -393,8 +401,8 @@ async fn post_to_webhook(
             event: note.kind.as_str(),
             title: &n.title,
             message: &n.body,
-            procedure: &note.procedure,
-            run: note.run,
+            procedure: Some(&note.procedure),
+            run: Some(note.run),
             step: note.step.as_deref(),
         };
         match webhook::post(&target, &message, webhook::TIMEOUT).await {
@@ -552,6 +560,7 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
     use FailureKind::{BadRequest, Internal};
     let ws = shared.ws.clone();
     let approvals = shared.approvals.clone();
+    let settings = shared.settings.clone();
     let now = shared.clock.now();
     let task = tokio::task::spawn_blocking(move || match call {
         Call::ListProcedures => read::procedures(&ws, &approvals, now)
@@ -586,6 +595,7 @@ async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
         Call::ListSecrets => read::secrets(&ws, &approvals)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e)),
+        Call::GetNotifications => Ok(to_value(&read::notifications(&ws, settings.as_deref()))),
         other => Err(Failure::new(
             Internal,
             format!("`{other:?}` is not a read-only request"),
@@ -600,6 +610,7 @@ async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Fail
     match call {
         Call::CallTool { .. } => return call_tool(call, shared).await,
         Call::ListPluginTools { .. } => return list_plugin_tools(call, shared).await,
+        Call::TestNotification { channel } => return test_notification(channel, shared).await,
         _ => {}
     }
     let (tx, rx) = oneshot::channel();
@@ -613,6 +624,83 @@ async fn on_engine(call: Call, by: Actor, shared: &Shared) -> Result<Value, Fail
     });
     shared.jobs.send(job).await.map_err(|_| stopping())?;
     rx.await.map_err(|_| stopping())?
+}
+
+/// `test_notification`: a message that says it is a test, sent at once and
+/// outside the engine. The OS one follows `os_notifications`, so it shows
+/// what the setting does; the webhook's error is masked like a run
+/// change's.
+async fn test_notification(channel: TestChannel, shared: &Shared) -> Result<Value, Failure> {
+    use FailureKind::{Conflict, Internal};
+    let name = shared.ws.root().file_name().map_or_else(
+        || shared.ws.root().display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let n = Notification {
+        title: "Thymbra".into(),
+        body: format!("A test notification for the workspace {name}."),
+    };
+    let joined = |e: tokio::task::JoinError| Failure::new(Internal, e.to_string());
+    match channel {
+        TestChannel::Os => {
+            let settings = shared.settings.clone();
+            let notifier = shared.notifier.clone();
+            let shown = n.clone();
+            // The OS call may be slow: not on the runtime's threads.
+            tokio::task::spawn_blocking(move || {
+                // An invalid file gives the defaults, as for any notification.
+                let on = settings
+                    .map(|f| UserSettings::load(&f).map_or(true, |s| s.os_notifications))
+                    .unwrap_or(true);
+                if !on {
+                    return Err(Failure::new(
+                        Conflict,
+                        "OS notifications are off; turn them on with `thymbra notifications on`",
+                    ));
+                }
+                notifier.show(&shown).map_err(|e| {
+                    Failure::new(Internal, format!("cannot show the notification: {e}"))
+                })
+            })
+            .await
+            .map_err(joined)??;
+            log(&format!("notify: {}: {}", n.title, n.body));
+        }
+        TestChannel::Webhook => {
+            let Some(hook) = shared.ws.config.notify.webhook.clone() else {
+                return Err(Failure::new(
+                    Conflict,
+                    "thymbra.toml has no [notify.webhook]",
+                ));
+            };
+            let secrets = shared.approvals.secrets();
+            let target =
+                tokio::task::spawn_blocking(move || webhook::Target::resolve(&hook, &secrets))
+                    .await
+                    .map_err(joined)?
+                    .map_err(|e| {
+                        Failure::new(Conflict, format!("cannot send to the webhook: {e}"))
+                    })?;
+            let message = webhook::Message {
+                event: "test",
+                title: &n.title,
+                message: &n.body,
+                procedure: None,
+                run: None,
+                step: None,
+            };
+            if let Err(e) = webhook::post(&target, &message, webhook::TIMEOUT).await {
+                let masked = Masker::new(target.secrets()).mask_str(&e);
+                log(&format!("cannot send to the webhook: {masked}"));
+                return Err(Failure::new(
+                    Internal,
+                    format!("cannot send to the webhook: {masked}"),
+                ));
+            }
+            log(&format!("webhook: {}: {}", n.title, n.body));
+        }
+    }
+    Ok(Value::Null)
 }
 
 fn stopping() -> Failure {

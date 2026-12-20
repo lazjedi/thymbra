@@ -289,8 +289,8 @@ fn message() -> webhook::Message<'static> {
         event: "failed",
         title: "backup failed",
         message: "thymbra show 01M9RDSB45GB",
-        procedure: "backup",
-        run: "01M9RDSB45GBNZWE1DDA8X0KR7".parse().unwrap(),
+        procedure: Some("backup"),
+        run: Some("01M9RDSB45GBNZWE1DDA8X0KR7".parse().unwrap()),
         step: None,
     }
 }

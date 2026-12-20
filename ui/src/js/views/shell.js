@@ -16,6 +16,7 @@ import { applyTheme, nextTheme, themeIcon } from "../theme.js";
 import * as rust from "../tauri.js";
 import { parseTrayKey } from "../tray.js";
 import { setNames, unsetOf } from "../secrets.js";
+import { withEvent } from "../notifications.js";
 import {
   installDialog,
   newProcedureDialog,
@@ -28,6 +29,7 @@ import {
 } from "./dialogs.js";
 import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
+import { paintNotifications } from "./notifications.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
@@ -107,6 +109,16 @@ export class Shell {
     this.secretList = null;
     /** @type {string | null} why `GET /secrets` failed */
     this.secretsError = null;
+    /** @type {NotificationSettings | null} `null` until the daemon answers */
+    this.notifications = null;
+    /** @type {string | null} why `GET /notifications` failed */
+    this.notificationsError = null;
+    /** a change of the settings is running */
+    this.notifyBusy = false;
+    /** a test message on its way, per channel */
+    this.testing = { os: false, webhook: false };
+    /** @type {{ os: import("./notifications.js").TestResult | null, webhook: import("./notifications.js").TestResult | null }} the last tests' results */
+    this.tested = { os: null, webhook: null };
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
@@ -118,6 +130,8 @@ export class Shell {
       this.loadProcedures();
       this.loadSecrets();
       if (this.selected?.kind === "plugins") this.loadPlugins();
+      // A terminal may have changed the settings.
+      if (this.selected?.kind === "notifications") this.loadNotifications();
     });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -159,6 +173,7 @@ export class Shell {
     this.reveal = null;
     this.secretList = null;
     this.secretsError = null;
+    this.resetNotifications();
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -278,6 +293,7 @@ export class Shell {
     this.loadRuns();
     if (this.selected?.kind === "plugins") this.loadPlugins();
     this.loadSecrets();
+    if (this.selected?.kind === "notifications") this.loadNotifications();
     if (this.selected?.kind === "run") {
       this.logs.clear();
       this.refresher?.changed(this.selected.id);
@@ -425,6 +441,85 @@ export class Shell {
       this.reveal = check.id;
       this.pluginsChanged();
     });
+  }
+
+  /** Forgets the notifications page's data: another workspace, another webhook. */
+  resetNotifications() {
+    this.notifications = null;
+    this.notificationsError = null;
+    this.notifyBusy = false;
+    this.testing = { os: false, webhook: false };
+    this.tested = { os: null, webhook: null };
+  }
+
+  /** The notifications page (docs/spec/ui.md, Notifications); it reads them each time it opens. */
+  openNotifications() {
+    this.drawer(false);
+    this.selected = { kind: "notifications" };
+    this.runView = null;
+    this.tested = { os: null, webhook: null };
+    this.paintSidebar();
+    this.paintDetail();
+    this.loadNotifications();
+  }
+
+  async loadNotifications() {
+    const daemon = this.daemon;
+    if (!daemon || this.view.state !== "connected") return;
+    try {
+      const n = await daemon.notifications();
+      if (daemon !== this.daemon) return;
+      this.notifications = n;
+      this.notificationsError = null;
+    } catch (e) {
+      if (daemon !== this.daemon) return;
+      this.notificationsError = messageOf(e);
+    }
+    if (this.selected?.kind === "notifications") this.paintDetail();
+  }
+
+  /**
+   * Changes the settings through the CLI, then reads them again; the
+   * switches wait meanwhile. A refusal (an invalid `settings.toml`) shows
+   * in a snackbar.
+   * @param {() => Promise<void>} change
+   */
+  async changeNotifications(change) {
+    if (this.notifyBusy) return;
+    this.notifyBusy = true;
+    this.paintDetail();
+    try {
+      await change();
+    } catch (e) {
+      snack(messageOf(e));
+    }
+    this.notifyBusy = false;
+    await this.loadNotifications();
+    this.paintDetail();
+  }
+
+  /**
+   * A test message through the daemon; its result shows next to the button.
+   * @param {"os" | "webhook"} channel
+   */
+  async testNotification(channel) {
+    const daemon = this.daemon;
+    if (!daemon || this.testing[channel]) return;
+    this.testing[channel] = true;
+    this.tested[channel] = null;
+    this.paintDetail();
+    /** @type {import("./notifications.js").TestResult} */
+    let r;
+    try {
+      await daemon.testNotification(channel);
+      r = { ok: true, text: t(channel === "os" ? "notifications.tested_os" : "notifications.tested_webhook") };
+    } catch (e) {
+      r = { ok: false, text: messageOf(e) };
+    }
+    if (daemon !== this.daemon) return;
+    this.testing[channel] = false;
+    this.tested[channel] = r;
+    if (this.selected?.kind === "notifications") this.paintDetail();
   }
 
   /** The secrets page (docs/spec/ui.md, Secrets). It reads `GET /secrets` each time it opens. */
@@ -817,7 +912,8 @@ export class Shell {
 
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
-   * the tray", off on a desktop without a tray, "Plugins…" and "Secrets…".
+   * the tray", off on a desktop without a tray, "Plugins…", "Secrets…" and
+   * "Notifications…".
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -868,6 +964,16 @@ export class Shell {
             { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openSecrets()) },
             icon("key"),
             h("span", { class: "txt" }, t("settings.secrets")),
+          ),
+        ),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openNotifications()) },
+            icon("notifications"),
+            h("span", { class: "txt" }, t("settings.notifications")),
           ),
         ),
       ),
@@ -970,6 +1076,7 @@ export class Shell {
     const detail = $("#detail");
     if (this.selected?.kind === "plugins") return this.paintPlugins(detail);
     if (this.selected?.kind === "secrets") return this.paintSecrets(detail);
+    if (this.selected?.kind === "notifications") return this.paintNotifications(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -1044,6 +1151,23 @@ export class Shell {
           await rust.secretRemove(s.name);
           await this.loadSecrets();
         }),
+    });
+  }
+
+  /** @param {HTMLElement} detail */
+  paintNotifications(detail) {
+    const n = this.notifications;
+    paintNotifications(detail, {
+      settings: n,
+      error: this.notificationsError,
+      busy: this.notifyBusy,
+      testing: this.testing,
+      tested: this.tested,
+      turn: (on) => this.changeNotifications(() => rust.notificationsTurn(on)),
+      setEvent: (event, on) =>
+        this.changeNotifications(() => rust.notificationsEvents(withEvent(n?.notify_on ?? [], event, on))),
+      test: (channel) => this.testNotification(channel),
+      openConfig: () => rust.openPath("thymbra.toml").catch((e) => snack(messageOf(e))),
     });
   }
 

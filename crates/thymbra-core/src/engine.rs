@@ -1968,8 +1968,8 @@ impl Engine {
                         event: "message",
                         title: &msg.title,
                         message: &msg.message,
-                        procedure: &procedure,
-                        run: run_id,
+                        procedure: Some(&procedure),
+                        run: Some(run_id),
                         step: Some(&step_id),
                     };
                     let outcome = tokio::select! {

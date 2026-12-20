@@ -710,6 +710,34 @@ async fn secrets_are_listed_without_values_with_their_users() {
     stop(tx, task).await;
 }
 
+/// The notifications page (`docs/spec/ui.md`, *Notifications*): the
+/// settings, and a test message for each channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_and_their_tests() {
+    let w = World::new(&[("wait.md", WAIT.into())]);
+    let (tx, task, http) = w.daemon().await;
+    let a = http.get("/notifications").await;
+    assert_eq!(a.status, 200, "{a:?}");
+    assert_eq!(
+        a.json(),
+        json!({"os_notifications": true, "notify_on": ["waiting", "failed"],
+               "problem": null, "webhook": null})
+    );
+    let test = |channel: &str| format!(r#"{{"channel": "{channel}"}}"#);
+    assert_eq!(
+        http.post("/notifications/test", &test("os")).await.status,
+        204
+    );
+    let a = http.post("/notifications/test", &test("webhook")).await;
+    assert_eq!(a.status, 409, "{a:?}");
+    assert!(a.error().contains("no [notify.webhook]"), "{a:?}");
+    assert_eq!(
+        http.post("/notifications/test", &test("sms")).await.status,
+        400
+    );
+    stop(tx, task).await;
+}
+
 /// The plugins page (`docs/spec/ui.md`, *Plugins*): trust, the manifest,
 /// who uses a plugin and which steps wait for it.
 #[tokio::test(flavor = "multi_thread")]

@@ -413,13 +413,17 @@ pub async fn plugin_remove(id: String, state: State<'_, AppState>) -> Result<(),
         .map(drop)
 }
 
-/// `thymbra secret <args>`, for the secrets page (`docs/spec/ui.md`,
-/// *Secrets*); `input` goes to its stdin. Secrets belong to the user, so it
-/// needs no workspace.
-async fn secret_cli(args: Vec<String>, input: Option<String>) -> Result<(), String> {
+/// `thymbra <command> <args>` for what belongs to the user, not to a
+/// workspace: `secret` (`docs/spec/ui.md`, *Secrets*) and `notifications`
+/// (*Notifications*); `input` goes to its stdin.
+async fn user_cli(
+    command: &'static str,
+    args: Vec<String>,
+    input: Option<String>,
+) -> Result<(), String> {
     blocking(move || {
         let cli = cli::find()?;
-        let mut all: Vec<&OsStr> = vec![OsStr::new("secret")];
+        let mut all: Vec<&OsStr> = vec![OsStr::new(command)];
         all.extend(args.iter().map(OsStr::new));
         let out = cli::run_with_input(&cli, &all, input.as_deref())
             .map_err(|e| format!("cannot run {}: {e}", cli.display()))?;
@@ -432,13 +436,40 @@ async fn secret_cli(args: Vec<String>, input: Option<String>) -> Result<(), Stri
 /// (ADR-008). It replaces a value the name had.
 #[tauri::command]
 pub async fn secret_set(name: String, value: String) -> Result<(), String> {
-    secret_cli(vec!["set".into(), name], Some(value)).await
+    user_cli("secret", vec!["set".into(), name], Some(value)).await
 }
 
 /// `secret rm <name>`: the app has asked already.
 #[tauri::command]
 pub async fn secret_remove(name: String) -> Result<(), String> {
-    secret_cli(vec!["rm".into(), name], None).await
+    user_cli("secret", vec!["rm".into(), name], None).await
+}
+
+/// `notifications on | off`: OS notifications for every workspace.
+#[tauri::command]
+pub async fn notifications_turn(on: bool) -> Result<(), String> {
+    let arg = if on { "on" } else { "off" };
+    user_cli("notifications", vec![arg.into()], None).await
+}
+
+/// `notifications events <list>`: the run changes that give one; the CLI
+/// checks the names. None of them is `none`.
+#[tauri::command]
+pub async fn notifications_events(events: Vec<String>) -> Result<(), String> {
+    user_cli(
+        "notifications",
+        vec!["events".into(), events_arg(&events)],
+        None,
+    )
+    .await
+}
+
+fn events_arg(events: &[String]) -> String {
+    if events.is_empty() {
+        "none".into()
+    } else {
+        events.join(",")
+    }
 }
 
 /// Opens the guide to writing procedures in the browser.
@@ -484,4 +515,18 @@ pub async fn hide_to_tray(window: WebviewWindow, state: State<'_, AppState>) -> 
     };
     window.hide().map_err(|e| e.to_string())?;
     saved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_for_the_cli() {
+        assert_eq!(events_arg(&[]), "none");
+        assert_eq!(
+            events_arg(&["waiting".into(), "failed".into()]),
+            "waiting,failed"
+        );
+    }
 }

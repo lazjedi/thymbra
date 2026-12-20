@@ -79,6 +79,19 @@ export const secretSet = (name, value) => invoke("secret_set", { name, value });
 /** `secret rm <name>`: the app asked already. @param {string} name @returns {Promise<void>} */
 export const secretRemove = (name) => invoke("secret_remove", { name });
 
+// The notifications page's changes (docs/spec/ui.md, Notifications):
+// `thymbra notifications …`, for every workspace.
+
+/** `notifications on | off`. @param {boolean} on @returns {Promise<void>} */
+export const notificationsTurn = (on) => invoke("notifications_turn", { on });
+
+/**
+ * `notifications events <list>`; an empty list is `none`.
+ * @param {NotifyEvent[]} events
+ * @returns {Promise<void>}
+ */
+export const notificationsEvents = (events) => invoke("notifications_events", { events });
+
 /** The guide to writing procedures, in the browser. @returns {Promise<void>} */
 export const openGuide = () => invoke("open_guide");
 

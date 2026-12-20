@@ -1,0 +1,24 @@
+/* The notifications page (docs/spec/ui.md, Notifications). Its rows are the
+   secrets page's (secrets.css); the lede comes from plugins.css. */
+
+.notifications .lede { margin: 10px 0 0; max-width: 68ch; color: var(--md-sys-color-on-surface-variant); }
+.notifications .problem { margin: 20px 0 0; }
+.notify-list { margin-top: 24px; }
+.notify-row { grid-template-columns: minmax(0, 1fr) auto; }
+.notify-row label { cursor: pointer; }
+.notify-row.event { padding-left: 40px; }
+.notify-row.event .l1 { font-weight: 400; }
+.notify-row .switch:disabled { opacity: .5; cursor: default; }
+.notify-row.faded label { opacity: .5; cursor: default; }
+.notifications .always { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; max-width: 68ch; }
+.notifications .always .icon { font-size: 18px; }
+.test-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+.test-result { display: inline-flex; gap: 6px; align-items: center; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.test-result .icon { font-size: 18px; color: var(--md-sys-color-primary); }
+.test-result.bad, .test-result.bad .icon { color: var(--md-sys-color-error); }
+.webhook-card { padding: 16px 18px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
+.webhook-card .facts { margin: 0; padding-left: 18px; }
+.webhook-card .facts li + li { margin-top: 4px; }
+.webhook-card > p { margin: 10px 0 0; font-size: 13px; }
+.notifications .note-card .btn { margin-top: 10px; margin-left: -12px; }
+.notifications .note-card { margin-top: 0; }

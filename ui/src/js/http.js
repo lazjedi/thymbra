@@ -107,6 +107,20 @@ export class Daemon {
     return this.get("/secrets");
   }
 
+  /** @returns {Promise<NotificationSettings>} */
+  notifications() {
+    return this.get("/notifications");
+  }
+
+  /**
+   * Sends a test message through the daemon; refused while OS
+   * notifications are off, or without a webhook.
+   * @param {"os" | "webhook"} channel
+   */
+  async testNotification(channel) {
+    await this.post("/notifications/test", { channel });
+  }
+
   /**
    * @param {{procedure?: string, status?: RunStatus}} [filter]
    * @returns {Promise<RunSummary[]>}

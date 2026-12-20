@@ -88,11 +88,19 @@ Its menu lists up to five waiting steps; a click opens one. **Quit** closes the 
 
 ## Notifications
 
-The daemon sends OS notifications, not the app, so they come also when the app is closed: by default when a step waits for you and when a run fails. Which ones, in [Workspace and settings](/thymbra/reference/workspace/#user-settings).
+The daemon sends OS notifications, not the app, so they come also when the app is closed: by default when a step waits for you and when a run fails.
+
+**Notifications…** in the gear menu changes them for every workspace on this computer:
+
+- **OS notifications** turns them all on or off. Under it, one switch per run change: a step waits, a run failed, succeeded or was cancelled. Some always show while they are on: skipped runs, invalid procedure files and notify steps' messages.
+- **Send test notification** asks the daemon to show one.
+- **Webhook**: this workspace's webhook, if `thymbra.toml` has one, with what it sends; never its URL. **Send test** posts a test message, and **Open thymbra.toml** opens the file to change it. A change applies once the daemon starts again.
+
+The switches run `thymbra notifications`, so a terminal gives the same result ([OS notifications](/thymbra/reference/cli/#os-notifications)). On Windows and macOS, notifications show as Thymbra once the app is installed.
 
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…** and **Secrets…**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…** and **Notifications…**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 

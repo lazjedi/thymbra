@@ -64,6 +64,7 @@ The daemon reads `thymbra.toml` when it starts; a change applies once it is star
    "event": "waiting", "procedure": "backup", "run": "01M9RDSB45GBNZWE1DDA8X0KR7", "step": "look"}
   ```
 
+- A test message (`thymbra notifications test --webhook`) has `event: test` and no `procedure`, `run` or `step`.
 - The daemon posts run changes one after another and waits at most 30 seconds for each. A failure is written to its log, masked; it is not retried.
 
 `[git]` keeps the workspace's history in git (ADR-009). With `auto_commit = "on_run_end"`, when a run ends the daemon:
@@ -87,7 +88,7 @@ os_notifications = true
 notify_on = ["waiting", "failed"]   # also "succeeded", "cancelled"
 ```
 
-Which events give a notification: `docs/spec/interfaces.md`, *OS notifications*.
+Which events give a notification: `docs/spec/interfaces.md`, *OS notifications*. `thymbra notifications on | off | events <list>` changes `os_notifications` and `notify_on` and keeps the rest of the file; so does the app's *Notifications* page (`docs/spec/ui.md`).
 
 The same folder holds files that must not live in the workspace, so that whoever can edit the workspace (sync, git) cannot forge them:
 

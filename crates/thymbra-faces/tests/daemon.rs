@@ -20,8 +20,8 @@ use thymbra_faces::daemon::{self, DaemonError};
 use thymbra_faces::endpoint::{DaemonFile, Endpoint};
 use thymbra_faces::notify::{Notification, Notifier};
 use thymbra_faces::protocol::{
-    AgentStepInfo, Call, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PlanInfo, ProcedureInfo,
-    RunInfo, RunSummary, Started, code,
+    AgentStepInfo, Call, ClaimInfo, DaemonStatus, Hello, LeaseInfo, NotificationSettings, PlanInfo,
+    ProcedureInfo, RunInfo, RunSummary, Started, TestChannel, WebhookInfo, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
@@ -512,6 +512,100 @@ async fn notifications() {
     let () = c.call(Call::Reload).await.unwrap();
     w.shown("wait is invalid").await;
 
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+/// `get_notifications` and `test_notification` (`docs/spec/ui.md`,
+/// *Notifications*): the settings as the daemon reads them, and a test that
+/// follows `os_notifications`.
+#[tokio::test(flavor = "multi_thread")]
+async fn notification_settings_and_test_messages() {
+    let server = http_server::Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ws");
+    std::fs::create_dir_all(root.join("procedures")).unwrap();
+    std::fs::write(
+        root.join("thymbra.toml"),
+        format!(
+            "[notify.webhook]\nurl = \"{}\"\nevents = [\"waiting\"]\n",
+            server.url("/hook")
+        ),
+    )
+    .unwrap();
+    let w = World::at(dir, &root);
+    std::fs::write(
+        &w.settings,
+        "os_notifications = false\nnotify_on = [\"failed\"]\n",
+    )
+    .unwrap();
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+
+    let got: NotificationSettings = c.call(Call::GetNotifications).await.unwrap();
+    assert_eq!(
+        got,
+        NotificationSettings {
+            os_notifications: false,
+            notify_on: vec!["failed".into()],
+            problem: None,
+            webhook: Some(WebhookInfo {
+                url_secret: None,
+                secret: None,
+                events: vec!["waiting".into()],
+            }),
+        }
+    );
+
+    // Off: the test is refused, as a real notification would not show.
+    let test = |channel| Call::TestNotification { channel };
+    let e = c
+        .call::<Value>(test(TestChannel::Os))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("OS notifications are off"), "{e}");
+    assert!(w.shown.titles().is_empty());
+
+    // `settings.toml` is read for each one, so turning them on applies at once.
+    std::fs::write(&w.settings, "os_notifications = true\n").unwrap();
+    c.call::<Value>(test(TestChannel::Os)).await.unwrap();
+    assert_eq!(w.shown.titles(), ["Thymbra"]);
+
+    // The webhook gets a message about no run.
+    c.call::<Value>(test(TestChannel::Webhook)).await.unwrap();
+    let got = server.wait_for(1).await;
+    let body: Value = serde_json::from_str(&got[0].body).unwrap();
+    assert_eq!(body["event"], "test");
+    assert_eq!(body["title"], "Thymbra");
+    assert!(body.get("run").is_none(), "{body}");
+
+    // An invalid file: its problem, and the defaults meanwhile.
+    std::fs::write(&w.settings, "os_notification = true\n").unwrap();
+    let got: NotificationSettings = c.call(Call::GetNotifications).await.unwrap();
+    assert!(got.os_notifications);
+    assert_eq!(got.notify_on, ["waiting", "failed"]);
+    assert!(got.problem.unwrap().contains("settings.toml"));
+    let _ = stop.send(());
+    task.await.unwrap().unwrap();
+}
+
+/// Without `[notify.webhook]` there is nothing to test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_test_needs_a_webhook() {
+    let w = World::new();
+    let (stop, task) = w.daemon();
+    let mut c = w.client().await;
+    let got: NotificationSettings = c.call(Call::GetNotifications).await.unwrap();
+    assert_eq!(got.webhook, None);
+    let e = c
+        .call::<Value>(Call::TestNotification {
+            channel: TestChannel::Webhook,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no [notify.webhook]"), "{e}");
     let _ = stop.send(());
     task.await.unwrap().unwrap();
 }
