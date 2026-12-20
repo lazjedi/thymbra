@@ -92,6 +92,18 @@ export const notificationsTurn = (on) => invoke("notifications_turn", { on });
  */
 export const notificationsEvents = (events) => invoke("notifications_events", { events });
 
+// The Daemon page (docs/spec/ui.md, Daemon page): `thymbra daemon …` for
+// the open workspace.
+
+/** `daemon status --json`. @returns {Promise<DaemonReport>} */
+export const daemonStatus = () => invoke("daemon_status");
+
+/** "Start at login": `daemon install` or `daemon uninstall`. @param {boolean} on @returns {Promise<void>} */
+export const daemonLogin = (on) => invoke("daemon_login", { on });
+
+/** `daemon stop`, for "Restart daemon": the connection loop starts it again. @returns {Promise<void>} */
+export const stopDaemon = () => invoke("stop_daemon");
+
 /** The guide to writing procedures, in the browser. @returns {Promise<void>} */
 export const openGuide = () => invoke("open_guide");
 

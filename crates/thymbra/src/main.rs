@@ -202,8 +202,12 @@ enum DaemonCmd {
     Start,
     /// Stop the daemon; running steps are interrupted
     Stop,
-    /// Show whether the daemon runs
-    Status,
+    /// Show whether the daemon runs and whether it starts at login
+    Status {
+        /// Print it as JSON, for the desktop app
+        #[arg(long)]
+        json: bool,
+    },
     /// Run the daemon in the foreground (what `start` runs in the background)
     Run,
     /// Start the daemon at login (launchd, systemd user unit, Task Scheduler)
@@ -511,11 +515,12 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
                 println!("The daemon is not running");
             }
         }
-        DaemonCmd::Status => {
-            daemon_status(&ws).await?;
-            match install::registered(&ws) {
-                Some(at) => println!("Starts at login: {at}"),
-                None => println!("Does not start at login; to change that: thymbra daemon install"),
+        DaemonCmd::Status { json } => {
+            let report = daemon_status(&ws).await?;
+            if json {
+                println!("{}", report.json());
+            } else {
+                print!("{}", report.text());
             }
         }
         DaemonCmd::Run => return run_daemon(ws).await,
@@ -525,24 +530,73 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-/// Whether the daemon runs, and what it says about itself.
-async fn daemon_status(ws: &Workspace) -> anyhow::Result<()> {
-    match connect::any(ws).await? {
-        Some(mut c) if c.compatible() => {
-            let s: DaemonStatus = c.call(Call::Status).await?;
-            print!("{}", render::status(&s));
+/// What `daemon status` says: whether the daemon runs, and whether it
+/// starts at login.
+#[derive(Debug)]
+struct StatusReport {
+    /// What a daemon of this version says about itself.
+    daemon: Option<DaemonStatus>,
+    /// Why there is no `daemon` although something runs: another version,
+    /// or a core that holds the lock and does not answer.
+    problem: Option<String>,
+    /// Where the daemon is registered to start at login.
+    starts_at_login: Option<String>,
+}
+
+impl StatusReport {
+    fn text(&self) -> String {
+        let mut out = match (&self.daemon, &self.problem) {
+            (Some(s), _) => render::status(s),
+            (None, Some(p)) => format!("{p}\n"),
+            (None, None) => "The daemon is not running\n".into(),
+        };
+        match &self.starts_at_login {
+            Some(at) => out.push_str(&format!("Starts at login: {at}\n")),
+            None => {
+                out.push_str("Does not start at login; to change that: thymbra daemon install\n")
+            }
         }
-        Some(c) => println!(
-            "The daemon runs Thymbra {} (pid {}); this is {VERSION}. Restart it: thymbra daemon stop",
-            c.daemon.version, c.daemon.pid
-        ),
-        None if ws.is_locked() => println!(
-            "The daemon does not answer, but a Thymbra core holds the workspace lock; see {}",
-            ws.state_dir().join("daemon.log").display()
-        ),
-        None => println!("The daemon is not running"),
+        out
     }
-    Ok(())
+
+    /// For the desktop app's Daemon page (`docs/spec/ui.md`, *Daemon page*).
+    /// `linger` says that the entry runs only while the user is logged in
+    /// (Linux), so the page can say how to change that.
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "daemon": self.daemon,
+            "problem": self.problem,
+            "starts_at_login": self.starts_at_login,
+            "linger": cfg!(all(unix, not(target_os = "macos"))),
+        })
+    }
+}
+
+/// Whether the daemon runs, what it says about itself, and whether it is
+/// registered to start at login.
+async fn daemon_status(ws: &Workspace) -> anyhow::Result<StatusReport> {
+    let mut report = StatusReport {
+        daemon: None,
+        problem: None,
+        starts_at_login: install::registered(ws),
+    };
+    match connect::any(ws).await? {
+        Some(mut c) if c.compatible() => report.daemon = Some(c.call(Call::Status).await?),
+        Some(c) => {
+            report.problem = Some(format!(
+                "The daemon runs Thymbra {} (pid {}); this is {VERSION}. Restart it: thymbra daemon stop",
+                c.daemon.version, c.daemon.pid
+            ))
+        }
+        None if ws.is_locked() => {
+            report.problem = Some(format!(
+                "The daemon does not answer, but a Thymbra core holds the workspace lock; see {}",
+                ws.state_dir().join("daemon.log").display()
+            ))
+        }
+        None => {}
+    }
+    Ok(report)
 }
 
 /// `thymbra mcp` (ADR-018): MCP on the standard streams, each tool call

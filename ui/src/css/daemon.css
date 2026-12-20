@@ -1,0 +1,14 @@
+/* The Daemon page (docs/spec/ui.md, Daemon page). Its switch row is the
+   notifications page's (notifications.css), its card like the webhook's. */
+
+.daemon-page .lede { margin: 10px 0 0; max-width: 68ch; color: var(--md-sys-color-on-surface-variant); }
+.daemon-card { margin-top: 24px; padding: 16px 18px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
+.daemon-card .state { display: flex; align-items: center; gap: 10px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.daemon-card .facts { margin: 10px 0 0; padding-left: 18px; }
+.daemon-card .facts li + li { margin-top: 4px; }
+.daemon-card .problems { margin: 10px 0 0; }
+.daemon-card .problems li { display: flex; gap: 8px; align-items: flex-start; color: var(--md-sys-color-error); }
+.daemon-card .problems .icon { font-size: 18px; }
+.daemon-card > p.muted { margin: 10px 0 0; font-size: 13px; }
+.daemon-page .always { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; max-width: 68ch; }
+.daemon-page .always .icon { font-size: 18px; }
