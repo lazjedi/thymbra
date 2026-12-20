@@ -1,7 +1,8 @@
 # CI (ADR-016) on Linux, macOS and Windows, on x64 and ARM64 (macos-latest is
 # ARM64; Intel macOS is not tested): the core's fmt, clippy and tests, and the
-# desktop app's checks and the documentation site's build. spikes/, ui/
-# and site/ are outside the Cargo workspace; spikes/ is not built here.
+# desktop app's checks, the documentation site's build, and cargo deny on the
+# dependencies. spikes/, ui/ and site/ are outside the Cargo workspace;
+# spikes/ is not built here.
 name: ci
 on:
   push:
@@ -63,6 +64,21 @@ jobs:
         working-directory: ui/src-tauri
       - run: cargo test --locked
         working-directory: ui/src-tauri
+
+  # Dependencies (deny.toml): licenses, RustSec advisories and sources, for the
+  # Cargo workspace and the desktop app's crate. Both find deny.toml in the
+  # repository's root. A new advisory can fail it without a change here.
+  deny:
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: [Cargo.toml, ui/src-tauri/Cargo.toml]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ${{ matrix.manifest }}
 
   # The documentation site in site/ (site/README.md): built, which also checks
   # every link between its pages. It is the same everywhere, so one platform

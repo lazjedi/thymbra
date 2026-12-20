@@ -28,7 +28,6 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground; `status --json` is what the desktop app reads |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
 | `daemon log [-n N] [--json] \| --clear \| --keep <MB>` | Show the daemon's log, empty it, or set how large it may grow (*The daemon log*) |
-| `migrate` | Upgrade the run log schema after a backup |
 | `mcp` | Run the MCP server on stdio for an agent client (*MCP server*) |
 
 - `<run>` is a run id or a unique start of it, in any case, like a short git commit id. An ambiguous start is an error.
@@ -48,7 +47,6 @@ When the daemon is not running:
 - **Read-only commands** (`list`, `runs`, `show`, `approvals`) read the files directly, without writing anything. `validate` always reads the files: it checks what is on disk.
 - **Commands that start or advance a run** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approvals revoke`) and `thymbra mcp` start the daemon in the background and wait for it.
 - **Management commands** (`init`, `new`, `approve-procedure`, `plugin`) work without the daemon, and tell it when it runs. `secret` needs neither a workspace nor the daemon; nor does `notifications`, except `notifications test`, which starts the daemon.
-- `migrate` refuses to run while the daemon is running.
 
 More:
 

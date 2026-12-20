@@ -1,0 +1,49 @@
+# Dependabot: once a month, one pull request per ecosystem and folder with all
+# its version updates grouped. Security updates do not wait for the month and
+# come one by one (they are turned on in the repository's settings).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /ui/src-tauri
+    schedule:
+      interval: monthly
+    groups:
+      cargo-ui:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: monthly
+    groups:
+      npm-ui:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: monthly
+    groups:
+      npm-site:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
