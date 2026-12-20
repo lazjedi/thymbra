@@ -145,7 +145,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The app has its own checks; see [`ui/README.md`](ui/README.md).
+The app has its own checks; see [`ui/README.md`](ui/README.md). `cargo deny check` checks the dependencies' licenses and RustSec advisories (`deny.toml`).
+
+To report a security issue, see [SECURITY.md](SECURITY.md).
 
 ## Why "Thymbra"?
 
