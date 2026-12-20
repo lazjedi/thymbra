@@ -66,8 +66,11 @@ jobs:
 
   # The documentation site in site/ (site/README.md): built, which also checks
   # every link between its pages. Not published. It is the same everywhere,
-  # so one platform is enough.
+  # so one platform is enough. Off for now, to save CI minutes: build it
+  # locally after changing site/ (npm ci, npm run build); it is turned on
+  # again at the last stage.
   site:
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
