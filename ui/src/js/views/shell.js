@@ -17,11 +17,14 @@ import * as rust from "../tauri.js";
 import { parseTrayKey } from "../tray.js";
 import { setNames, unsetOf } from "../secrets.js";
 import { withEvent } from "../notifications.js";
+import { scheduled } from "../daemon.js";
 import {
   installDialog,
+  loginOffDialog,
   newProcedureDialog,
   removeDialog,
   removeSecretDialog,
+  restartDialog,
   runDialog,
   secretDialog,
   trustDialog,
@@ -30,6 +33,7 @@ import {
 import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
 import { paintNotifications } from "./notifications.js";
+import { paintDaemonPage } from "./daemon.js";
 import { paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
@@ -119,6 +123,12 @@ export class Shell {
     this.testing = { os: false, webhook: false };
     /** @type {{ os: import("./notifications.js").TestResult | null, webhook: import("./notifications.js").TestResult | null }} the last tests' results */
     this.tested = { os: null, webhook: null };
+    /** @type {DaemonReport | null} the Daemon page's data, `null` until the CLI answers */
+    this.daemonReport = null;
+    /** @type {string | null} why `daemon status --json` failed */
+    this.daemonReportError = null;
+    /** "Start at login" is being changed */
+    this.loginBusy = false;
     /** @type {WorkspaceInfo | null} */
     this.ws = null;
     /** @type {WorkspaceInfo[]} */
@@ -132,6 +142,8 @@ export class Shell {
       if (this.selected?.kind === "plugins") this.loadPlugins();
       // A terminal may have changed the settings.
       if (this.selected?.kind === "notifications") this.loadNotifications();
+      // A terminal may have run `thymbra daemon install` or `stop`.
+      if (this.selected?.kind === "daemon") this.loadDaemonPage();
     });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -174,6 +186,9 @@ export class Shell {
     this.secretList = null;
     this.secretsError = null;
     this.resetNotifications();
+    this.daemonReport = null;
+    this.daemonReportError = null;
+    this.loginBusy = false;
     this.logs.clear();
     this.progress.clear();
     this.daemon = null;
@@ -206,6 +221,8 @@ export class Shell {
             (_, detail) => this.gotDetail(daemon, detail),
           );
           this.loadAll();
+        } else if (view.state === "retrying" && this.selected?.kind === "daemon") {
+          this.loadDaemonPage();
         }
         this.paintDaemon();
         this.paintBars();
@@ -294,6 +311,7 @@ export class Shell {
     if (this.selected?.kind === "plugins") this.loadPlugins();
     this.loadSecrets();
     if (this.selected?.kind === "notifications") this.loadNotifications();
+    if (this.selected?.kind === "daemon") this.loadDaemonPage();
     if (this.selected?.kind === "run") {
       this.logs.clear();
       this.refresher?.changed(this.selected.id);
@@ -520,6 +538,68 @@ export class Shell {
     this.testing[channel] = false;
     this.tested[channel] = r;
     if (this.selected?.kind === "notifications") this.paintDetail();
+  }
+
+  /** The Daemon page (docs/spec/ui.md, Daemon page); it asks the CLI each time it opens. */
+  openDaemonPage() {
+    this.drawer(false);
+    this.selected = { kind: "daemon" };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+    this.loadDaemonPage();
+  }
+
+  /** `daemon status --json`: it works also while the app is not connected. */
+  async loadDaemonPage() {
+    const ws = this.ws;
+    try {
+      const r = await rust.daemonStatus();
+      if (ws !== this.ws) return;
+      this.daemonReport = r;
+      this.daemonReportError = null;
+    } catch (e) {
+      if (ws !== this.ws) return;
+      this.daemonReportError = messageOf(e);
+    }
+    if (this.selected?.kind === "daemon") this.paintDetail();
+  }
+
+  /**
+   * "Start at login". Turning it off asks first when procedures run on a
+   * schedule: they run only while the daemon runs.
+   * @param {boolean} on
+   */
+  setLogin(on) {
+    if (this.loginBusy) return;
+    const change = async () => {
+      this.loginBusy = true;
+      this.paintDetail();
+      try {
+        await rust.daemonLogin(on);
+      } finally {
+        this.loginBusy = false;
+        await this.loadDaemonPage();
+      }
+    };
+    const list = scheduled(this.procedures ?? []);
+    if (!on && list.length) {
+      loginOffDialog(list, change);
+      return;
+    }
+    change().catch((e) => snack(messageOf(e)));
+  }
+
+  /**
+   * "Restart daemon", on the Daemon page and the version bar: it asks, stops
+   * the daemon, and the connection loop starts it again.
+   * @param {number} openRuns
+   */
+  restartDaemon(openRuns) {
+    restartDialog(openRuns, async () => {
+      await rust.stopDaemon();
+      this.link?.startDaemon();
+    });
   }
 
   /** The secrets page (docs/spec/ui.md, Secrets). It reads `GET /secrets` each time it opens. */
@@ -832,7 +912,7 @@ export class Shell {
       brand(),
       chip,
       h("span", { class: "spacer" }),
-      h("span", { class: "daemon", id: "daemon" }),
+      h("button", { class: "daemon", id: "daemon", type: "button", onclick: () => this.openDaemonPage() }),
       theme,
       settings,
     );
@@ -912,8 +992,8 @@ export class Shell {
 
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
-   * the tray", off on a desktop without a tray, "Plugins…", "Secrets…" and
-   * "Notifications…".
+   * the tray", off on a desktop without a tray, "Plugins…", "Secrets…",
+   * "Notifications…" and "Daemon…".
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -976,6 +1056,16 @@ export class Shell {
             h("span", { class: "txt" }, t("settings.notifications")),
           ),
         ),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openDaemonPage()) },
+            icon("dns"),
+            h("span", { class: "txt" }, t("settings.daemon")),
+          ),
+        ),
       ),
     );
   }
@@ -1030,7 +1120,15 @@ export class Shell {
         ),
       );
     } else if (v.state === "connected" && v.conn.version !== this.appVersion) {
-      bars.push(bar("", "info", t("bar.version", { daemon: v.conn.version, app: this.appVersion })));
+      const openRuns = v.status.open_runs;
+      bars.push(
+        bar(
+          "",
+          "info",
+          t("bar.version", { daemon: v.conn.version, app: this.appVersion }),
+          h("button", { class: "btn text", onclick: () => this.restartDaemon(openRuns) }, t("action.restart_daemon")),
+        ),
+      );
     }
     this.notes.forEach((note, i) =>
       bars.push(
@@ -1077,6 +1175,7 @@ export class Shell {
     if (this.selected?.kind === "plugins") return this.paintPlugins(detail);
     if (this.selected?.kind === "secrets") return this.paintSecrets(detail);
     if (this.selected?.kind === "notifications") return this.paintNotifications(detail);
+    if (this.selected?.kind === "daemon") return this.paintDaemonPage(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -1168,6 +1267,17 @@ export class Shell {
         this.changeNotifications(() => rust.notificationsEvents(withEvent(n?.notify_on ?? [], event, on))),
       test: (channel) => this.testNotification(channel),
       openConfig: () => rust.openPath("thymbra.toml").catch((e) => snack(messageOf(e))),
+    });
+  }
+
+  /** @param {HTMLElement} detail */
+  paintDaemonPage(detail) {
+    paintDaemonPage(detail, {
+      report: this.daemonReport,
+      error: this.daemonReportError,
+      busy: this.loginBusy,
+      login: (on) => this.setLogin(on),
+      restart: (openRuns) => this.restartDaemon(openRuns),
     });
   }
 

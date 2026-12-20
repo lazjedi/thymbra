@@ -269,20 +269,38 @@ pub async fn connection(state: State<'_, AppState>) -> Result<Connection, Proble
 /// background and returns once the daemon answers.
 #[tauri::command]
 pub async fn start_daemon(state: State<'_, AppState>) -> Result<(), String> {
-    let ws = state.workspace()?;
-    blocking(move || {
-        let cli = cli::find()?;
-        let args = [
-            OsStr::new("--workspace"),
-            ws.as_os_str(),
-            OsStr::new("daemon"),
-            OsStr::new("start"),
-        ];
-        let out =
-            cli::run(&cli, &args).map_err(|e| format!("cannot run {}: {e}", cli.display()))?;
-        if out.ok { Ok(()) } else { Err(out.error()) }
-    })
-    .await
+    workspace_cli(&state, "daemon", vec!["start".into()])
+        .await
+        .map(drop)
+}
+
+/// `daemon status --json`, for the Daemon page (`docs/spec/ui.md`, *Daemon
+/// page*): `{"daemon", "problem", "starts_at_login", "linger"}`.
+#[tauri::command]
+pub async fn daemon_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let args = vec!["status".into(), "--json".into()];
+    let out = workspace_cli(&state, "daemon", args).await?;
+    serde_json::from_str(&out).map_err(|e| format!("the CLI's answer is not JSON: {e}"))
+}
+
+/// "Start at login": `daemon install` or `daemon uninstall`. Neither starts
+/// nor stops the daemon.
+#[tauri::command]
+pub async fn daemon_login(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    let arg = if on { "install" } else { "uninstall" };
+    workspace_cli(&state, "daemon", vec![arg.into()])
+        .await
+        .map(drop)
+}
+
+/// `daemon stop`, for "Restart daemon": the connection loop starts it again
+/// (`js/connection.js`). Running steps are interrupted; the app has asked
+/// already.
+#[tauri::command]
+pub async fn stop_daemon(state: State<'_, AppState>) -> Result<(), String> {
+    workspace_cli(&state, "daemon", vec!["stop".into()])
+        .await
+        .map(drop)
 }
 
 /// Opens a file or folder of the workspace with the OS's default app, for
@@ -342,13 +360,23 @@ pub async fn new_procedure(
 /// `thymbra --workspace <folder> plugin <args>`, for the plugins page
 /// (`docs/spec/ui.md`, *Plugins*). Returns what the CLI printed.
 async fn plugin_cli(state: &AppState, args: Vec<OsString>) -> Result<String, String> {
+    workspace_cli(state, "plugin", args).await
+}
+
+/// `thymbra --workspace <folder> <command> <args>` for the open workspace.
+/// Returns what the CLI printed.
+async fn workspace_cli(
+    state: &AppState,
+    command: &'static str,
+    args: Vec<OsString>,
+) -> Result<String, String> {
     let ws = state.workspace()?;
     blocking(move || {
         let cli = cli::find()?;
         let mut all: Vec<&OsStr> = vec![
             OsStr::new("--workspace"),
             ws.as_os_str(),
-            OsStr::new("plugin"),
+            OsStr::new(command),
         ];
         all.extend(args.iter().map(OsString::as_os_str));
         let out = cli::run(&cli, &all).map_err(|e| format!("cannot run {}: {e}", cli.display()))?;

@@ -80,6 +80,18 @@ interface DaemonStatus {
   problems: string[];
 }
 
+/** `thymbra daemon status --json`: the CLI's, not the daemon's HTTP (the Daemon page). */
+interface DaemonReport {
+  /** What a daemon of the CLI's version says; `null`: none answers. */
+  daemon: DaemonStatus | null;
+  /** Why there is no `daemon` although something runs: another version, or a core that does not answer. */
+  problem: string | null;
+  /** Where it is registered to start at login, e.g. `Task Scheduler task \Thymbra\daemon-…`; `null`: it is not. */
+  starts_at_login: string | null;
+  /** The entry runs only while the user is logged in (Linux: `loginctl enable-linger` changes that). */
+  linger: boolean;
+}
+
 /** One of `GET /procedures`. */
 interface ProcedureInfo {
   /** `null` if even the id could not be read. */

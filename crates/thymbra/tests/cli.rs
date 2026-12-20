@@ -380,6 +380,14 @@ fn two_commands_start_one_daemon() {
     let pid = w.daemon_pid();
     assert!(status.contains(&format!("pid        {pid}")), "{status}");
     assert!(status.contains("open runs  2"), "{status}");
+    assert!(status.contains("Does not start at login"), "{status}");
+    // The desktop app's form of it.
+    let json: Value =
+        serde_json::from_str(&w.thymbra(&["daemon", "status", "--json"]).ok().stdout).unwrap();
+    assert_eq!(json["daemon"]["pid"], pid, "{json}");
+    assert_eq!(json["daemon"]["open_runs"], 2, "{json}");
+    assert_eq!(json["problem"], Value::Null, "{json}");
+    assert_eq!(json["starts_at_login"], Value::Null, "{json}");
 
     // A second core in the foreground is refused by the lock.
     let out = w.thymbra(&["daemon", "run"]);
@@ -394,6 +402,9 @@ fn two_commands_start_one_daemon() {
     w.thymbra(&["daemon", "stop"]).ok();
     let out = w.thymbra(&["daemon", "status"]).ok();
     assert!(out.stdout.contains("not running"), "{out:?}");
+    let json: Value =
+        serde_json::from_str(&w.thymbra(&["daemon", "status", "--json"]).ok().stdout).unwrap();
+    assert_eq!(json["daemon"], Value::Null, "{json}");
 }
 
 /// A command that starts the daemon ends when it is done, also when its

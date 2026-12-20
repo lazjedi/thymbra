@@ -2,7 +2,8 @@
 // The app's dialogs over the window (docs/spec/ui.md): "Run now" with the
 // procedure's inputs, the question before cancelling a run, "New procedure",
 // the note at the first close to the tray, the plugins page's install,
-// trust, untrust and remove, and a secret's value and its removal. They use the page's one
+// trust, untrust and remove, a secret's value and its removal, and the Daemon
+// page's restart and "Start at login" off. They use the page's one
 // `<dialog id="dialog">`; Escape closes it as Cancel.
 
 import { $, h, icon, inlineCode } from "../dom.js";
@@ -12,6 +13,8 @@ import { idProblem, suggestId } from "../ids.js";
 import { body, initial, problem } from "../inputs.js";
 import { notPassed, removeEffects } from "../plugins.js";
 import { nameProblem, stepUses } from "../secrets.js";
+import { nameOf } from "../daemon.js";
+import { describe } from "../schedule.js";
 import { manifestRows, useLine } from "./plugins.js";
 import { useText } from "./secrets.js";
 
@@ -561,5 +564,51 @@ export function removeSecretDialog(s, remove) {
     okIcon: "delete",
     danger: true,
     act: remove,
+  });
+}
+
+/**
+ * "Restart daemon": `daemon stop`, then the app starts it again. Running
+ * steps are interrupted (ADR-002, ADR-012).
+ * @param {number} openRuns runs that have not ended
+ * @param {() => Promise<void>} restart
+ */
+export function restartDialog(openRuns, restart) {
+  actDialog({
+    title: t("daemon_page.restart_title"),
+    body: [
+      h("p", {}, t("daemon_page.restart_text")),
+      openRuns
+        ? warn("warning", tn("daemon_page.restart_runs", openRuns))
+        : h("p", { class: "muted" }, t("daemon_page.restart_no_runs")),
+    ],
+    ok: t("action.restart"),
+    okIcon: "restart_alt",
+    danger: openRuns > 0,
+    act: restart,
+  });
+}
+
+/**
+ * Turning "Start at login" off while the workspace has scheduled procedures:
+ * they run only while the daemon runs.
+ * @param {ProcedureInfo[]} procedures `scheduled` ones, by name
+ * @param {() => Promise<void>} turnOff
+ */
+export function loginOffDialog(procedures, turnOff) {
+  actDialog({
+    title: t("daemon_page.off_title"),
+    body: [
+      h("p", {}, t("daemon_page.off_text")),
+      h(
+        "ul",
+        { class: "plain uses" },
+        procedures.map((p) => h("li", {}, h("b", {}, nameOf(p)), p.schedule ? ` · ${describe(p.schedule) ?? p.schedule}` : null)),
+      ),
+      h("p", { class: "muted" }, t("daemon_page.off_note")),
+    ],
+    ok: t("action.turn_off"),
+    okIcon: "block",
+    act: turnOff,
   });
 }
