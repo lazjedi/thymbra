@@ -403,7 +403,6 @@ struct OpenRun {
 
 pub struct Engine {
     ws: Workspace,
-    _lock: WorkspaceLock,
     clock: Arc<dyn Clock>,
     approvals: ApprovalStore,
     procedures: ProcedureSet,
@@ -437,6 +436,11 @@ pub struct Engine {
     index: SharedIndex,
     /// When old runs are next deleted.
     next_prune: Timestamp,
+    /// Last, so that it is released last: fields drop in this order, and
+    /// once the lock is free another core may start and `daemon stop`
+    /// returns, so every file in `.thymbra/` (the index above all) must be
+    /// closed by then. On Windows an open file cannot be deleted.
+    _lock: WorkspaceLock,
 }
 
 impl std::fmt::Debug for Engine {
