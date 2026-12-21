@@ -16,7 +16,7 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 
 The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled. A skipped occurrence never gets a run file of its own. The rules are in [Missed and overlapping occurrences](/thymbra/reference/procedure-format/#missed-and-overlapping-occurrences). A run whose file has only its header is `pending`: it waits for an earlier run of the procedure to end.
 
-Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
+Only the core writes here. Old runs are deleted after `runs.retention_days` ([Retention](#retention)).
 
 ## Frontmatter (written once, never changed)
 
@@ -115,6 +115,26 @@ Before each attempt of an external plugin step the core checks the plugin's trus
 Run result: `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
 
 After `run_succeeded`, `run_failed`, `run_cancelled` or `run_skipped` only a `warning` may follow; it adds to the run's warnings and does not change its result. Any other event after the end is an error: the run's state cannot be derived from the file.
+
+## Run index
+
+The run logs are the truth. `.thymbra/index.sqlite` (an SQLite file, with its `-wal` and `-shm` files) holds a row per log so that lists of runs come fast; it has nothing the logs do not have.
+
+- The daemon keeps it up to date: when it starts it reads the logs that changed since, and then each log it writes. A command without a daemon reads a copy and writes nothing.
+- An index of another Thymbra version, or one that cannot be read, is built again from the logs. So is a deleted one: deleting it loses nothing.
+- `thymbra daemon reindex` builds it again by hand.
+- Building it reads every log, so the first start of a daemon in a workspace with many runs takes a while.
+
+## Retention
+
+`runs.retention_days` in [`thymbra.toml`](/thymbra/reference/workspace/#thymbratoml) is how many days a run is kept after it ends: 365 by default, `0` to keep every run. The daemon deletes older runs when it starts and once a day:
+
+- Runs that have not ended are never deleted.
+- Each procedure keeps its last run, however old, and the log the scheduler counts missed times from (often the same one).
+- A log that cannot be read is never deleted.
+- A run's sidecar folder goes with it, and so do the year and procedure folders it leaves empty.
+
+The app's Runs page says how long runs are kept.
 
 ## Versioning
 

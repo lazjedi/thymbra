@@ -15,7 +15,7 @@ runs/<procedure-id>/<YYYY>/<started-UTC>-<run_id>.d/   # sidecar folder
 
 The scheduler only looks at runs with `trigger: schedule` or `late`, and at `run_skipped` / `occurrence_skipped` records, when it decides what was missed or already handled (ADR-001). A skipped occurrence never gets a run file of its own. The rules are in `docs/spec/procedure-format.md`, *Missed and overlapping occurrences*. A run whose file has only its header is `pending`: it waits for an earlier run of the procedure to end.
 
-Only the core writes here. Files deleted after `runs.retention_days`, except runs not yet finished.
+Only the core writes here. Old runs are deleted after `runs.retention_days` (*Retention*).
 
 ## Frontmatter (written once, never changed)
 
@@ -111,6 +111,25 @@ Plugin trust (ADR-014): before each attempt of an external plugin step the core 
 Run result (ADR-002): `run_succeeded` if every step is `succeeded` or `skipped`, otherwise `run_failed`, also when the failed step had `on_failure: continue`. With `on_failure: stop` the remaining steps are recorded as `step_skipped` with `reason: upstream_failed`.
 
 After `run_succeeded`, `run_failed`, `run_cancelled` or `run_skipped` only a `warning` may follow; it adds to the run's warnings and does not change its result (ADR-009). Any other event after the end is an error: the run's state cannot be derived from the file.
+
+## Run index
+
+The run logs are the truth; `.thymbra/index.sqlite` only makes them fast to list and find (ADR-006). It is SQLite in WAL mode, so its `-wal` and `-shm` files sit next to it. It holds a row per log: the run's fields as `GET /runs` gives them (`docs/spec/interfaces.md`), whether it has ended and when, and the file's size and modification time. Logs it cannot read have rows of their own, with the reason.
+
+- Only the daemon writes it. When it starts, it brings the index up to date: it reads the logs whose size or modification time changed, several at a time, and drops the rows of logs that are gone. After that it updates a log's row after each event it writes. A row it could not write is made on its next tick from the log itself.
+- `PRAGMA user_version` is the index's version. An index of another version, or one that cannot be opened, is deleted and built again from the logs, and the daemon logs why. When even that fails, the daemon keeps the index in memory.
+- Without a daemon the CLI copies the file into memory and brings the copy up to date the same way, writing nothing. Without the file it reads every log.
+- `thymbra daemon reindex` builds it again from the logs. Deleting the file loses nothing: the next daemon builds it again. A build reads every log, so a first start takes a while with many runs; the daemon answers once it is done (`docs/spec/interfaces.md`, *Runs and the run index*).
+
+## Retention
+
+`runs.retention_days` (`docs/spec/workspace.md`, default 365, `0`: keep every run) is how long runs are kept after they end. The daemon deletes older ones when it starts and then once a day:
+
+- A run is deleted once it ended (`succeeded`, `failed`, `cancelled` or `skipped`) more than `retention_days` days ago; a run without an end time counts from when it was created. Runs that have not ended are never deleted.
+- Each procedure keeps two logs however old they are, often the same one: its newest run that ended, which shows when it last ran, and the log with the latest occurrence any of its logs accounts for (a `schedule` or `late` run, a `run_skipped` record or an `occurrence_skipped` event), from which the scheduler finds missed occurrences (ADR-001).
+- A log that cannot be read is never deleted: the daemon cannot tell how old it is.
+- With the log go its sidecar folder and the year and procedure folders it leaves empty; `runs/` stays.
+- The daemon logs how many runs it deleted, and the desktop app reads its run lists again (the `runs` event of local HTTP).
 
 ## Versioning
 

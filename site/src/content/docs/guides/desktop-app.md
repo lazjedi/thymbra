@@ -56,7 +56,7 @@ The procedure view shows its file, schedule, next run and inputs, an outline of 
 
 ### All runs
 
-**All runs** shows every run of the workspace, newest first, by day. Filter them by procedure, by status (tick as many as you like) and by time: today, the last 7 days (where it starts), the last 30 days or all time. 50 runs show at first; **Show more** adds the next ones. A run opened from here has **← Runs**, which brings you back to where you were.
+**All runs** shows every run of the workspace, newest first, by day. Filter them by procedure, by status (tick as many as you like) and by time: today, the last 7 days (where it starts), the last 30 days or all time. 50 runs show at first; **Show more** adds the next ones. A run opened from here has **← Runs**, which brings you back to where you were. Under the list, the page says how long runs are kept ([Retention](/thymbra/reference/run-logs/#retention)).
 
 ## Plugins
 

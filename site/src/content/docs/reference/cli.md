@@ -14,7 +14,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `validate [path]` | Validate procedures; exit non-zero on errors |
 | `list` | List procedures with state (`ok`, `invalid` — schedule paused, `needs_approval`) and next run |
 | `run <procedure> [--input k=v]` | Start a manual run |
-| `runs [--procedure id] [--status s]` | List runs |
+| `runs [--procedure id] [--status s,…] [-n N \| --all]` | List the newest 50 runs, newest at the bottom; `-n` lists the newest N, `--all` every one. `--status` takes several, comma-separated (`waiting,running`) |
 | `show <run>` | Show a run's steps, outputs and log; an agent step's plan, and for a plan that waits, what approving it does not cover |
 | `approve <run> <step>` / `reject <run> <step>` | Approve or reject a plan, a plan extension, a `before`/`after` gate, or one attempt of a plugin that is not trusted |
 | `approve-procedure <id>` | Approve a procedure's `capabilities`; runs waiting for it continue |
@@ -27,6 +27,7 @@ The `thymbra` CLI, the MCP server and the desktop app call the same core. One ru
 | `plugin add <folder> [--trust \| --dry-run] \| list \| trust <id> \| untrust <id> \| rm <id> [--yes]` | Install a plugin from a local folder, list plugins with their trust, trust one, take the trust back, remove one (*Plugins*) |
 | `daemon start \| stop \| status [--json] \| run` | Control the background core; `run` keeps it in the foreground; `status --json` is what the desktop app reads |
 | `daemon install \| uninstall [--dry-run]` | Register the daemon to start at login (*Starting at login*) |
+| `daemon reindex` | Build the run index again from the run logs ([Run index](/thymbra/reference/run-logs/#run-index)) |
 | `daemon log [-n N] [--json] \| --clear \| --keep <MB>` | Show the daemon's log, empty it, or set how large it may grow (*The daemon log*) |
 | `mcp` | Run the MCP server on stdio for an agent client (*MCP server*) |
 
@@ -44,7 +45,7 @@ The daemon runs the workspace's procedures; one daemon per workspace. The CLI re
 
 When the daemon is not running:
 
-- **Read-only commands** (`list`, `runs`, `show`, `approvals`) read the files directly, without writing anything. `validate` always reads the files: it checks what is on disk.
+- **Read-only commands** (`list`, `runs`, `show`, `approvals`) read the files directly, without writing anything; runs are listed from a copy of the [run index](/thymbra/reference/run-logs/#run-index) in memory. `validate` always reads the files: it checks what is on disk.
 - **Commands that start or advance a run** (`run`, `complete`, `approve`, `reject`, `resolve`, `cancel`, `approvals revoke`) and `thymbra mcp` start the daemon in the background and wait for it.
 - **Management commands** (`init`, `new`, `approve-procedure`, `plugin`) work without the daemon, and tell it when it runs. `secret` needs neither a workspace nor the daemon; nor does `notifications`, except `notifications test`, which starts the daemon.
 
@@ -53,6 +54,7 @@ More:
 - `.thymbra/daemon.json` names the running daemon: its process id, version and where it listens. The daemon writes its log to `.thymbra/daemon.log` (*The daemon log*).
 - `thymbra daemon stop` returns once the daemon has stopped. Steps running at that moment are interrupted, and follow the interrupted-step rule on the next start ([Approvals](/thymbra/guides/approvals/#interrupted-steps)).
 - `thymbra daemon run` exits with code 3 when another daemon already runs the workspace.
+- The first start of a daemon in a workspace builds its run index from every run log, which takes a while with many runs. A command that started it waits and says so.
 - A CLI of another version than the daemon says so and asks you to restart the daemon; that daemon accepts only `stop`.
 
 ## The daemon log
@@ -147,7 +149,7 @@ An agent client usually starts it from a folder of its own, so the client's conf
 | --- | --- | --- |
 | `list_procedures` | — | Procedures with state and next run |
 | `get_procedure` | `id` | One procedure, its file as written and its outline |
-| `list_runs` | `procedure`?, `status`? | Runs |
+| `list_runs` | `procedure`?, `status`?, `since`?, `before`?, `limit`? | Runs, newest first, 50 at a time; `total` says how many match, and `next`, given as `before`, reads the next page. `status` takes several, comma-separated; `limit: 0` gives all |
 | `get_run` | `run` | A run's steps and state |
 | `start_run` | `procedure`, `inputs` | Start a run (subject to procedure approval) |
 | `list_agent_steps` | — | Steps waiting for an agent |
