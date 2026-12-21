@@ -138,7 +138,8 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 - **Requests.** JavaScript calls the daemon with `fetch` and `Authorization: Bearer <token>`. The UI's origin is Tauri's, which the daemon's `Origin` check allows.
 - **Live view.**
   - `GET /events` is read with `fetch` and a stream reader, because `EventSource` cannot send the token.
-  - After connecting, after reconnecting, and after `lagged`, the UI reads `GET /runs`, and `GET /runs/{run}` for the run on screen.
+  - After connecting, after reconnecting, and after `lagged`, the UI reads `GET /runs`, and `GET /runs/{run}` for the run on screen. For the sidebar and the tray it reads the 50 newest runs and every one that has not ended (`status=pending,running,waiting`, `limit=0`); the procedure view reads its procedure's 20 newest, and *Runs* its pages.
+  - `runs` (runs deleted, the run index rebuilt) reads them all again.
   - The UI does not work out a run's state from events; the daemon does that, as the CLI's `show` does. After an `appended` event it reads that run again with `GET /runs/{run}`, which also updates the run in *Needs you* and *Recent runs*. Each run has at most one such request at a time; events that arrive during it lead to one more read after it.
   - `procedures` reads `GET /procedures` again; so does the window getting focus, for an editor that just saved a file.
   - `output` lines are added to the step's live output and `progress` to its progress as they come: neither is in the run's state.
@@ -255,16 +256,16 @@ A page in the main area, opened with "Notifications…" in the settings menu (*A
 
 The workspace's run history, a page in the main area (ADR-010), opened with "All runs" in the sidebar or "Show all N runs" on a procedure.
 
-- **Data.** The runs the app already has from `GET /runs` (*Data*); the page filters, sorts and pages them itself, so it follows the runs live and needs nothing from the daemon. A run's time is `created`, else `scheduled_for`, as in *Recent runs*.
+- **Data.** The page reads its runs from the daemon, a page at a time: `GET /runs` with the filters as its query (`procedure`, `status`, `since` from the time filter), and `before` for the next page. A run the app reads again after its events (*Data*) is updated in place; one that comes into the filters or leaves them makes the page read its rows again, as many as it shows. The `runs` event reads them again too. A run's time is `created`, else `scheduled_for`, as in *Recent runs*.
 - **Filters.** Three buttons over the list, each with a menu; a button that narrows the list is filled.
-  - Procedure: "All procedures" or one, by name: the workspace's procedures and those that are gone but have runs (named by their newest run's title).
+  - Procedure: "All procedures" or one, by name: the workspace's procedures and those that are gone but have runs (`procedures` in the answer of `GET /runs`, named by their newest run's title).
   - Status: "Any status", or any number of succeeded, failed, cancelled, waiting, running, pending and skipped, ticked in a menu that stays open. A run that cannot be read has no status, so only "Any status" shows it.
   - Time: today (from the local midnight), the last 7 days, the last 30 days, all time. The page starts with the last 7 days.
   - The filters stay while the workspace is open; "Show all N runs" sets the procedure and all time. Under the buttons, how many runs the filters keep; when none, "No run matches these filters" with "Clear filters".
 - **Rows.** Newest first, under a heading per local day ("Today", "Yesterday", then the date, with the year when it is not this year). Each row has the run's state icon, the procedure's title when the run started, and the time of day, status, trigger and duration; a click opens the run.
-- **Paging.** The first 50 rows, then "Show 50 more" (or fewer, as many as are left) with how many show out of how many. A filter change starts again at 50.
+- **Paging.** The first 50 rows, then "Show 50 more" (or fewer, as many as are left) with how many show out of how many (`total`). A filter change starts again at 50.
+- **Retention.** Under the list, faded: how long runs are kept, from `retention_days` in `GET /status` ("Runs that ended more than 365 days ago are deleted; each procedure keeps its last one."), and that it is set in `thymbra.toml` as `runs.retention_days`; with `0`, that runs are kept for ever. The app does not change it (ADR-010).
 - **Back.** A run opened from the page has "← Runs" (*Run view*), which brings back the page as it was: the filters, the rows shown and the scroll position. "All runs" keeps the filters but starts at the top.
-- A very long history makes `GET /runs` itself long; reading runs in pages from the daemon waits for the SQLite index (ADR-006).
 
 ## Daemon page
 

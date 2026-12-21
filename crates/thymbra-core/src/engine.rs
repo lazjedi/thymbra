@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use jiff::Timestamp;
@@ -37,6 +37,7 @@ use crate::approvals::{ApprovalError, ApprovalStore};
 use crate::clock::Clock;
 use crate::diagnostics::Diagnostic;
 use crate::duration::Duration;
+use crate::index::{RunIndex, Synced, retention};
 use crate::interp::Reference;
 use crate::mask::Masker;
 use crate::plugins::mcp::ToolInfo;
@@ -305,6 +306,10 @@ pub enum EngineEvent {
     /// removed when the files were read again, or a procedure was approved.
     /// The UI reads its list again.
     ProceduresChanged,
+    /// The runs changed other than by their events: old ones were deleted
+    /// (`runs.retention_days`) or the run index was built again. The UI
+    /// reads its lists again; `note` says what happened, for the daemon log.
+    RunsChanged { note: String },
     /// An external plugin step reported progress (ADR-005), or an agent
     /// did (`report_progress`): a ratio from 0 to 1 when there is a total,
     /// and a short message. Never written to the log; a plugin's come a few
@@ -343,12 +348,28 @@ pub enum EngineNotice {
     },
 }
 
-/// Writes a run's events and tells subscribers about each one.
+/// Writes a run's events, keeps its row in the run index up to date and
+/// tells subscribers about each one, in that order: whoever hears of an
+/// event finds the run in the index.
 struct RunSink {
     run_id: Ulid,
     procedure_id: String,
     writer: RunLogWriter,
+    index: SharedIndex,
     events: broadcast::Sender<EngineEvent>,
+}
+
+/// The run index, written by the engine and the runs' sinks.
+type SharedIndex = Arc<Mutex<RunIndex>>;
+
+/// How often old runs are deleted while the daemon runs.
+const PRUNE_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+fn update_index(index: &SharedIndex, path: &Path) {
+    index
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .update(path);
 }
 
 impl EventSink for RunSink {
@@ -358,6 +379,7 @@ impl EventSink for RunSink {
         event: Event,
     ) -> std::result::Result<EventRecord, WriteError> {
         let record = self.writer.append(at, event)?;
+        update_index(&self.index, self.writer.path());
         let _ = self.events.send(EngineEvent::Appended {
             run_id: self.run_id,
             procedure_id: self.procedure_id.clone(),
@@ -411,6 +433,10 @@ pub struct Engine {
     problems: Vec<String>,
     /// Events from `open`, before anyone could subscribe.
     early: Option<broadcast::Receiver<EngineEvent>>,
+    /// The run index in `.thymbra/` (ADR-006).
+    index: SharedIndex,
+    /// When old runs are next deleted.
+    next_prune: Timestamp,
 }
 
 impl std::fmt::Debug for Engine {
@@ -435,6 +461,9 @@ impl Engine {
         let (call_tx, call_rx) = mpsc::unbounded_channel();
         // Keeps what `open` itself announces until someone takes it.
         let (events, early) = broadcast::channel(1024);
+        // The run index, up to date with the logs: only the files that changed
+        // since the daemon last ran are read.
+        let (index, rebuilt) = RunIndex::open(&ws.state_dir(), &ws.runs_dir());
         let fallback_tz = jiff::tz::TimeZone::system()
             .iana_name()
             .unwrap_or("UTC")
@@ -462,28 +491,41 @@ impl Engine {
             fallback_tz,
             problems: Vec::new(),
             early: Some(early),
+            index: Arc::new(Mutex::new(index)),
+            next_prune: Timestamp::MIN,
         };
         let now = engine.clock.now();
+        if let Some(why) = rebuilt {
+            engine.runs_changed(format!("the run index was rebuilt: {why}"));
+        }
 
-        let scan = store::scan(&engine.ws.runs_dir(), None);
-        for u in &scan.unreadable {
+        let (unreadable, open) = {
+            let index = engine.index();
+            (
+                index.unreadable().unwrap_or_default(),
+                index.open_runs().unwrap_or_default(),
+            )
+        };
+        for u in &unreadable {
             engine
                 .problems
                 .push(format!("{}: {}", u.path.display(), u.message));
         }
-        let infos: Vec<RunInfo> = scan
-            .runs
-            .iter()
-            .map(|r| RunInfo::from_log(&r.log))
-            .collect();
 
         // Open runs: reopen their logs; started ones resume, pending ones wait.
         let mut resumed = Vec::new();
-        for (stored, info) in scan.runs.iter().zip(&infos) {
-            if info.phase == RunPhase::Ended {
-                continue;
-            }
-            if let Err(e) = engine.reopen(stored, info) {
+        for path in open {
+            let stored = match store::read(&path) {
+                Ok(stored) => stored,
+                Err(u) => {
+                    engine
+                        .problems
+                        .push(format!("{}: {}", u.path.display(), u.message));
+                    continue;
+                }
+            };
+            let info = RunInfo::from_log(&stored.log);
+            if let Err(e) = engine.reopen(&stored, &info) {
                 engine
                     .problems
                     .push(format!("{}: {e}", stored.path.display()));
@@ -491,14 +533,11 @@ impl Engine {
                 resumed.push(info.run_id);
             }
         }
+        // Old runs go before the schedules read theirs; the newest of each
+        // procedure stays.
+        engine.prune(now);
         for p in engine.procedures.valid() {
-            let own: Vec<RunInfo> = scan
-                .runs
-                .iter()
-                .zip(&infos)
-                .filter(|(r, _)| r.log.header.procedure_id == p.id)
-                .map(|(_, i)| i.clone())
-                .collect();
+            let own = engine.index().infos(&p.id).unwrap_or_default();
             if let Some(s) = ProcedureSchedule::new(p, &own, now) {
                 engine.schedules.insert(p.id.clone(), s);
             }
@@ -555,6 +594,7 @@ impl Engine {
             run_id: info.run_id,
             procedure_id: setup.header.procedure_id.clone(),
             writer,
+            index: self.index.clone(),
             events: self.events.clone(),
         };
         self.runs.insert(
@@ -637,7 +677,8 @@ impl Engine {
             .runs
             .values()
             .filter_map(|r| r.machine.as_ref()?.next_wake());
-        schedules.chain(runs).min()
+        let prune = (self.ws.config.runs.retention_days > 0).then_some(self.next_prune);
+        schedules.chain(runs).chain(prune).min()
     }
 
     // -----------------------------------------------------------------------
@@ -1511,12 +1552,7 @@ impl Engine {
                     }
                 }
                 None => {
-                    let scan = store::scan(&self.ws.runs_dir(), Some(&p.id));
-                    let infos: Vec<RunInfo> = scan
-                        .runs
-                        .iter()
-                        .map(|r| RunInfo::from_log(&r.log))
-                        .collect();
+                    let infos = self.index().infos(&p.id).unwrap_or_default();
                     if let Some(s) = ProcedureSchedule::new(p, &infos, now) {
                         self.schedules.insert(p.id.clone(), s);
                     }
@@ -1540,6 +1576,21 @@ impl Engine {
     /// Acts on the time: due occurrences, retries, human timeouts, reminders.
     pub fn tick(&mut self) {
         let now = self.clock.now();
+        if now >= self.next_prune {
+            self.prune(now);
+        }
+        // A write to the index failed earlier: the files say what it missed.
+        let behind = self.index().take_behind();
+        let synced = if behind {
+            self.index().sync().err()
+        } else {
+            None
+        };
+        if let Some(e) = synced {
+            self.problem(format!(
+                "the run index could not be brought up to date: {e}"
+            ));
+        }
         let ids: Vec<String> = self.schedules.keys().cloned().collect();
         for id in ids {
             let mut new_id = || new_run_id(now);
@@ -1691,10 +1742,12 @@ impl Engine {
             &entry.src,
             Masker::default(),
         )?;
+        update_index(&self.index, writer.path());
         let sink = RunSink {
             run_id,
             procedure_id: procedure_id.into(),
             writer,
+            index: self.index.clone(),
             events: self.events.clone(),
         };
         let setup = RunSetup {
@@ -2193,8 +2246,7 @@ impl Engine {
             (Some(_), Some(_)) => Err(FindError::Ambiguous(query.into()).into()),
             (None, _) => {
                 // Not open: an ended run, or none at all.
-                let scan = store::scan(&self.ws.runs_dir(), None);
-                let run = views::find(&scan, query)?;
+                let run = self.index().read(query)?;
                 Err(Error::Ended(run.log.header.run_id))
             }
         }
@@ -2216,6 +2268,60 @@ impl Engine {
     fn problem(&mut self, message: String) {
         let _ = self.events.send(EngineEvent::Problem(message.clone()));
         self.problems.push(message);
+    }
+
+    // -----------------------------------------------------------------------
+    // The run index and old runs
+
+    fn index(&self) -> std::sync::MutexGuard<'_, RunIndex> {
+        self.index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn runs_changed(&mut self, note: String) {
+        let _ = self.events.send(EngineEvent::RunsChanged { note });
+    }
+
+    /// Deletes the runs older than `runs.retention_days`, and plans the next
+    /// time to look, a day later.
+    fn prune(&mut self, now: Timestamp) {
+        self.next_prune = now + PRUNE_EVERY;
+        let days = self.ws.config.runs.retention_days;
+        let done = retention::prune(&mut self.index(), days, now);
+        for p in done.problems {
+            self.problem(format!("deleting an old run: {p}"));
+        }
+        if done.deleted > 0 {
+            let s = if done.deleted == 1 { "" } else { "s" };
+            self.runs_changed(format!(
+                "deleted {} run{s} that ended more than {days} days ago (runs.retention_days)",
+                done.deleted
+            ));
+        }
+    }
+
+    /// Empties the run index and reads every run log again
+    /// (`thymbra daemon reindex`).
+    pub fn reindex(&mut self) -> std::result::Result<Synced, crate::index::IndexError> {
+        let (done, unreadable) = {
+            let mut index = self.index();
+            let done = index.rebuild()?;
+            (done, index.unreadable()?)
+        };
+        // A log that cannot be read is one of the daemon's problems, as when
+        // it starts; one it already reported is not added again.
+        for u in unreadable {
+            let problem = format!("{}: {}", u.path.display(), u.message);
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
+        self.runs_changed(format!(
+            "the run index was rebuilt: {} runs, {} logs that cannot be read",
+            done.runs, done.unreadable
+        ));
+        Ok(done)
     }
 }
 

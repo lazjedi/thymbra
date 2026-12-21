@@ -77,6 +77,8 @@ interface DaemonStatus {
   http: string | null;
   /** Runs that have not ended. */
   open_runs: number;
+  /** The workspace's `runs.retention_days`; 0: runs are kept for ever. */
+  retention_days: number;
   problems: string[];
 }
 
@@ -244,7 +246,24 @@ interface StepDefinition {
 
 type RunStatus = "pending" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "skipped";
 
-/** One of `GET /runs`, oldest first. */
+/** `GET /runs`: one page of runs, newest first. */
+interface RunPage {
+  runs: RunSummary[];
+  /** Runs the query matches on every page together. */
+  total: number;
+  /** Give it as `before` for the next page; `null`: the last page. */
+  next: string | null;
+  /** Every procedure that has runs, also one whose file is gone, by id. */
+  procedures: RunProcedure[];
+}
+
+interface RunProcedure {
+  id: string;
+  /** The title in its newest run; `null` if that cannot be read. */
+  title: string | null;
+}
+
+/** A run in `GET /runs`. */
 interface RunSummary {
   run_id: string;
   procedure_id: string;

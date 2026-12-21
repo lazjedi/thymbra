@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { byDay, daysBefore, filterRuns, procedureChoices, since, startFilter, startOfDay, withStatus } from "../src/js/history.js";
+import { byDay, daysBefore, filterRuns, procedureChoices, queryOf, since, startFilter, startOfDay, withStatus } from "../src/js/history.js";
 
 /** @param {Partial<RunSummary>} o @returns {RunSummary} */
 function run(o) {
@@ -55,6 +55,20 @@ test("the filters keep the runs of a procedure, in the statuses, in the time, ne
   assert.deepEqual(ids(filterRuns(runs, { procedure: null, statuses: ["failed"], range: "today" }, now)), ["01B"]);
 });
 
+test("the filters become the query for GET /runs", () => {
+  const now = at(2026, 12, 20, 15, 0);
+  assert.deepEqual(queryOf({ procedure: null, statuses: [], range: "all" }, now), {
+    procedure: undefined,
+    statuses: undefined,
+    since: undefined,
+  });
+  assert.deepEqual(queryOf({ procedure: "backup", statuses: ["failed"], range: "today" }, now), {
+    procedure: "backup",
+    statuses: ["failed"],
+    since: new Date(at(2026, 12, 20, 0, 0)).toISOString(),
+  });
+});
+
 test("a run without `created` counts from its scheduled time", () => {
   const now = at(2026, 12, 20, 15, 0);
   const runs = [run({ run_id: "01A", scheduled_for: iso(at(2026, 12, 1, 9, 0)) })];
@@ -93,13 +107,14 @@ test("the procedure choices include procedures that are gone but have runs", () 
     { id: "backup", title: "Backup", path: "procedures/backup.md", state: "ok", schedule: null, tz: null, next_run: null, diagnostics: [] },
     { id: null, title: null, path: "procedures/broken.md", state: "invalid", schedule: null, tz: null, next_run: null, diagnostics: [] },
   ];
-  const runs = [
-    run({ run_id: "01A", procedure_id: "old", title: "Old name" }),
-    run({ run_id: "01B", procedure_id: "old", title: "Archive", created: "2026-12-20T10:00:00Z" }),
-    run({ run_id: "01C", procedure_id: "backup", title: "Backup then" }),
+  const withRuns = [
+    { id: "backup", title: "Backup then" },
+    { id: "gone", title: null },
+    { id: "old", title: "Archive" },
   ];
-  assert.deepEqual(procedureChoices(procedures, runs), [
+  assert.deepEqual(procedureChoices(procedures, withRuns), [
     { id: "old", name: "Archive" },
     { id: "backup", name: "Backup" },
+    { id: "gone", name: "gone" },
   ]);
 });

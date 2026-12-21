@@ -6,19 +6,20 @@
 
 import { h, icon, inlineCode } from "../dom.js";
 import { formatTime, t, tn } from "../i18n.js";
-import { duration, newestFirst } from "../runs.js";
+import { duration } from "../runs.js";
 import { describe } from "../schedule.js";
 import { execIcon, execName } from "./run.js";
 import { runButton } from "./sidebar.js";
 
 /** The view lists this many of the procedure's runs. */
-const RUNS_SHOWN = 20;
+export const RUNS_SHOWN = 20;
 
 /**
  * @typedef {object} ProcedureData
  * @property {ProcedureInfo} info from `GET /procedures`
  * @property {ProcedureDetail | null} detail from `GET /procedures/{id}`; `null` until it answers
- * @property {RunSummary[] | null} runs every run, as the sidebar has them
+ * @property {RunSummary[] | null} runs its newest runs, newest first; `null` until the daemon answers
+ * @property {number} total how many runs it has
  * @property {boolean} starting "Run now" is on its way
  * @property {boolean} approving "Approve" is on its way
  * @property {() => void} openEditor
@@ -273,9 +274,7 @@ function outlineStep(s, i) {
 
 /** The procedure's runs, newest first. @param {ProcedureData} d */
 function runs(d) {
-  const id = d.info.id;
-  const all = id && d.runs ? d.runs.filter((r) => r.procedure_id === id).sort(newestFirst) : [];
-  const shown = all.slice(0, RUNS_SHOWN);
+  const shown = (d.runs ?? []).slice(0, RUNS_SHOWN);
   return [
     h("h2", { class: "sec" }, t("detail.runs")),
     d.runs === null
@@ -287,12 +286,12 @@ function runs(d) {
             shown.map((r) => runButton(r, "row-btn", false, () => d.openRun(r.run_id), [formatTime(r.created ?? r.scheduled_for), runLine(r)])),
           )
         : h("p", { class: "muted" }, t("detail.no_runs")),
-    all.length > shown.length
+    d.total > shown.length
       ? h(
           "button",
           { class: "btn text all-runs", dataset: { key: "all-runs" }, onclick: d.showAll },
           icon("history"),
-          tn("detail.all_runs", all.length),
+          tn("detail.all_runs", d.total),
         )
       : null,
   ];

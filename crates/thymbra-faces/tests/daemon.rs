@@ -21,7 +21,7 @@ use thymbra_faces::endpoint::{DaemonFile, Endpoint};
 use thymbra_faces::notify::{Notification, Notifier};
 use thymbra_faces::protocol::{
     AgentStepInfo, Call, ClaimInfo, DaemonStatus, Hello, LeaseInfo, NotificationSettings, PlanInfo,
-    ProcedureInfo, RunInfo, RunSummary, Started, TestChannel, WebhookInfo, code,
+    ProcedureInfo, RunInfo, RunPage, Started, TestChannel, WebhookInfo, code,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
@@ -154,15 +154,22 @@ async fn requests_over_ipc() {
     assert!(!started.awaiting_procedure_approval);
     let run = started.run_id.to_string();
 
-    let waiting: Vec<RunSummary> = c
+    let waiting: RunPage = c
         .call(Call::ListRuns {
             procedure: None,
-            status: Some("waiting".into()),
+            status: Some("waiting,running".into()),
+            since: None,
+            before: None,
+            limit: None,
         })
         .await
         .unwrap();
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].trigger, "manual");
+    assert_eq!(
+        (waiting.runs.len(), waiting.total, waiting.next),
+        (1, 1, None)
+    );
+    assert_eq!(waiting.runs[0].trigger, "manual");
+    assert_eq!(waiting.procedures.len(), 1);
 
     // A short start of the id is enough.
     let info: RunInfo = c
@@ -200,6 +207,9 @@ async fn requests_over_ipc() {
         .call::<Value>(Call::ListRuns {
             procedure: None,
             status: Some("nope".into()),
+            since: None,
+            before: None,
+            limit: None,
         })
         .await
         .unwrap_err();

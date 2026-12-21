@@ -538,7 +538,9 @@ async fn an_invalid_procedure_pauses_its_schedule() {
     w.clock.set(ts("2026-12-14T09:03:00Z"));
     engine.tick();
     assert_eq!(engine.open_runs().count(), 0);
-    assert_eq!(engine.next_wake(), None);
+    // Nothing but the daily look for old runs to delete, a day after the
+    // engine opened.
+    assert_eq!(engine.next_wake(), Some(ts("2026-12-15T09:01:00Z")));
 
     // Fixed again: 09:02 … 09:04 were missed, 09:05 is on time (`missed: once`).
     w.write("check.md", &every_minute("tz: UTC\n"));
@@ -574,7 +576,8 @@ async fn views_work_without_an_engine() {
     );
     let ws = Workspace::open(&w.root).unwrap();
     let set = ws.load_procedures().unwrap();
-    let list = views::procedures(&set, &w.scan(), &w.approvals, w.clock.now());
+    let index = thymbra_core::index::RunIndex::snapshot(&ws.state_dir(), &ws.runs_dir());
+    let list = views::procedures(&set, &index, &w.approvals, w.clock.now());
     let state = |id: &str| {
         list.iter()
             .find(|v| v.id.as_deref() == Some(id))
@@ -1886,4 +1889,148 @@ async fn revoking_an_approval_cancels_the_runs_under_it() {
         engine.revoke_approval("gate", Actor::Cli),
         Err(Error::NoApproval(_))
     ));
+}
+
+const TIDY: &str = "---\nthymbra: 1\nid: tidy\n---\n# Tidy\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n";
+
+#[tokio::test]
+async fn the_run_index_follows_every_write_and_old_runs_are_deleted() {
+    use thymbra_core::index::{RunIndex, RunQuery};
+    let w = World::new(&[("tidy.md", TIDY.into())], "2026-12-01T09:00:00Z");
+    std::fs::write(w.root.join("thymbra.toml"), "[runs]\nretention_days = 2\n").unwrap();
+    let mut engine = w.engine().unwrap();
+    let mut events = engine.subscribe();
+    let ws = Workspace::open(&w.root).unwrap();
+    let list = || {
+        RunIndex::read_only(&ws.state_dir(), &ws.runs_dir())
+            .unwrap()
+            .list(&RunQuery::default())
+            .unwrap()
+            .runs
+    };
+
+    // Three runs a day apart. A reader finds each one as soon as it exists,
+    // and sees it end.
+    let mut ids = Vec::new();
+    for day in ["01", "02", "03"] {
+        w.clock.set(ts(&format!("2026-12-{day}T09:00:00Z")));
+        let run = engine.start_run("tidy", &IndexMap::new()).unwrap();
+        assert_eq!(list()[0].run_id, run);
+        assert_eq!(list()[0].status, Some(RunStatus::Waiting));
+        let done = Command::Complete {
+            step: "look".into(),
+            choice: None,
+            by: Actor::Cli,
+        };
+        engine.command(&run.to_string(), done).unwrap();
+        assert_eq!(list()[0].status, Some(RunStatus::Succeeded));
+        ids.push(run);
+    }
+
+    // The engine looks a day after it opened: runs that ended more than two
+    // days ago go, but not the newest.
+    w.clock.set(ts("2026-12-04T10:00:00Z"));
+    engine.tick();
+    let left: Vec<Ulid> = list().iter().map(|r| r.run_id).collect();
+    assert_eq!(left, [ids[2]]);
+    assert_eq!(w.scan().runs.len(), 1);
+    let notes: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            EngineEvent::RunsChanged { note } => Some(note),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        ["deleted 2 runs that ended more than 2 days ago (runs.retention_days)"]
+    );
+    assert_eq!(
+        engine.next_wake(),
+        Some(ts("2026-12-05T10:00:00Z")),
+        "the next look, a day later"
+    );
+
+    // Rebuilt from the logs, the index says the same.
+    let done = engine.reindex().unwrap();
+    assert_eq!((done.runs, done.unreadable), (1, 0));
+    assert_eq!(list()[0].run_id, ids[2]);
+
+    // A log that cannot be read becomes one of the daemon's problems, once.
+    let broken = ws
+        .runs_dir()
+        .join("tidy/2026/2026-12-04T100000Z-01KCKX0000000000000000000B.md");
+    std::fs::write(&broken, "not a run log\n").unwrap();
+    for _ in 0..2 {
+        let done = engine.reindex().unwrap();
+        assert_eq!((done.runs, done.unreadable), (1, 1));
+    }
+    let named: Vec<&String> = engine
+        .problems()
+        .iter()
+        .filter(|p| p.contains("01KCKX0000000000000000000B"))
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", engine.problems());
+}
+
+/// S17 and S24 (`docs/testing/scheduling-test-plan.md`): with old runs
+/// deleted and the index gone, missed occurrences are counted from the log
+/// that deleting kept, also when a manual run came after it.
+#[tokio::test]
+async fn missed_occurrences_count_from_the_log_that_retention_keeps() {
+    const DAILY: &str = "---\nthymbra: 1\nid: daily\nschedule: every 24h\ntz: UTC\n---\n# Daily\n\n## Look\n\n```step\nid: look\nexecutor: human\n```\n";
+    let w = World::new(&[("daily.md", DAILY.into())], "2026-12-01T12:00:00Z");
+    std::fs::write(w.root.join("thymbra.toml"), "[runs]\nretention_days = 2\n").unwrap();
+    let done = || Command::Complete {
+        step: "look".into(),
+        choice: None,
+        by: Actor::Cli,
+    };
+    let mut engine = w.engine().unwrap();
+    // Two scheduled runs, then a manual one: the newest, but it accounts
+    // for no occurrence.
+    for day in ["02", "03"] {
+        w.clock.set(ts(&format!("2026-12-{day}T00:00:00Z")));
+        engine.tick();
+        let run = only_open_run(&engine);
+        engine.command(&run.to_string(), done()).unwrap();
+    }
+    w.clock.set(ts("2026-12-03T12:00:00Z"));
+    let manual = engine.start_run("daily", &IndexMap::new()).unwrap();
+    engine.command(&manual.to_string(), done()).unwrap();
+    drop(engine);
+
+    // Down for a week, and the index deleted.
+    let ws = Workspace::open(&w.root).unwrap();
+    std::fs::remove_file(ws.state_dir().join("index.sqlite")).unwrap();
+    w.clock.set(ts("2026-12-10T00:00:30Z"));
+    let engine = w.reopen();
+
+    // The 12-02 run is deleted; the 12-03 one is kept for the scheduler and
+    // the manual one as the newest. 12-10 is on time and accounts for the
+    // six days missed in between (`missed: once`).
+    let runs: Vec<(Trigger, Timestamp)> = w
+        .scan()
+        .runs
+        .iter()
+        .map(|r| (r.log.header.trigger, r.log.header.scheduled_for))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (Trigger::Schedule, ts("2026-12-03T00:00:00Z")),
+            (Trigger::Manual, ts("2026-12-03T12:00:00Z")),
+            (Trigger::Schedule, ts("2026-12-10T00:00:00Z")),
+        ]
+    );
+    let late = only_open_run(&engine);
+    let scan = w.scan();
+    let stored = views::find(&scan, &late.to_string()).unwrap();
+    assert!(stored.log.events.iter().any(|e| matches!(
+        e.event,
+        Event::OccurrenceSkipped {
+            reason: OccurrenceSkipReason::Missed,
+            count: Some(6),
+            ..
+        }
+    )));
 }

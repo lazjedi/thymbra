@@ -10,11 +10,12 @@ my-workspace/
 ├── procedures/         # procedure files (user-owned)
 ├── runs/               # run logs (core-owned)
 ├── plugins/            # local plugin folders
-└── .thymbra/           # index, cache, lock, daemon socket and log — rebuildable, git-ignored
+└── .thymbra/           # run index, lock, daemon socket and log — rebuildable, git-ignored
 ```
 
 - One core per workspace, enforced by an OS file lock on `.thymbra/lock` (ADR-007).
 - On macOS and Linux `.thymbra/` is created with mode `0700` and the running daemon listens on `.thymbra/daemon.sock` (`0600`). If that path is too long for the OS, the socket lives under `$XDG_RUNTIME_DIR/thymbra/` or `/tmp/thymbra-<uid>/` (mode `0700`), named by a hash of the workspace path. On Windows a named pipe is used instead (ADR-017).
+- `.thymbra/index.sqlite` is the run index (with its `-wal` and `-shm` files); it is built again from `runs/` when it is missing (`docs/spec/run-log.md`, *Run index*).
 - `.thymbra/daemon.json` names the running daemon and where it listens; `.thymbra/daemon.log` is the daemon's log, and `.thymbra/daemon.log.1` the older one once it was turned over (`docs/spec/interfaces.md`, *Daemon log*).
 - `thymbra init` creates the layout and a `.gitignore` containing `.thymbra/`.
 
@@ -27,7 +28,7 @@ All keys are optional; values shown are the defaults.
 name = "my-workspace"
 
 [runs]
-retention_days = 365        # 0 = keep forever
+retention_days = 365        # days a run is kept after it ends; 0 = keep forever (run-log.md, Retention)
 
 [defaults]
 plugin_timeout = "30m"      # plugin and shell steps

@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 /// Changes when a method or a result changes shape. `hello` and `shutdown`
 /// never change, so any client can always stop any daemon.
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 
 /// The Thymbra version; client and daemon must have the same one.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -41,18 +41,31 @@ pub enum Call {
     GetProcedure {
         id: String,
     },
-    /// Answer: `Vec<RunSummary>`, oldest first.
+    /// One page of runs, newest first, from the run index. Answer:
+    /// [`RunPage`].
     ListRuns {
         #[serde(default)]
         procedure: Option<String>,
-        /// A run status such as `waiting`.
+        /// Run statuses such as `waiting`, comma-separated: any of them.
         #[serde(default)]
         status: Option<String>,
+        /// Only runs created at or after this.
+        #[serde(default)]
+        since: Option<Timestamp>,
+        /// The `next` of the page before.
+        #[serde(default)]
+        before: Option<String>,
+        /// At most this many; 0: all of them. Without it, 50.
+        #[serde(default)]
+        limit: Option<usize>,
     },
     /// `run` is a run id or the start of one. Answer: [`RunInfo`].
     GetRun {
         run: String,
     },
+    /// Empties the run index and reads every run log again
+    /// (`thymbra daemon reindex`). Answer: [`Reindexed`].
+    Reindex,
     /// Answer: [`Started`].
     StartRun {
         procedure: String,
@@ -298,6 +311,8 @@ pub struct DaemonStatus {
     pub http: Option<String>,
     /// Runs that have not ended.
     pub open_runs: usize,
+    /// The workspace's `runs.retention_days` (0: runs are kept for ever).
+    pub retention_days: u32,
     /// Problems no request was waiting for, e.g. a log that could not be written.
     pub problems: Vec<String>,
 }
@@ -768,6 +783,36 @@ pub struct RunSummary {
     pub waiting: Vec<WaitingInfo>,
 }
 
+/// The answer to `list_runs` (`GET /runs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunPage {
+    /// Newest first.
+    pub runs: Vec<RunSummary>,
+    /// Runs the query matches on every page together.
+    pub total: usize,
+    /// Give it as `before` for the next page; `None`: this is the last one.
+    pub next: Option<String>,
+    /// Every procedure that has runs, also one whose file is gone, with the
+    /// title in its newest run (`None` if that cannot be read); by id. The
+    /// Runs page's filter offers them.
+    pub procedures: Vec<RunProcedure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunProcedure {
+    pub id: String,
+    pub title: Option<String>,
+}
+
+/// The answer to `reindex`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reindexed {
+    /// Runs in the index now.
+    pub runs: usize,
+    /// Logs that cannot be read.
+    pub unreadable: usize,
+}
+
 /// Something in a run that waits for a person: a step that waits for input,
 /// an approval or a decision after an interruption, or the run itself while
 /// its procedure waits for approval. A step that waits for an agent is not
@@ -953,7 +998,10 @@ mod tests {
             r.call,
             Call::ListRuns {
                 procedure: None,
-                status: None
+                status: None,
+                since: None,
+                before: None,
+                limit: None,
             }
         );
     }

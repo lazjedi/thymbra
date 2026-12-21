@@ -139,7 +139,7 @@ pub async fn remove(ws: &Workspace, id: &str, yes: bool) -> anyhow::Result<()> {
         bail!("no plugin `{id}`: there is no plugins/{id}/ folder");
     }
     let approvals = ApprovalStore::for_workspace(ws.root())?;
-    let used = read::plugins(ws, &approvals)?
+    let used = read::plugins(ws, &read::local_index(ws), &approvals)?
         .plugins
         .into_iter()
         .find(|p| p.id == id)

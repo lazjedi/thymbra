@@ -224,7 +224,6 @@ fn shape(tool: &str, answer: Value) -> Value {
         Value::Array(items) => {
             let name = match tool {
                 "list_procedures" => "procedures",
-                "list_runs" => "runs",
                 _ => "steps",
             };
             json!({ name: items })
@@ -308,15 +307,6 @@ fn tool(name: &'static str, description: &'static str, read_only: bool, schema: 
 /// Every tool, in the order an agent meets them.
 fn tools() -> Vec<Tool> {
     let none = || object(json!({}), &[]);
-    let statuses = [
-        "pending",
-        "running",
-        "waiting",
-        "succeeded",
-        "failed",
-        "cancelled",
-        "skipped",
-    ];
     vec![
         tool(
             "list_procedures",
@@ -332,12 +322,15 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_runs",
-            "Runs, oldest first, of one procedure or in one status if given",
+            "Runs, newest first, 50 at a time: `total` says how many match, and `next`, given as `before`, gives the next page",
             true,
             object(
                 json!({
                     "procedure": text("A procedure id"),
-                    "status": { "type": "string", "enum": statuses },
+                    "status": text("One or more of pending, running, waiting, succeeded, failed, cancelled, skipped, comma-separated"),
+                    "since": text("Only runs created at or after this time (RFC 3339)"),
+                    "before": text("The `next` of the page before"),
+                    "limit": { "type": "integer", "minimum": 0, "description": "Runs per page; 50 if not given, 0 for all" },
                 }),
                 &[],
             ),
@@ -476,7 +469,9 @@ mod tests {
                 let v = match schema["type"].as_str() {
                     Some("object") => json!({}),
                     Some("number") => json!(0.5),
+                    Some("integer") => json!(3),
                     _ if k == "status" => json!("waiting"),
+                    _ if k == "since" => json!("2026-12-01T00:00:00Z"),
                     _ => json!("x"),
                 };
                 all.insert(k.clone(), v);
@@ -536,7 +531,10 @@ mod tests {
             call,
             Call::ListRuns {
                 procedure: None,
-                status: None
+                status: None,
+                since: None,
+                before: None,
+                limit: None,
             }
         );
     }
@@ -573,7 +571,10 @@ mod tests {
     #[test]
     fn results_are_objects() {
         assert_eq!(shape("heartbeat", Value::Null), json!({ "ok": true }));
-        assert_eq!(shape("list_runs", json!([1, 2])), json!({ "runs": [1, 2] }));
+        assert_eq!(
+            shape("list_procedures", json!([1, 2])),
+            json!({ "procedures": [1, 2] })
+        );
         assert_eq!(shape("list_agent_steps", json!([])), json!({ "steps": [] }));
         assert_eq!(shape("get_run", json!({ "a": 1 })), json!({ "a": 1 }));
     }

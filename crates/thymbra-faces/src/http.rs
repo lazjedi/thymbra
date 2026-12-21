@@ -347,7 +347,11 @@ async fn approve_procedure(
 #[serde(deny_unknown_fields)]
 struct RunsQuery {
     procedure: Option<String>,
+    /// Comma-separated.
     status: Option<String>,
+    since: Option<jiff::Timestamp>,
+    before: Option<String>,
+    limit: Option<usize>,
 }
 
 async fn runs(
@@ -360,6 +364,9 @@ async fn runs(
             let call = Call::ListRuns {
                 procedure: q.procedure,
                 status: q.status,
+                since: q.since,
+                before: q.before,
+                limit: q.limit,
             };
             answer(&f, c, call).await
         }
@@ -480,7 +487,9 @@ async fn output(
         Err(r) => return r,
     };
     let ws = f.shared.ws.clone();
-    let read = tokio::task::spawn_blocking(move || read::output(&ws, &run, &step, q.attempt));
+    let read = tokio::task::spawn_blocking(move || {
+        read::output(&read::daemon_index(&ws), &run, &step, q.attempt)
+    });
     match read.await {
         Ok(Ok(text)) => {
             ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
@@ -615,6 +624,8 @@ fn engine_event(e: &EngineEvent) -> Option<SseEvent> {
         )),
         // No data: the UI reads `GET /procedures` again.
         EngineEvent::ProceduresChanged => Some(sse("procedures", json!({}))),
+        // No data either: the UI reads its run lists again.
+        EngineEvent::RunsChanged { .. } => Some(sse("runs", json!({}))),
         EngineEvent::Notice { .. } | EngineEvent::Problem(_) | EngineEvent::Invalid { .. } => None,
     }
 }

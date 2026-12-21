@@ -428,9 +428,20 @@ async fn the_resources_mirror_the_cli() {
     assert_eq!(a.status, 200, "{a:?}");
     let run = a.json()["run_id"].as_str().unwrap().to_string();
     let a = http.get("/runs").await;
-    assert_eq!(a.json()[0]["run_id"], run.as_str());
-    let a = http.get("/runs?procedure=wait&status=waiting").await;
-    assert_eq!(a.json().as_array().unwrap().len(), 1, "{a:?}");
+    assert_eq!(a.json()["runs"][0]["run_id"], run.as_str());
+    assert_eq!(
+        (a.json()["total"].clone(), a.json()["next"].clone()),
+        (json!(1), json!(null))
+    );
+    assert_eq!(
+        a.json()["procedures"],
+        json!([{"id": "wait", "title": "Wait"}])
+    );
+    let a = http
+        .get("/runs?procedure=wait&status=waiting,running&since=2000-01-01T00:00:00Z&limit=1")
+        .await;
+    assert_eq!(a.json()["runs"].as_array().unwrap().len(), 1, "{a:?}");
+    assert_eq!(http.get("/runs?before=bogus").await.status, 400);
     let a = http.get(&format!("/runs/{}", &run[..10])).await;
     assert_eq!(a.json()["steps"][0]["status"], "waiting (needs_input)");
 
@@ -589,7 +600,7 @@ async fn procedures_and_runs_as_the_ui_reads_them() {
         .await;
     assert_eq!(a.json()["awaiting_procedure_approval"], true);
     let run = a.json()["run_id"].as_str().unwrap().to_string();
-    let r = http.get("/runs?procedure=version").await.json();
+    let r = http.get("/runs?procedure=version").await.json()["runs"].clone();
     assert_eq!(r[0]["title"], "Version");
     assert_eq!(
         r[0]["waiting"],

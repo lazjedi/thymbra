@@ -11,7 +11,7 @@
 
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use interprocess::local_socket::tokio::{Listener, Stream};
@@ -22,6 +22,7 @@ use serde_json::Value;
 use thymbra_core::approvals::ApprovalStore;
 use thymbra_core::clock::Clock;
 use thymbra_core::engine::{self, Engine, EngineEvent, Job, Subscriptions};
+use thymbra_core::index::RunIndex;
 use thymbra_core::mask::Masker;
 use thymbra_core::plugins::webhook;
 use thymbra_core::procedure::PlanApproval;
@@ -40,7 +41,7 @@ use crate::http;
 use crate::notify::{Decision, Notification, Notifications, Notifier, WebhookNote, for_webhook};
 use crate::protocol::{
     AgentStepInfo, Call, CapabilitiesInfo, ClaimInfo, DaemonStatus, Hello, LeaseInfo, PROTOCOL,
-    PlanInfo, PluginTool, PluginTools, Request, Response, Revoked, Started, TestChannel,
+    PlanInfo, PluginTool, PluginTools, Reindexed, Request, Response, Revoked, Started, TestChannel,
     ToolResult, TrustedPlugin, VERSION, code,
 };
 use crate::read;
@@ -366,6 +367,7 @@ fn handle(event: &EngineEvent, tellers: &mut Tellers<'_>) {
             notice,
         } => log(&format!("{procedure_id} {run_id}: {notice:?}")),
         EngineEvent::Invalid { error, .. } => log(&format!("invalid: {error}")),
+        EngineEvent::RunsChanged { note } => log(note),
         // These are for the live view (step 7), not for the log.
         EngineEvent::Appended { .. }
         | EngineEvent::Progress { .. }
@@ -561,52 +563,75 @@ pub(crate) async fn call(shared: &Shared, call: Call, by: Actor) -> Result<Value
 
 /// `list`, `runs` and `show`: read from the files on a blocking thread.
 async fn read_only(call: Call, shared: &Shared) -> Result<Value, Failure> {
-    use FailureKind::{BadRequest, Internal};
+    use FailureKind::Internal;
     let ws = shared.ws.clone();
     let approvals = shared.approvals.clone();
     let settings = shared.settings.clone();
     let now = shared.clock.now();
-    let task = tokio::task::spawn_blocking(move || match call {
-        Call::ListProcedures => read::procedures(&ws, &approvals, now)
+    let task = tokio::task::spawn_blocking(move || {
+        // The engine keeps the index up to date; each request reads it.
+        let index = read::daemon_index(&ws);
+        read_only_on(call, &ws, &index, &approvals, settings.as_deref(), now)
+    });
+    task.await
+        .map_err(|e| Failure::new(Internal, e.to_string()))?
+}
+
+/// The answer to a read-only `call`, on a blocking thread.
+fn read_only_on(
+    call: Call,
+    ws: &Workspace,
+    index: &RunIndex,
+    approvals: &ApprovalStore,
+    settings: Option<&Path>,
+    now: Timestamp,
+) -> Result<Value, Failure> {
+    use FailureKind::{BadRequest, Internal};
+    match call {
+        Call::ListProcedures => read::procedures(ws, index, approvals, now)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e.to_string())),
-        Call::GetProcedure { id } => match read::procedure(&ws, &approvals, now, &id) {
+        Call::GetProcedure { id } => match read::procedure(ws, index, approvals, now, &id) {
             Ok(p) => Ok(to_value(&p)),
             Err(e @ read::ProcedureError::NotFound(_)) => {
                 Err(Failure::new(FailureKind::NotFound, e.to_string()))
             }
             Err(e) => Err(Failure::new(Internal, e.to_string())),
         },
-        Call::ListRuns { procedure, status } => {
-            let status = match status.as_deref().map(|s| (s, read::parse_status(s))) {
-                None => None,
-                Some((_, Some(st))) => Some(st),
-                Some((s, None)) => {
-                    return Err(Failure::new(
-                        BadRequest,
-                        format!("unknown run status `{s}`"),
-                    ));
-                }
-            };
-            Ok(to_value(&read::runs(&ws, procedure.as_deref(), status)))
+        Call::ListRuns {
+            procedure,
+            status,
+            since,
+            before,
+            limit,
+        } => {
+            let q = read::run_query(
+                procedure,
+                status.as_deref(),
+                since,
+                before.as_deref(),
+                limit,
+            )
+            .map_err(|e| Failure::new(BadRequest, e))?;
+            read::runs(index, &q)
+                .map(|page| to_value(&page))
+                .map_err(|e| Failure::new(Internal, e))
         }
-        Call::GetRun { run } => read::run(&ws, &run)
+        Call::GetRun { run } => read::run(index, &run)
             .map(|v| to_value(&v))
             .map_err(Failure::from),
-        Call::ListPlugins => read::plugins(&ws, &approvals)
+        Call::ListPlugins => read::plugins(ws, index, approvals)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e.to_string())),
-        Call::ListSecrets => read::secrets(&ws, &approvals)
+        Call::ListSecrets => read::secrets(ws, approvals)
             .map(|v| to_value(&v))
             .map_err(|e| Failure::new(Internal, e)),
-        Call::GetNotifications => Ok(to_value(&read::notifications(&ws, settings.as_deref()))),
+        Call::GetNotifications => Ok(to_value(&read::notifications(ws, settings))),
         other => Err(Failure::new(
             Internal,
             format!("`{other:?}` is not a read-only request"),
         )),
-    });
-    task.await
-        .map_err(|e| Failure::new(Internal, e.to_string()))?
+    }
 }
 
 /// Requests that change something: carried out by the engine, one at a time.
@@ -792,6 +817,7 @@ fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Resu
             started: facts.started,
             http: facts.http,
             open_runs: engine.open_runs().count(),
+            retention_days: engine.workspace().config.runs.retention_days,
             problems: engine.problems().to_vec(),
         })),
         Call::StartRun { procedure, inputs } => {
@@ -845,6 +871,15 @@ fn apply(engine: &mut Engine, call: Call, by: Actor, facts: StatusFacts) -> Resu
             })
             .map_err(Failure::from),
         Call::Reload => done(engine.reload()),
+        Call::Reindex => engine
+            .reindex()
+            .map(|done| {
+                to_value(&Reindexed {
+                    runs: done.runs,
+                    unreadable: done.unreadable,
+                })
+            })
+            .map_err(|e| Failure::new(FailureKind::Internal, e.to_string())),
         Call::ListAgentSteps => {
             let steps: Vec<AgentStepInfo> = engine
                 .agent_steps()

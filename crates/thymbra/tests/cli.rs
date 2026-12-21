@@ -1087,3 +1087,37 @@ fn the_daemon_log_is_shown_kept_and_cleared() {
     let text = std::fs::read_to_string(w.root.join(".thymbra/daemon.log")).unwrap();
     assert!(!text.contains("listening at"), "{text}");
 }
+
+#[test]
+fn runs_shows_the_newest_and_the_index_can_be_rebuilt() {
+    let w = Ws::new();
+    w.write("wait.md", WAIT);
+    let runs: Vec<String> = (0..3)
+        .map(|_| started(&w.thymbra(&["run", "wait"]).ok()))
+        .collect();
+
+    // The two newest, the newest at the bottom, and what is left out.
+    let out = w.thymbra(&["runs", "-n", "2"]).ok();
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{out:?}");
+    assert!(
+        lines[1].starts_with(&runs[1]) && lines[2].starts_with(&runs[2]),
+        "{out:?}"
+    );
+    assert_eq!(lines[3], "1 older run not shown: -n 3 or --all");
+    let out = w
+        .thymbra(&["runs", "--all", "--status", "waiting,running"])
+        .ok();
+    assert_eq!(out.stdout.lines().count(), 4, "{out:?}");
+    let out = w.thymbra(&["runs", "--status", "nope"]);
+    assert_ne!(out.code, Some(0));
+    assert!(out.stderr.contains("unknown run status `nope`"), "{out:?}");
+
+    let out = w.thymbra(&["daemon", "reindex"]).ok();
+    assert_eq!(out.stdout, "Rebuilt the run index: 3 runs\n");
+    w.thymbra(&["daemon", "stop"]).ok();
+    // The daemon wrote the index; it says the same without the daemon.
+    assert!(w.root.join(".thymbra/index.sqlite").is_file());
+    let out = w.thymbra(&["runs"]).ok();
+    assert_eq!(out.stdout.lines().count(), 4, "{out:?}");
+}

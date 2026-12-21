@@ -1,7 +1,8 @@
 //! Answers to the read-only requests (`list`, `runs`, `show`, and a step's
-//! output for the UI), from the files alone: no lock, no writes (ADR-017).
-//! The daemon and a CLI without a daemon call the same functions, so both
-//! print the same.
+//! output for the UI), from the files and the run index: no lock, no writes
+//! (ADR-017). The daemon and a CLI without a daemon call the same functions,
+//! so both print the same; they differ only in the index they pass
+//! ([`daemon_index`], [`local_index`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -11,12 +12,13 @@ use jiff::Timestamp;
 use serde::Serialize;
 use thymbra_core::approvals::{ApprovalStore, capabilities_hash};
 use thymbra_core::diagnostics::Diagnostic;
+use thymbra_core::index::{Cursor, RunIndex, RunQuery};
 use thymbra_core::interp::{Reference, Template};
 use thymbra_core::plugins::manifest::{self, Manifest};
 use thymbra_core::plugins::trust::TrustStatus;
 use thymbra_core::procedure::{BUILTIN_PLUGINS, Executor, PlanApproval, Procedure, Step};
 use thymbra_core::run::{self, RunStatus, StepState, StepStatus};
-use thymbra_core::runlog::store::{self, RunScan};
+use thymbra_core::runlog::store;
 use thymbra_core::runlog::{
     ApprovalSubject, Event, EventRecord, OccurrenceSkipReason, sidecar_dir,
 };
@@ -28,20 +30,32 @@ use crate::protocol::{
     ApprovalList, ApprovalState, CallInfo, CapabilitiesInfo, DiagnosticInfo, EventInfo,
     InputOutline, ManifestInfo, MissedInfo, NotificationSettings, PassedCapabilities, PluginInfo,
     PluginList, PluginSecret, PluginUse, PluginWait, ProcedureApproval, ProcedureDetail,
-    ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunSummary, SecretList, SecretName,
-    SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline, StoredPlanInfo, WaitingInfo,
-    WebhookInfo,
+    ProcedureInfo, ProcedureOutline, ReviewInfo, RunInfo, RunPage, RunProcedure, RunSummary,
+    SecretList, SecretName, SecretNeed, SecretUse, StepDefinition, StepInfo, StepOutline,
+    StoredPlanInfo, WaitingInfo, WebhookInfo,
 };
+
+/// The run index as the daemon reads it: the file it keeps up to date. If
+/// that cannot be opened, a copy brought up to date here.
+pub fn daemon_index(ws: &Workspace) -> RunIndex {
+    RunIndex::read_only(&ws.state_dir(), &ws.runs_dir()).unwrap_or_else(|_| local_index(ws))
+}
+
+/// The run index for a CLI without a daemon: the file's rows in memory,
+/// brought up to date with the logs; nothing is written.
+pub fn local_index(ws: &Workspace) -> RunIndex {
+    RunIndex::snapshot(&ws.state_dir(), &ws.runs_dir())
+}
 
 /// Every procedure file with its state and next scheduled run.
 pub fn procedures(
     ws: &Workspace,
+    index: &RunIndex,
     approvals: &ApprovalStore,
     now: Timestamp,
 ) -> Result<Vec<ProcedureInfo>, WorkspaceError> {
     let set = ws.load_procedures()?;
-    let scan = store::scan(&ws.runs_dir(), None);
-    Ok(views::procedures(&set, &scan, approvals, now)
+    Ok(views::procedures(&set, index, approvals, now)
         .into_iter()
         .map(procedure_info)
         .collect())
@@ -59,17 +73,17 @@ pub enum ProcedureError {
 /// when it is valid, what it says.
 pub fn procedure(
     ws: &Workspace,
+    index: &RunIndex,
     approvals: &ApprovalStore,
     now: Timestamp,
     id: &str,
 ) -> Result<ProcedureDetail, ProcedureError> {
     let set = ws.load_procedures()?;
-    let scan = store::scan(&ws.runs_dir(), Some(id));
     // One view per entry, in the same order.
     let (entry, view) = set
         .entries
         .iter()
-        .zip(views::procedures(&set, &scan, approvals, now))
+        .zip(views::procedures(&set, index, approvals, now))
         .find(|(_, v)| v.id.as_deref() == Some(id))
         .ok_or_else(|| ProcedureError::NotFound(id.into()))?;
     Ok(ProcedureDetail {
@@ -79,20 +93,59 @@ pub fn procedure(
     })
 }
 
-/// The runs, oldest first, optionally of one procedure or in one status.
-pub fn runs(ws: &Workspace, procedure: Option<&str>, status: Option<RunStatus>) -> Vec<RunSummary> {
-    let scan = scan(ws, procedure);
-    views::runs(&scan, procedure, status)
-        .into_iter()
-        .map(run_summary)
-        .collect()
+/// Runs a list gives when no `limit` is asked for.
+pub const DEFAULT_LIMIT: usize = thymbra_core::index::DEFAULT_LIMIT;
+
+/// A `list_runs` request as the index takes it: `status` comma-separated,
+/// `limit` 0 for all, none for [`DEFAULT_LIMIT`].
+pub fn run_query(
+    procedure: Option<String>,
+    status: Option<&str>,
+    since: Option<Timestamp>,
+    before: Option<&str>,
+    limit: Option<usize>,
+) -> Result<RunQuery, String> {
+    let statuses = match status {
+        None => Vec::new(),
+        Some(list) => list
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| parse_status(s).ok_or_else(|| format!("unknown run status `{s}`")))
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(RunQuery {
+        procedure,
+        statuses,
+        since,
+        before: before.map(str::parse::<Cursor>).transpose()?,
+        limit: match limit {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(DEFAULT_LIMIT),
+        },
+    })
+}
+
+/// One page of the runs `q` asks for, newest first.
+pub fn runs(index: &RunIndex, q: &RunQuery) -> Result<RunPage, String> {
+    let page = index.list(q).map_err(|e| e.to_string())?;
+    let procedures = index.procedures().map_err(|e| e.to_string())?;
+    Ok(RunPage {
+        runs: page.runs.into_iter().map(run_summary).collect(),
+        total: page.total,
+        next: page.next.map(|c| c.to_string()),
+        procedures: procedures
+            .into_iter()
+            .map(|(id, title)| RunProcedure { id, title })
+            .collect(),
+    })
 }
 
 /// One run by its id or the start of it.
-pub fn run(ws: &Workspace, query: &str) -> Result<RunInfo, FindError> {
-    let scan = scan(ws, None);
-    let stored = views::find(&scan, query)?;
-    let detail = views::run_detail(stored);
+pub fn run(index: &RunIndex, query: &str) -> Result<RunInfo, FindError> {
+    let stored = index.read(query)?;
+    let detail = views::run_detail(&stored);
     let mut info = RunInfo {
         summary: run_summary(detail.view),
         steps: Vec::new(),
@@ -160,12 +213,12 @@ pub enum OutputError {
 /// the run's sidecar folder. `attempt: None`: the latest attempt, also while
 /// it runs. Human and `notify` steps have no output file.
 pub fn output(
-    ws: &Workspace,
+    index: &RunIndex,
     query: &str,
     step: &str,
     attempt: Option<u32>,
 ) -> Result<String, OutputError> {
-    let info = run(ws, query)?;
+    let info = run(index, query)?;
     // Only a step of the run: its id never leaves the sidecar folder.
     let s = info
         .steps
@@ -190,28 +243,22 @@ pub fn output(
 
 /// A run status by its name, e.g. `waiting`.
 pub fn parse_status(s: &str) -> Option<RunStatus> {
-    [
-        RunStatus::Pending,
-        RunStatus::Running,
-        RunStatus::Waiting,
-        RunStatus::Succeeded,
-        RunStatus::Failed,
-        RunStatus::Cancelled,
-        RunStatus::Skipped,
-    ]
-    .into_iter()
-    .find(|st| st.as_str() == s)
+    s.parse().ok()
 }
 
 /// The workspace's external plugins (ADR-014): each one's trust, what its
 /// manifest says, the procedures that name it and the steps that wait for
 /// it, for the UI's plugins page.
-pub fn plugins(ws: &Workspace, approvals: &ApprovalStore) -> Result<PluginList, WorkspaceError> {
+pub fn plugins(
+    ws: &Workspace,
+    index: &RunIndex,
+    approvals: &ApprovalStore,
+) -> Result<PluginList, WorkspaceError> {
     let trust = approvals.plugin_trust();
     let dir = ws.plugins_dir();
     let have = secret_names(approvals);
     let set = ws.load_procedures()?;
-    let waits = plugin_waits(ws);
+    let waits = plugin_waits(index);
     let plugins = ws
         .installed_plugins()
         .into_iter()
@@ -475,9 +522,10 @@ fn plugin_use(path: &Path, p: &Procedure, id: &str) -> Option<PluginUse> {
 
 /// The steps of open runs that wait for their plugin's trust, with the
 /// plugin's id, as the run's snapshot names it.
-fn plugin_waits(ws: &Workspace) -> Vec<(String, PluginWait)> {
+fn plugin_waits(index: &RunIndex) -> Vec<(String, PluginWait)> {
     let mut out = Vec::new();
-    for run in scan(ws, None).runs {
+    let open = index.open_runs().unwrap_or_default();
+    for run in open.iter().filter_map(|p| store::read(p).ok()) {
         let Ok((procedure, state)) = views::run_state(&run) else {
             continue;
         };
@@ -506,10 +554,6 @@ fn plugin_waits(ws: &Workspace) -> Vec<(String, PluginWait)> {
         }
     }
     out
-}
-
-fn scan(ws: &Workspace, procedure: Option<&str>) -> RunScan {
-    store::scan(&ws.runs_dir(), procedure)
 }
 
 fn procedure_info(v: ProcedureView) -> ProcedureInfo {
