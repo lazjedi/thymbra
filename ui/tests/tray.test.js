@@ -52,7 +52,7 @@ test("the tooltip counts, and a run that waits is not also running", () => {
     run("b", "waiting", { waiting: [wait("ask", "Ask"), wait("look", "Look")] }),
     run("c", "failed", { ended_at: "2026-12-18T10:05:00Z" }),
   ];
-  assert.equal(trayView(runs, seen).tooltip, "Thymbra: 1 run failed, 2 wait for you, 1 running");
+  assert.equal(trayView(runs, seen).tooltip, "Thymbra: 1 run failed, 2 steps wait for you, 1 run in progress");
 });
 
 test("the menu lists five waits, the longest first, with keys back to them", () => {

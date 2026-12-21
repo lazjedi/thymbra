@@ -72,11 +72,11 @@ fn render(s: &NotificationSettings, with_webhook: bool) -> String {
             None => "none".to_string(),
             Some(h) => {
                 let mut parts = vec![match &h.url_secret {
-                    Some(name) => format!("url from secret {name}"),
-                    None => "url in thymbra.toml".to_string(),
+                    Some(name) => format!("URL from the secret `{name}`"),
+                    None => "URL in thymbra.toml".to_string(),
                 }];
                 if let Some(name) = &h.secret {
-                    parts.push(format!("bearer token from secret {name}"));
+                    parts.push(format!("Bearer token from the secret `{name}`"));
                 }
                 parts.push(format!("events {}", list(&h.events)));
                 parts.join("; ")
@@ -182,7 +182,7 @@ mod tests {
             render(&s, true),
             "OS notifications: on\nOn: waiting, failed\n\
              Always: skipped occurrences, invalid files, notify steps\n\
-             Webhook (this workspace): url from secret slack_url; events waiting, failed\n"
+             Webhook (this workspace): URL from the secret `slack_url`; events waiting, failed\n"
         );
         s.os_notifications = false;
         s.notify_on.clear();

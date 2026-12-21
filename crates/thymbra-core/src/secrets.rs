@@ -91,7 +91,7 @@ pub struct Stored {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("`{0}` is not a secret name: use letters, digits, `_` and `-`, at most 64")]
+    #[error("`{0}` is not a secret name: use letters, digits, `_` and `-`, at most 64 characters")]
     Name(String),
     #[error("a secret's value cannot be empty")]
     Empty,

@@ -251,7 +251,9 @@ pub fn validate(ws: &Workspace, path: Option<&Path>) -> anyhow::Result<bool> {
     if errors == 0 && warnings == 0 {
         println!("{files} procedure {noun}: OK");
     } else {
-        println!("{files} procedure {noun}: {errors} error(s), {warnings} warning(s)");
+        let e = if errors == 1 { "error" } else { "errors" };
+        let w = if warnings == 1 { "warning" } else { "warnings" };
+        println!("{files} procedure {noun}: {errors} {e}, {warnings} {w}");
     }
     Ok(errors == 0)
 }

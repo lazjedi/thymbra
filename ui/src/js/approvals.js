@@ -33,7 +33,7 @@ export function revokeAsks(a, runs) {
 
 /**
  * The approval of procedure `id` while it is in use, for the procedure
- * page's "Approved … · Revoke…".
+ * page's "Approved … · Revoke".
  * @param {ApprovalList | null} list
  * @param {string | null} id
  * @returns {ProcedureApproval | null}
