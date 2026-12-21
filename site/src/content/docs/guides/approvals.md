@@ -116,7 +116,7 @@ thymbra approvals revoke morning-brief --plan summarize      # one stored plan
 - **Revoking a procedure approval** makes its next runs, scheduled ones too, wait for a new one. Its runs that are running or waiting now are cancelled: the command lists them and asks first (`--yes` does not ask). Its stored plans stay; forget them one by one.
 - **Forgetting a plan** makes the step's next plan ask you again. No run changes.
 
-In the app, **Approvals…** in the gear menu does the same, and an approved procedure's page has **Revoke…** next to when it was approved.
+In the app, **Approvals…** in the gear menu does the same, and an approved procedure's page has **Revoke** next to when it was approved.
 
 ## Who approved
 

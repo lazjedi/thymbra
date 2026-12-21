@@ -51,7 +51,7 @@ The run view shows the run's state, trigger, when it was due and how far it is, 
 The procedure view shows its file, schedule, next run and inputs, an outline of its steps, and its newest runs; with more than 20, **Show all N runs** opens them on the Runs page.
 
 - **Errors** are listed with their line, in a red banner that says the schedule is paused.
-- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**. An approved one says when it was approved, with **Revoke…**.
+- **Approve**: a procedure that needs approval shows its capabilities and what approving does not cover. A secret in them that is not set has **Set…**. An approved one says when it was approved, with **Revoke**.
 - **Run now**: with inputs, a dialog asks for them first.
 
 ### All runs
