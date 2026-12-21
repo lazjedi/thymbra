@@ -28,7 +28,7 @@ export const RUNS_SHOWN = 20;
  * @property {(run: string) => void} openRun
  * @property {() => void} showAll "Show all N runs": the Runs page, filtered to this procedure
  * @property {ProcedureApproval | null} approval its approval while it is in use (Approvals)
- * @property {(a: ProcedureApproval) => void} revoke "Revoke…"
+ * @property {(a: ProcedureApproval) => void} revoke "Revoke"
  * @property {(names: string[]) => string[]} unsetSecrets those of `names` that have no value
  * @property {(name: string) => void} setSecret
  */
@@ -109,7 +109,7 @@ function header(d) {
   );
 }
 
-/** "Approved Sun, Dec 14, 09:00 · Revoke…" (Approvals). @param {ProcedureData} d */
+/** "Approved Sun, Dec 14, 09:00 · Revoke" (Approvals). @param {ProcedureData} d */
 function approvedLine(d) {
   const a = d.approval;
   if (!a) return null;
@@ -118,7 +118,7 @@ function approvedLine(d) {
     { class: "approved-line" },
     icon("verified_user"),
     h("span", {}, a.approved_at ? t("approvals.approved_at", { time: formatTime(a.approved_at) }) : t("approvals.approved")),
-    h("button", { class: "btn text small", dataset: { key: "revoke" }, onclick: () => d.revoke(a) }, t("action.revoke_dots")),
+    h("button", { class: "btn text small", dataset: { key: "revoke" }, onclick: () => d.revoke(a) }, t("action.revoke")),
   );
 }
 

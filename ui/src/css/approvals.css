@@ -15,6 +15,6 @@
 .plan-head .l2 { display: block; margin-top: 2px; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
 .plan-row .card { margin: 0; }
 
-/* "Approved … · Revoke…" under a procedure's actions. */
+/* "Approved … · Revoke" under a procedure's actions. */
 .approved-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13px; color: var(--md-sys-color-on-surface-variant); }
 .approved-line > .icon { font-size: 18px; color: var(--tb-color-success); }

@@ -667,7 +667,7 @@ export class Shell {
     this.loadApprovals();
   }
 
-  /** `approvals --json`: for the page and the procedure page's "Approved … · Revoke…". */
+  /** `approvals --json`: for the page and the procedure page's "Approved … · Revoke". */
   async loadApprovals() {
     const ws = this.ws;
     try {

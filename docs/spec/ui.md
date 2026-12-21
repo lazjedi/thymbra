@@ -39,6 +39,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Fonts and icons.** Roboto Flex, Roboto Mono and Material Symbols Rounded, bundled with the app as a subset of the icons it uses. The app loads nothing from the network.
 - **Theme.** The theme follows the OS. A toggle in the top bar cycles system → light → dark; the app keeps the choice (*App settings*).
 - **Reduced motion.** With "reduce motion" on, only colors and icons change (ADR-010).
+- **Words.** Every string is in `locales/en.json`, in sentence case. A button or menu item that opens a dialog asking for something (a name, a value, a folder) ends with "…"; one whose dialog only asks to confirm does not ("Revoke", "Remove", "Cancel run"). The settings menu's items, which open pages, keep "…".
 - **No replayed animations.** A view drawn from the current state, for example a run opened later, starts without transitions (ADR-010).
 
 | State | Look |
@@ -56,7 +57,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state, the theme toggle and the settings menu (*App settings*).
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim. While it can scroll up or down, a blurred fog covers that edge of the list.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
-  - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure".
+  - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure…".
   - **Recent runs:** the 20 newest runs and every unfinished one, newest first. "All runs" next to the heading opens *Runs*.
 - **Run view.**
   - The wave of a filling bar flows back, from the bar's head to its start.
@@ -80,7 +81,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   The agent's own tools do not appear (ADR-018).
 - **Procedure view.** It shows:
   - the file path, schedule (words, the expression and `tz`), next run, "Run now" and "Open in editor";
-  - for an approved procedure, "Approved <time>" with "Revoke…", which asks as on *Approvals*;
+  - for an approved procedure, "Approved <time>" with "Revoke", which asks as on *Approvals*;
   - the validation errors, each with its line and message, in a red banner that says the schedule is paused; warnings of a valid file in a yellow one;
   - its inputs: name, type, and the default or "Required";
   - an outline of the steps with their executor and flags (`approval`, `when`, `secrets`, `on_failure: continue`, `choice`); a file without steps says how to write one;
@@ -96,7 +97,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
   > **No procedures yet**
   > A procedure is a Markdown file in `procedures/`. Write it in any Markdown editor, such as Obsidian or VS Code.
 
-  With three buttons: "New procedure", "Open procedures folder" and "How to write a procedure". The last opens the guide, *Writing procedures*, on the documentation site in the browser (<https://lazjedi.github.io/thymbra/guides/writing-procedures/>).
+  With three buttons: "New procedure…", "Open procedures folder" and "How to write a procedure". The last opens the guide, *Writing procedures*, on the documentation site in the browser (<https://lazjedi.github.io/thymbra/guides/writing-procedures/>).
 
 ### Schedule in words
 
@@ -155,7 +156,7 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 - **`PATH` on macOS and Linux.** An app started from the desktop does not get the terminal's `PATH`, so shell steps could miss programs. The app therefore runs the CLI, and so the daemon, with the `PATH` of the user's login shell: `$SHELL -l -c 'printf %s "$PATH"'`, read once, with the app's own `PATH` if that fails or takes more than 5 s.
 - **Lost connection.**
   - The live stream ends, fails, or sends nothing for 45 s; the daemon's keep-alive comes every 15 s.
-  - A "Reconnecting…" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
+  - A "Connection lost" bar appears, and the app tries again after 1, 2, 4, 8, then every 15 s.
   - If `daemon.json` is gone, or nothing answers at its address, the daemon stopped, and the app starts it once. A daemon that answers with an error (a wrong token) is not started again.
   - While it is not connected, the bar shows the error with "Retry now" and "Start daemon".
 - **Version.** If `version` in `daemon.json` differs from the app's, the bar says so ("The daemon is 0.2.0, this app is 0.3.0"), with "Restart daemon" (*Daemon page*). The app still connects.
@@ -172,7 +173,7 @@ Every wait except `needs_agent` is in *Needs you*. The buttons turn off while th
 
 ## New procedure
 
-1. "New procedure" asks for a name, for example "Weekly backup".
+1. "New procedure…" asks for a name, for example "Weekly backup".
 2. It suggests an `id`, here `weekly-backup`: the name's letters without accents, in lowercase, with `-` for the rest ("Günlük yedek" gives `gunluk-yedek`). The id follows the name until the user writes one of their own. It is checked as it is typed, with the CLI's rule and against the ids and file names of the procedures; "Create" stays off while the name is empty or the id cannot be used.
 3. The app runs `thymbra --workspace <folder> new <id> --title <name>`. The file is created from the guiding template (*Writing procedures*) with the name as its `# ` heading, and the daemon reloads its procedures. The CLI's refusal shows in the dialog.
 4. The app opens `procedures/<id>.md` with the OS's default app for `.md` (Tauri `opener`), and shows the new procedure.
@@ -232,7 +233,7 @@ A page in the main area, opened with "Secrets…" in the settings menu (*App set
   | Green | A run is running. A run that waits for a person counts as yellow. |
   | None | Nothing of the above. |
 
-  Red comes before yellow, yellow before green. The four icons are pre-drawn PNGs (`ui/src-tauri/icons/`, made by `tray.py`). The tooltip counts them, for example "Thymbra: 1 run failed, 2 wait for you, 1 running".
+  Red comes before yellow, yellow before green. The four icons are pre-drawn PNGs (`ui/src-tauri/icons/`, made by `tray.py`). The tooltip counts them, for example "Thymbra: 1 run failed, 2 steps wait for you, 1 run in progress".
 - **Who decides.** JavaScript has the runs, so it works out what the tray shows and gives it to the Rust side (`set_tray`), with the labels from `locales/en.json`, whenever that changes. It keeps doing so while the window is hidden.
 - **The menu.** "Open Thymbra", then up to five waiting steps, the longest wait first ("Confirm · Daily backup"; a click opens the step, or a procedure approval's procedure), then "Quit Thymbra (the daemon keeps running)". A left click on the icon opens the window on Windows and Linux; on macOS any click shows the menu, as menu bar items do, and the Dock icon also opens the window.
 - **Notifications.** The app sends no notifications; the daemon sends them, also when the app is closed (`docs/spec/interfaces.md`, *OS notifications*). Opening the app from a notification is not in v1.

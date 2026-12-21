@@ -83,7 +83,7 @@ enum Cmd {
         #[arg(long = "input", short = 'i', value_name = "NAME=VALUE", value_parser = parse_input)]
         inputs: Vec<(String, String)>,
     },
-    /// List the newest runs, oldest of them first
+    /// List runs: the newest 50, with the newest at the bottom
     Runs {
         #[arg(long, value_name = "ID")]
         procedure: Option<String>,
@@ -103,9 +103,11 @@ enum Cmd {
         /// A run id or the start of one
         run: String,
     },
-    /// Approve the plan or gate a step waits at
+    /// Approve what a step waits for: its plan, more calls, a gate, or one
+    /// attempt of an untrusted plugin
     Approve { run: String, step: String },
-    /// Reject the plan or gate a step waits at
+    /// Reject what a step waits for: its plan, more calls, a gate, or one
+    /// attempt of an untrusted plugin
     Reject { run: String, step: String },
     /// Approve a procedure's capabilities; its waiting runs continue
     ApproveProcedure { id: String },
@@ -190,7 +192,7 @@ enum PluginCmd {
     Add {
         /// A folder with a thymbra-plugin.toml
         path: PathBuf,
-        /// Trust it at once, without asking
+        /// Trust it right away, without asking
         #[arg(long, conflicts_with = "dry_run")]
         trust: bool,
         /// Check the folder and show what would be installed; copy nothing
@@ -272,7 +274,8 @@ enum DaemonCmd {
         /// Empty the log and remove its older file
         #[arg(long, conflicts_with_all = ["json", "keep"])]
         clear: bool,
-        /// Keep at most this many MB (1 to 100), and one older file of as much; for every workspace
+        /// The most MB the log may take (1 to 100); the previous file is kept
+        /// too. For every workspace
         #[arg(long, value_name = "MB", conflicts_with = "json")]
         keep: Option<u32>,
     },
@@ -615,8 +618,9 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
             let s = if done.runs == 1 { "" } else { "s" };
             println!("Rebuilt the run index: {} run{s}", done.runs);
             if done.unreadable > 0 {
+                let logs = if done.unreadable == 1 { "log" } else { "logs" };
                 println!(
-                    "{} run logs cannot be read; `thymbra daemon status` names them",
+                    "{} run {logs} cannot be read; `thymbra daemon status` names them",
                     done.unreadable
                 );
             }
