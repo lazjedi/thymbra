@@ -16,6 +16,8 @@
 .history .day + .day { margin-top: 8px; }
 .history .more { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; }
 .history .note-card { margin-top: 24px; }
+/* How long runs are kept, under the list: `runs.retention_days`. */
+.history .retention { margin: 28px 0 0; font-size: 13px; }
 .history .note-card .btn { margin-top: 6px; margin-left: -12px; }
 
 /* The filter menus: a tick for the chosen one; boxes for the statuses. */

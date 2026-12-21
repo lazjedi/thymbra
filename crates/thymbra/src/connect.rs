@@ -16,6 +16,10 @@ use crate::EXIT_LOCK_HELD;
 /// the lock.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a daemon this command started may go on opening the workspace
+/// after [`START_TIMEOUT`], while it runs and holds the lock: a first start
+/// builds the run index from every run log (`docs/spec/run-log.md`).
+const OPEN_LIMIT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(50);
 
 /// The daemon's output when started in the background.
@@ -58,8 +62,10 @@ pub async fn ensure(ws: &Workspace) -> anyhow::Result<Client> {
 /// commands do this at once, the lock lets one daemon win; the other exits
 /// with [`EXIT_LOCK_HELD`] and both commands connect to the winner.
 pub async fn start(ws: &Workspace) -> anyhow::Result<Client> {
-    let deadline = Instant::now() + START_TIMEOUT;
+    let begun = Instant::now();
+    let deadline = begun + START_TIMEOUT;
     let mut child: Option<Child> = None;
+    let mut noted = false;
     loop {
         if let Some(c) = any(ws).await? {
             return compatible(c);
@@ -78,11 +84,23 @@ pub async fn start(ws: &Workspace) -> anyhow::Result<Client> {
             child = Some(spawn(ws)?);
         }
         if Instant::now() > deadline {
-            bail!(
-                "the daemon did not answer within {} s; see {}",
-                START_TIMEOUT.as_secs(),
-                ws.state_dir().join(DAEMON_LOG).display()
-            );
+            // The daemon this command started still runs (it would have
+            // exited above) and holds the lock: it is opening the workspace.
+            let opening =
+                child.is_some() && ws.is_locked() && begun.elapsed() < START_TIMEOUT + OPEN_LIMIT;
+            if !opening {
+                bail!(
+                    "the daemon did not answer within {} s; see {}",
+                    begun.elapsed().as_secs(),
+                    ws.state_dir().join(DAEMON_LOG).display()
+                );
+            }
+            if !noted {
+                eprintln!(
+                    "The daemon is still starting; a first start reads every run log, which takes a while with many runs"
+                );
+                noted = true;
+            }
         }
         tokio::time::sleep(POLL).await;
     }

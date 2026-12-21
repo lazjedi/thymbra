@@ -19,6 +19,7 @@ pub mod condition;
 pub mod diagnostics;
 pub mod duration;
 pub mod engine;
+pub mod index;
 pub mod interp;
 pub mod mask;
 pub mod plugins;

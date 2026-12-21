@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 use thymbra_core::procedure::{Executor, Procedure};
 use thymbra_core::run::Plan;
-use thymbra_faces::protocol::{DaemonStatus, ProcedureInfo, RunInfo, RunSummary, StepInfo};
+use thymbra_faces::protocol::{DaemonStatus, ProcedureInfo, RunInfo, RunPage, StepInfo};
 
 /// Times are shown in UTC, to the second, as in the run logs.
 pub fn time(t: Timestamp) -> String {
@@ -70,12 +70,16 @@ pub fn procedures(list: &[ProcedureInfo]) -> String {
     out
 }
 
-pub fn runs(list: &[RunSummary]) -> String {
-    if list.is_empty() {
+/// A page of runs, newest at the bottom, and how many older ones it leaves
+/// out.
+pub fn runs(page: &RunPage) -> String {
+    if page.runs.is_empty() {
         return "No runs\n".into();
     }
-    let rows: Vec<Vec<String>> = list
+    let rows: Vec<Vec<String>> = page
+        .runs
         .iter()
+        .rev()
         .map(|r| {
             vec![
                 r.run_id.to_string(),
@@ -86,10 +90,19 @@ pub fn runs(list: &[RunSummary]) -> String {
             ]
         })
         .collect();
-    table(
+    let mut out = table(
         &["RUN", "PROCEDURE", "STATUS", "TRIGGER", "SCHEDULED FOR"],
         &rows,
-    )
+    );
+    let older = page.total.saturating_sub(page.runs.len());
+    if older > 0 {
+        let s = if older == 1 { "" } else { "s" };
+        out.push_str(&format!(
+            "{older} older run{s} not shown: -n {} or --all\n",
+            page.total
+        ));
+    }
+    out
 }
 
 /// `path` relative to `root` if it is inside it.

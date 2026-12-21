@@ -122,12 +122,19 @@ export class Daemon {
   }
 
   /**
-   * @param {{procedure?: string, status?: RunStatus}} [filter]
-   * @returns {Promise<RunSummary[]>}
+   * One page of runs, newest first. `limit` 0: all of them.
+   * @param {import("./runlist.js").RunQuery & { before?: string, limit?: number }} [q]
+   * @returns {Promise<RunPage>}
    */
-  runs(filter = {}) {
-    const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v !== undefined)).toString();
-    return this.get(q ? `/runs?${q}` : "/runs");
+  runs(q = {}) {
+    const params = new URLSearchParams();
+    if (q.procedure !== undefined) params.set("procedure", q.procedure);
+    if (q.statuses?.length) params.set("status", q.statuses.join(","));
+    if (q.since !== undefined) params.set("since", q.since);
+    if (q.before !== undefined) params.set("before", q.before);
+    if (q.limit !== undefined) params.set("limit", String(q.limit));
+    const s = params.toString();
+    return this.get(s ? `/runs?${s}` : "/runs");
   }
 
   /**

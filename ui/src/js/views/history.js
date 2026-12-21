@@ -2,11 +2,12 @@
 // The Runs page (docs/spec/ui.md, Runs): every run of the workspace, newest
 // first, by day, with filters for the procedure, the status and the time.
 // "All runs" in the sidebar opens it, and "Show all N runs" on a procedure
-// page, filtered to that procedure. It reads the list the app already has
-// from `GET /runs`, so it follows the runs live. It is drawn again whenever
-// its data changes, and the focused control keeps its focus.
+// page, filtered to that procedure. The daemon filters the runs and gives
+// them a page at a time (`GET /runs`); the list follows the runs' events
+// (`js/runlist.js`). It is drawn again whenever its data changes, and the
+// focused control keeps its focus.
 
-import { PAGE, RANGES, STATUSES, byDay, daysBefore, filterRuns, isClear, procedureChoices, withStatus } from "../history.js";
+import { PAGE, RANGES, STATUSES, byDay, daysBefore, isClear, procedureChoices, withStatus } from "../history.js";
 import { h, icon } from "../dom.js";
 import { formatClock, formatDay, t, tn } from "../i18n.js";
 import { made } from "../runs.js";
@@ -16,13 +17,16 @@ import { runButton } from "./sidebar.js";
 
 /**
  * @typedef {object} HistoryData
- * @property {RunSummary[] | null} runs `null` until the daemon answers
+ * @property {RunSummary[] | null} runs the runs the filters keep, read so far, newest first; `null` until the daemon answers
+ * @property {number} total how many runs the filters keep
+ * @property {boolean} more there are more than `runs`
  * @property {ProcedureInfo[]} procedures for the procedure filter's names
+ * @property {RunProcedure[]} withRuns every procedure that has runs, also one that is gone
+ * @property {number | null} retentionDays `runs.retention_days`; `null`: not known
  * @property {import("../history.js").HistoryFilter} filter
- * @property {number} shown how many rows show
  * @property {number} now
  * @property {(f: import("../history.js").HistoryFilter) => void} setFilter
- * @property {() => void} more "Show more"
+ * @property {() => void} showMore "Show more"
  * @property {(run: string) => void} openRun
  */
 
@@ -36,7 +40,7 @@ export function paintHistory(root, d) {
     document.activeElement instanceof HTMLElement && root.contains(document.activeElement)
       ? document.activeElement.dataset.key
       : undefined;
-  const kept = d.runs ? filterRuns(d.runs, d.filter, d.now) : null;
+  const kept = d.runs;
   root.replaceChildren(
     h(
       "div",
@@ -47,9 +51,10 @@ export function paintHistory(root, d) {
         h("div", { class: "crumb" }, icon("history"), h("span", {}, t("history.crumb"))),
         h("h1", {}, t("history.title")),
         filters(d),
-        kept ? h("p", { class: "muted total" }, tn("history.count", kept.length)) : null,
+        kept ? h("p", { class: "muted total" }, tn("history.count", d.total)) : null,
       ),
       kept === null ? h("p", { class: "muted" }, t("procedures.loading")) : body(kept, d),
+      retention(d.retentionDays),
     ),
   );
   if (focused) {
@@ -61,7 +66,7 @@ export function paintHistory(root, d) {
 /** The three filter buttons, each with its menu. @param {HistoryData} d */
 function filters(d) {
   const f = d.filter;
-  const choices = procedureChoices(d.procedures, d.runs ?? []);
+  const choices = procedureChoices(d.procedures, d.withRuns);
   const procName = f.procedure === null ? t("history.any_procedure") : (choices.find((c) => c.id === f.procedure)?.name ?? f.procedure);
   const statusName =
     f.statuses.length === 0
@@ -221,7 +226,7 @@ function body(kept, d) {
       h(
         "div",
         {},
-        h("p", {}, t(d.runs?.length ? "history.none_kept" : "history.none")),
+        h("p", {}, t(d.withRuns.length ? "history.none_kept" : "history.none")),
         isClear(d.filter)
           ? null
           : h(
@@ -236,9 +241,8 @@ function body(kept, d) {
       ),
     );
   }
-  const shown = kept.slice(0, d.shown);
   return [
-    byDay(shown).map(({ day, runs }) =>
+    byDay(kept).map(({ day, runs }) =>
       h(
         "section",
         { class: "day" },
@@ -256,19 +260,33 @@ function body(kept, d) {
         ),
       ),
     ),
-    kept.length > shown.length
+    d.more
       ? h(
           "div",
           { class: "more" },
           h(
             "button",
-            { class: "btn tonal", dataset: { key: "more" }, onclick: d.more },
-            tn("history.more", Math.min(kept.length - shown.length, PAGE)),
+            { class: "btn tonal", dataset: { key: "more" }, onclick: d.showMore },
+            tn("history.more", Math.max(1, Math.min(d.total - kept.length, PAGE))),
           ),
-          h("span", { class: "muted" }, t("history.shown", { shown: String(shown.length), all: String(kept.length) })),
+          h("span", { class: "muted" }, t("history.shown", { shown: String(kept.length), all: String(d.total) })),
         )
       : null,
   ];
+}
+
+/**
+ * How long runs are kept: `runs.retention_days` in `thymbra.toml`, which
+ * the app does not change (ADR-010).
+ * @param {number | null} days
+ */
+function retention(days) {
+  if (days === null) return null;
+  return h(
+    "p",
+    { class: "muted retention" },
+    days === 0 ? t("history.retention_off") : tn("history.retention", days),
+  );
 }
 
 /** "Today", "Yesterday" or the date. @param {number} day @param {number} now */

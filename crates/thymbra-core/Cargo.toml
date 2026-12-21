@@ -24,6 +24,10 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 # certificate store; the OS's proxy settings apply.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
 rmcp = { version = "3.14.0", default-features = false, features = ["client", "transport-async-rw"] }
+# The run index in `.thymbra/index.sqlite` (ADR-006): a cache of the run
+# logs, rebuilt from them. SQLite is compiled in, the same on every OS;
+# `backup` copies the file into memory for a CLI without a daemon.
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

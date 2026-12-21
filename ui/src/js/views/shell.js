@@ -43,10 +43,14 @@ import { LogState, MORE_LINES, POLL_MS } from "../daemonlog.js";
 import { paintApprovals } from "./approvals.js";
 import { closeMenu, popup } from "./menu.js";
 import { paintHistory } from "./history.js";
-import { PAGE, startFilter } from "../history.js";
-import { paintProcedure } from "./procedure.js";
+import { PAGE, fits, queryOf, startFilter } from "../history.js";
+import { OPEN_STATUSES, RunList, windowOf } from "../runlist.js";
+import { RUNS_SHOWN, paintProcedure } from "./procedure.js";
 import { RunView } from "./run.js";
 import { paintSidebar, watchFog } from "./sidebar.js";
+
+/** The newest runs the sidebar and the tray follow, besides every open one. */
+const RECENT = 50;
 
 /** No bytes at all, keep-alive comments included, for this long: the stream is dead. */
 const SILENCE_MS = 45_000;
@@ -87,8 +91,12 @@ export class Shell {
     this.daemon = null;
     /** @type {ProcedureInfo[] | null} `null` until the first answer */
     this.procedures = null;
-    /** @type {RunSummary[] | null} `null` until the first answer */
+    /** @type {RunSummary[] | null} the newest runs and every open one, for the sidebar and the tray; `null` until the first answer */
     this.runs = null;
+    /** the selected procedure's newest runs */
+    this.procRuns = this.newRunList("procedure");
+    /** the Runs page's runs, as its filters keep them */
+    this.history = this.newRunList("history");
     /** @type {import("./sidebar.js").Selection | null} */
     this.selected = null;
     /** @type {RunView | null} the selected run's view */
@@ -156,8 +164,6 @@ export class Shell {
     this.approvalsError = null;
     /** @type {import("../history.js").HistoryFilter} the Runs page's filters, kept while the workspace is open */
     this.historyFilter = startFilter();
-    /** how many rows the Runs page shows */
-    this.historyShown = PAGE;
     /** where the Runs page was scrolled to when a run opened from it */
     this.historyScroll = 0;
     /** the run on screen was opened from the Runs page: it has "← Runs" */
@@ -236,7 +242,8 @@ export class Shell {
     this.approvalList = null;
     this.approvalsError = null;
     this.historyFilter = startFilter();
-    this.historyShown = PAGE;
+    this.procRuns = this.newRunList("procedure");
+    this.history = this.newRunList("history");
     this.historyScroll = 0;
     this.fromHistory = false;
     this.logs.clear();
@@ -350,6 +357,12 @@ export class Shell {
       case "progress":
         this.onProgress(d);
         break;
+      case "runs":
+        // Runs deleted by `runs.retention_days`, or the index rebuilt.
+        this.loadRuns();
+        this.procRuns.reload();
+        this.history.reload();
+        break;
       case "lagged":
         this.loadAll();
         break;
@@ -360,6 +373,8 @@ export class Shell {
   loadAll() {
     this.loadProcedures();
     this.loadRuns();
+    this.procRuns.reload();
+    this.history.reload();
     if (this.selected?.kind === "plugins") this.loadPlugins();
     this.loadSecrets();
     if (this.selected?.kind === "notifications") this.loadNotifications();
@@ -375,9 +390,12 @@ export class Shell {
     const daemon = this.daemon;
     if (!daemon || this.view.state !== "connected") return;
     try {
-      const runs = await daemon.runs();
+      const [recent, open] = await Promise.all([
+        daemon.runs({ limit: RECENT }),
+        daemon.runs({ statuses: OPEN_STATUSES, limit: 0 }),
+      ]);
       if (daemon !== this.daemon) return;
-      this.runs = runs;
+      this.runs = windowOf(recent.runs, open.runs);
       this.paintSidebar();
       if (this.selected?.kind === "procedure" || this.selected?.kind === "history") this.paintDetail();
     } catch {
@@ -392,7 +410,10 @@ export class Shell {
    */
   gotRun(daemon, run) {
     if (daemon !== this.daemon) return;
-    this.runs = upsert(this.runs ?? [], summaryOf(run));
+    const summary = summaryOf(run);
+    this.runs = upsert(this.runs ?? [], summary);
+    this.procRuns.update(summary, (r) => r.procedure_id === this.procRuns.query?.procedure);
+    this.history.update(summary, (r) => fits(r, this.historyFilter, Date.now()));
     this.paintSidebar();
     if (this.selected?.kind === "procedure" || this.selected?.kind === "history") this.paintDetail();
     if (this.selected?.kind !== "run" || this.selected.id !== run.run_id || !this.runView) return;
@@ -447,9 +468,30 @@ export class Shell {
     if (!(this.selected?.kind === "procedure" && this.selected.path === path)) this.detail = null;
     this.selected = { kind: "procedure", path };
     this.runView = null;
+    this.followProcedureRuns();
     this.paintSidebar();
     this.paintDetail();
     this.readDetail();
+  }
+
+  /** The selected procedure's runs, read when another procedure is selected. */
+  followProcedureRuns() {
+    const id = this.selectedProcedure()?.id;
+    if (id) this.procRuns.set({ procedure: id }, RUNS_SHOWN);
+  }
+
+  /**
+   * A list of runs read from the daemon a page at a time; its page is drawn
+   * again when an answer comes and it is on screen.
+   * @param {"procedure" | "history"} kind
+   */
+  newRunList(kind) {
+    return new RunList(
+      (q) => (this.daemon ? this.daemon.runs(q) : Promise.reject(new Error("no daemon"))),
+      () => {
+        if (this.selected?.kind === kind) this.paintDetail();
+      },
+    );
   }
 
   /**
@@ -605,7 +647,7 @@ export class Shell {
     this.drawer(false);
     if (o.procedure !== undefined) this.historyFilter = { procedure: o.procedure, statuses: [], range: "all" };
     if (!o.back) {
-      this.historyShown = PAGE;
+      this.history.set(queryOf(this.historyFilter, Date.now()), PAGE);
       this.historyScroll = 0;
     }
     this.selected = { kind: "history" };
@@ -1030,6 +1072,7 @@ export class Shell {
       const list = await daemon.procedures();
       if (daemon !== this.daemon) return;
       this.procedures = list;
+      this.followProcedureRuns();
       const made = this.created && list.find((p) => p.path === this.created);
       if (made) {
         this.created = null;
@@ -1407,7 +1450,8 @@ export class Shell {
       info: p,
       // An answer for an earlier version of the list's entry still fits: same file.
       detail: this.detail?.path === p.path ? this.detail : null,
-      runs: this.runs,
+      runs: this.procRuns.query?.procedure === p.id ? this.procRuns.runs : null,
+      total: this.procRuns.total,
       starting: this.starting,
       approving: this.approving,
       openEditor: () => rust.openPath(p.path).catch((e) => snack(messageOf(e))),
@@ -1507,21 +1551,22 @@ export class Shell {
 
   /** @param {HTMLElement} detail */
   paintHistory(detail) {
+    const h = this.history;
     paintHistory(detail, {
-      runs: this.runs,
+      runs: h.runs,
+      total: h.total,
+      more: h.next !== null,
       procedures: this.procedures ?? [],
+      withRuns: h.procedures,
+      retentionDays: this.view.state === "connected" ? (this.view.status.retention_days ?? null) : null,
       filter: this.historyFilter,
-      shown: this.historyShown,
       now: Date.now(),
       setFilter: (f) => {
         this.historyFilter = f;
-        this.historyShown = PAGE;
+        h.set(queryOf(f, Date.now()), PAGE);
         this.paintDetail();
       },
-      more: () => {
-        this.historyShown += PAGE;
-        this.paintDetail();
-      },
+      showMore: () => h.more(PAGE),
       openRun: (run) => this.openRun(run, null),
     });
   }

@@ -36,7 +36,7 @@ use thymbra_faces::http;
 use thymbra_faces::logfile;
 use thymbra_faces::mcp;
 use thymbra_faces::protocol::{
-    Call, DaemonStatus, ProcedureInfo, RunInfo, RunSummary, Started, VERSION,
+    Call, DaemonStatus, ProcedureInfo, Reindexed, RunInfo, RunPage, Started, VERSION,
 };
 use thymbra_faces::read;
 
@@ -83,12 +83,20 @@ enum Cmd {
         #[arg(long = "input", short = 'i', value_name = "NAME=VALUE", value_parser = parse_input)]
         inputs: Vec<(String, String)>,
     },
-    /// List runs, oldest first
+    /// List the newest runs, oldest of them first
     Runs {
         #[arg(long, value_name = "ID")]
         procedure: Option<String>,
-        #[arg(long, value_parser = ["pending", "running", "waiting", "succeeded", "failed", "cancelled", "skipped"])]
+        /// pending, running, waiting, succeeded, failed, cancelled or skipped;
+        /// several comma-separated
+        #[arg(long, value_name = "STATUS")]
         status: Option<String>,
+        /// How many of the newest runs to show
+        #[arg(short = 'n', long, default_value_t = read::DEFAULT_LIMIT)]
+        limit: usize,
+        /// Show every run
+        #[arg(long, conflicts_with = "limit")]
+        all: bool,
     },
     /// Show a run's steps, outputs and events
     Show {
@@ -248,6 +256,8 @@ enum DaemonCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Build the run index (.thymbra/index.sqlite) again from the run logs
+    Reindex,
     /// Show the daemon's log (.thymbra/daemon.log), empty it, or set how much is kept
     Log {
         /// How many of the last lines to show
@@ -376,25 +386,46 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::List => {
             let list: Vec<ProcedureInfo> = match connect::existing(&ws).await? {
                 Some(mut c) => c.call(Call::ListProcedures).await?,
-                None => read::procedures(&ws, &approvals(&ws)?, Timestamp::now())?,
+                None => read::procedures(
+                    &ws,
+                    &read::local_index(&ws),
+                    &approvals(&ws)?,
+                    Timestamp::now(),
+                )?,
             };
             print!("{}", render::procedures(&list));
             warn_if_not_running(&ws).await;
         }
-        Cmd::Runs { procedure, status } => {
-            let list: Vec<RunSummary> = match connect::existing(&ws).await? {
-                Some(mut c) => c.call(Call::ListRuns { procedure, status }).await?,
+        Cmd::Runs {
+            procedure,
+            status,
+            limit,
+            all,
+        } => {
+            let limit = if all { 0 } else { limit };
+            let page: RunPage = match connect::existing(&ws).await? {
+                Some(mut c) => {
+                    c.call(Call::ListRuns {
+                        procedure,
+                        status,
+                        since: None,
+                        before: None,
+                        limit: Some(limit),
+                    })
+                    .await?
+                }
                 None => {
-                    let status = status.as_deref().and_then(read::parse_status);
-                    read::runs(&ws, procedure.as_deref(), status)
+                    let q = read::run_query(procedure, status.as_deref(), None, None, Some(limit))
+                        .map_err(anyhow::Error::msg)?;
+                    read::runs(&read::local_index(&ws), &q).map_err(anyhow::Error::msg)?
                 }
             };
-            print!("{}", render::runs(&list));
+            print!("{}", render::runs(&page));
         }
         Cmd::Show { run } => {
             let info: RunInfo = match connect::existing(&ws).await? {
                 Some(mut c) => c.call(Call::GetRun { run }).await?,
-                None => read::run(&ws, &run)?,
+                None => read::run(&read::local_index(&ws), &run)?,
             };
             print!("{}", render::run(&info, ws.root()));
         }
@@ -578,6 +609,18 @@ async fn daemon_command(ws: Workspace, action: DaemonCmd) -> anyhow::Result<Exit
         DaemonCmd::Run => return run_daemon(ws).await,
         DaemonCmd::Install { dry_run } => print!("{}", install::install(&ws, dry_run)?),
         DaemonCmd::Uninstall { dry_run } => print!("{}", install::uninstall(&ws, dry_run)?),
+        DaemonCmd::Reindex => {
+            let mut c = connect::ensure(&ws).await?;
+            let done: Reindexed = c.call(Call::Reindex).await?;
+            let s = if done.runs == 1 { "" } else { "s" };
+            println!("Rebuilt the run index: {} run{s}", done.runs);
+            if done.unreadable > 0 {
+                println!(
+                    "{} run logs cannot be read; `thymbra daemon status` names them",
+                    done.unreadable
+                );
+            }
+        }
         DaemonCmd::Log {
             lines,
             json,

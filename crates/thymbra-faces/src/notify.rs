@@ -87,6 +87,7 @@ impl Notifications {
             }
             EngineEvent::Invalid { path, id, error } => (None, invalid(path, id.as_deref(), error)),
             EngineEvent::Appended { .. }
+            | EngineEvent::RunsChanged { .. }
             | EngineEvent::Problem(_)
             | EngineEvent::Progress { .. }
             | EngineEvent::ProceduresChanged => return None,

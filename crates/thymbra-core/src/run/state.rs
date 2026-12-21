@@ -27,6 +27,17 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    /// Every status, in the order the lists and filters use.
+    pub const ALL: [RunStatus; 7] = [
+        RunStatus::Pending,
+        RunStatus::Running,
+        RunStatus::Waiting,
+        RunStatus::Succeeded,
+        RunStatus::Failed,
+        RunStatus::Cancelled,
+        RunStatus::Skipped,
+    ];
+
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -44,6 +55,17 @@ impl RunStatus {
             RunStatus::Cancelled => "cancelled",
             RunStatus::Skipped => "skipped",
         }
+    }
+}
+
+impl std::str::FromStr for RunStatus {
+    type Err = ();
+    /// A status by its name, such as `waiting`.
+    fn from_str(s: &str) -> Result<RunStatus, ()> {
+        RunStatus::ALL
+            .into_iter()
+            .find(|st| st.as_str() == s)
+            .ok_or(())
     }
 }
 

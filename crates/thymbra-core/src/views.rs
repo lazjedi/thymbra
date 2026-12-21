@@ -1,14 +1,17 @@
-//! What `list`, `runs` and `show` print, computed from the files alone. The
-//! CLI uses these without a daemon (ADR-017: read-only, no lock, no writes);
-//! the daemon answers the same requests with the same functions.
+//! What `list`, `runs` and `show` print, computed from the run logs and the
+//! run index. The CLI uses these without a daemon (ADR-017: read-only, no
+//! lock, no writes); the daemon answers the same requests with the same
+//! functions.
 
 use std::path::PathBuf;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::approvals::ApprovalStore;
 use crate::diagnostics::Diagnostic;
+use crate::index::RunIndex;
 use crate::procedure::Procedure;
 use crate::run::{RunState, RunStatus, StepStatus, parse_snapshot};
 use crate::runlog::store::{RunScan, StoredRun};
@@ -16,7 +19,7 @@ use crate::runlog::{
     ApprovalSubject, EventRecord, PROCEDURE_SNAPSHOT, Trigger, WaitReason, parse_file_name,
     sidecar_dir,
 };
-use crate::scheduler::{ProcedureSchedule, RunInfo};
+use crate::scheduler::ProcedureSchedule;
 use crate::workspace::ProcedureSet;
 
 /// A procedure as `list` shows it.
@@ -54,10 +57,11 @@ pub struct ProcedureView {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Every procedure file with its state and next scheduled run.
+/// Every procedure file with its state and next scheduled run, judging by
+/// the runs in `index`.
 pub fn procedures(
     set: &ProcedureSet,
-    runs: &RunScan,
+    index: &RunIndex,
     approvals: &ApprovalStore,
     now: Timestamp,
 ) -> Vec<ProcedureView> {
@@ -77,7 +81,7 @@ pub fn procedures(
                 state,
                 schedule: p.and_then(|p| p.schedule.as_ref()).map(ToString::to_string),
                 tz: p.and_then(|p| p.tz.clone()),
-                next_run: p.and_then(|p| next_run(p, runs, now)),
+                next_run: p.and_then(|p| next_run(p, index, now)),
                 diagnostics: e.parsed.diagnostics.clone(),
             }
         })
@@ -85,13 +89,8 @@ pub fn procedures(
 }
 
 /// When the scheduler would next start a run of `p`, judging by its logs.
-fn next_run(p: &Procedure, runs: &RunScan, now: Timestamp) -> Option<Timestamp> {
-    let infos: Vec<RunInfo> = runs
-        .runs
-        .iter()
-        .filter(|r| r.log.header.procedure_id == p.id)
-        .map(|r| RunInfo::from_log(&r.log))
-        .collect();
+fn next_run(p: &Procedure, index: &RunIndex, now: Timestamp) -> Option<Timestamp> {
+    let infos = index.infos(&p.id).unwrap_or_default();
     ProcedureSchedule::new(p, &infos, now)?.next_wake()
 }
 
@@ -119,7 +118,7 @@ pub struct RunView {
 }
 
 /// Something in a run that waits for a person (the UI's *Needs you*).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     /// `None`: the run waits for its procedure's approval.
     pub step: Option<String>,

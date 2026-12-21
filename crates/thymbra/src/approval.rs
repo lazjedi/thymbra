@@ -83,8 +83,19 @@ pub async fn revoke(
     yes: bool,
 ) -> anyhow::Result<()> {
     if plan.is_none() {
-        let open: Vec<_> = read::runs(ws, Some(procedure), None)
+        let q = read::run_query(
+            Some(procedure.into()),
+            Some("pending,running,waiting"),
+            None,
+            None,
+            Some(0),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let open: Vec<_> = read::runs(&read::local_index(ws), &q)
+            .map_err(anyhow::Error::msg)?
+            .runs
             .into_iter()
+            .rev()
             .filter(cancelled_by_revoking)
             .collect();
         if !open.is_empty() && !yes {
