@@ -39,7 +39,9 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 - **Fonts and icons.** Roboto Flex, Roboto Mono and Material Symbols Rounded, bundled with the app as a subset of the icons it uses. The app loads nothing from the network.
 - **Theme.** The theme follows the OS. A toggle in the top bar cycles system → light → dark; the app keeps the choice (*App settings*).
 - **Reduced motion.** With "reduce motion" on, only colors and icons change (ADR-010).
-- **Words.** Every string is in `locales/en.json`, in sentence case. A button or menu item that opens a dialog asking for something (a name, a value, a folder) ends with "…"; one whose dialog only asks to confirm does not ("Revoke", "Remove", "Cancel run"). The settings menu's items, which open pages, keep "…".
+- **Words.** Every string is in `locales/en.json`, in sentence case. A button or menu item that opens a dialog asking for something (a name, a value, a folder) ends with "…"; one whose dialog only asks to confirm does not ("Revoke", "Remove", "Cancel run"). The settings menu's items, which open pages, keep "…"; "Feedback", which opens the browser, has an "opens elsewhere" icon instead.
+- **Contrast.** Text has a contrast of at least 4.5:1 in both themes, also in faded rows. Disabled controls may have less.
+- **Scrollbars.** Thin, in the theme's color, without a track or arrows, and shown only while the pointer is over the part that scrolls. They stop before round corners.
 - **No replayed animations.** A view drawn from the current state, for example a run opened later, starts without transitions (ADR-010).
 
 | State | Look |
@@ -55,6 +57,7 @@ Status: Draft for implementation. Decisions: ADR-010 (scope, live monitor), ADR-
 ## Window
 
 - **Top bar.** The workspace chip shows the name and path. Its menu lists recent workspaces and "Open folder…". The bar also has the daemon state, the theme toggle and the settings menu (*App settings*).
+- **Narrow windows.** The smallest window is 400 × 500. Nothing makes a page scroll sideways; only output boxes scroll inside themselves. Texts that explain a row wrap instead of ending in "…", and a step's condition goes under its executor.
 - **Sidebar.** Three parts; below 760 px wide the sidebar is a drawer with a scrim. While it can scroll up or down, a blurred fog covers that edge of the list.
   - **Needs you:** every step that waits for a person, in every open run, as a yellow card: the runs' `waiting` from `GET /runs`, the longest wait first. A card names the step, its procedure, when the run started and what it waits for. A click opens the run at that step; a procedure approval opens the procedure.
   - **Procedures:** title and schedule in words (*Schedule in words*), with the next run in the item's tooltip; an invalid one shows its error count and "schedule paused". A "+" next to the heading is "New procedure…".
@@ -296,6 +299,16 @@ A page in the main area, opened with "Approvals…" in the settings menu (*App s
 - **Taking back.** "Revoke" asks first: the procedure's next runs, scheduled ones too, wait until it is approved again; the runs it cancels (running or waiting under it), listed with their time and status, in the error color; and, when it has stored plans, that they stay. Then `approvals revoke <procedure> --yes`, the danger button. "Forget" on a plan in use asks first that the step's next plan asks a person again and that no run changes; then `approvals revoke <procedure> --plan <step>`. "Forget" on an entry not in use, which cancels nothing, does not ask. A refusal shows in the dialog or in a snackbar.
 - An empty page says that approving a procedure or a plan with `plan_approval: once` lists it here.
 
+## About
+
+A page in the main area, opened with "About…" in the settings menu (*App settings*).
+
+- **Facts:** the app's version, the daemon's version ("Not connected" without one), and the operating system with its version and the app's architecture, such as `Windows 11 (10.0.26200) · x64`.
+- **"Copy details"** copies the facts as text, for a bug report. They hold no path and no name.
+- **Links,** opened in the browser: the documentation site, the source code, "Send feedback" (the repository's issues, as "Feedback" in the settings menu) and the license.
+
+JavaScript names a link; the Rust side knows its URL (`open_link`), so the page cannot open any other address.
+
 ## App settings
 
 The app keeps its own settings in `ui.toml` in the user config folder (`docs/spec/workspace.md`):
@@ -309,7 +322,7 @@ tray_hint_shown = true
 
 An invalid file is replaced by the defaults, and a bar says so.
 
-The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets*, "Notifications…" opens *Notifications*, "Approvals…" opens *Approvals* and "Daemon…" opens *Daemon page*. `theme` has its own toggle in the top bar.
+The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running in the tray", a switch. On a desktop without a tray it is off and greyed out. Under it, "Plugins…" opens *Plugins*, "Secrets…" opens *Secrets*, "Notifications…" opens *Notifications*, "Approvals…" opens *Approvals* and "Daemon…" opens *Daemon page*. Under those, "About…" opens *About* and "Feedback" opens the repository's issues in the browser. `theme` has its own toggle in the top bar.
 
 ## Security
 
@@ -322,7 +335,7 @@ The settings menu in the top bar (a gear) changes `close_to_tray`: "Keep running
 ## Tests
 
 - `tsc --noEmit` for the types.
-- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off; the Runs page's filters, its days and its procedure choices; the Approvals page's runs that revoking cancels and which entries ask first; the daemon log's lines (their time, new lines after a cursor, a reset), its limits and its sizes. A test also checks that every string the code names is in `en.json`.
+- `node --test` for the modules without DOM: the event-stream parser, the reconnect loop, strings and plurals, springs; from step 9d the reading of runs after events (one request per run at a time), *Recent runs* and *Needs you*, overall progress, how steps of an ended run look, the output's file and live lines, and (9d-2) the wait table, the schedule in words and the "Run now" form; from step 9e id suggestion; then the plugins page's badges, which cards start open, what a manifest does not pass on and what removing does; the secrets page's name check, the names without a value and the steps that fail without a secret; the notifications page's list of run changes; the Daemon page's state and the scheduled procedures it names before "Start at login" goes off; the Runs page's filters, its days and its procedure choices; the Approvals page's runs that revoking cancels and which entries ask first; the daemon log's lines (their time, new lines after a cursor, a reset), its limits and its sizes; the text the About page copies. A test also checks that every string the code names is in `en.json`.
 - `cargo test` and `cargo clippy` for `ui/src-tauri/`.
 - CI runs the UI job on all five platforms (ADR-016). Node is used there for `tsc` and the tests only; the app itself needs no Node to build.
 - By hand on each OS: the tray, closing to the tray, starting the daemon, the `PATH` of a daemon started from the desktop, opening a file in the default editor, "Start at login" (the entry made and removed, the daemon started at the next login).

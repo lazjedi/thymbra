@@ -119,9 +119,15 @@ The switches run `thymbra notifications`, so a terminal gives the same result ([
 - **Start the daemon at login** registers the daemon to start when you log in, so scheduled procedures run without the app. Turning it off asks first if procedures run on a schedule. Neither starts nor stops the daemon now. It is `thymbra daemon install` and `uninstall` ([Starting at login](/thymbra/reference/cli/#starting-at-login)).
 - **Log** shows the daemon's [log](/thymbra/reference/cli/#the-daemon-log) as it grows: the last 200 lines, in your local time; **Show older lines** adds more. **Keep up to** sets how large it may grow (1, 5 or 20 MB, for every workspace), **Open log file** opens it in your default app, and **Clear log** empties it, after asking.
 
+## About and feedback
+
+**About…** in the gear menu shows the versions of the app and the daemon and your operating system, with links to this documentation, the source code and the license. **Copy details** copies the versions, to paste into a bug report.
+
+**Feedback** opens the [issues page on GitHub](https://github.com/lazjedi/thymbra/issues) in your browser: report a problem or suggest something there.
+
 ## App settings
 
-The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…**, **Notifications…**, **Approvals…** and **Daemon…**.
+The app follows the OS's light or dark theme; the toggle in the top bar cycles system, light and dark. The gear menu has **Keep running in the tray**, **Plugins…**, **Secrets…**, **Notifications…**, **Approvals…** and **Daemon…**, then **About…** and **Feedback**.
 
 The app keeps its own settings in `ui.toml` in the [user config folder](/thymbra/reference/workspace/#user-settings):
 
