@@ -1,0 +1,12 @@
+/* The About page (docs/spec/ui.md, About). Its facts are a `.kv` list
+   (run.css), its links rows like the recent workspaces (base.css). */
+
+.about-card { margin-top: 24px; padding: 20px; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); }
+.about-card .brand span { display: inline; }
+.about-card > p { margin: 6px 0 16px; }
+.about-card .kv { margin-bottom: 18px; font-size: 14px; }
+.about-links { list-style: none; margin: 16px 0 0; padding: 0; border-radius: var(--md-sys-shape-corner-large-increased); background: var(--md-sys-color-surface-container-low); overflow: hidden; }
+.about-links .row-btn { padding: 14px 20px; border-radius: 0; }
+.about-links .row-btn:focus-visible { outline-offset: -3px; }
+.about-links li + li { box-shadow: inset 0 1px 0 var(--md-sys-color-outline-variant); }
+.about-links .icon:last-child { font-size: 18px; }

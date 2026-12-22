@@ -107,7 +107,7 @@ header > .hint { margin-top: 16px; }
 .meta .m-text.mono { font-size: 11.5px; }
 .exec { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; border-radius: 6px; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .exec .icon { font-size: 14px; }
-.tag { white-space: nowrap; }
+.meta .tag { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .tag code { font-size: 11.5px; }
 .time { font-family: "Roboto Mono", ui-monospace, monospace; font-size: 12px; font-weight: 500; color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
 .chev { color: var(--md-sys-color-on-surface-variant); transition: transform var(--spring-default-spatial-dur) var(--spring-default-spatial); }
@@ -120,13 +120,13 @@ header > .hint { margin-top: 16px; }
 
 /* Step states (ADR-010) */
 .step[data-state="pending"] .badge, .step[data-state="notrun"] .badge { box-shadow: inset 0 0 0 2px var(--md-sys-color-outline-variant); }
-.step[data-state="pending"] .head, .step[data-state="notrun"] .head { opacity: .6; }
+.step[data-state="pending"] .head, .step[data-state="notrun"] .head { opacity: .8; }
 .step[data-state="running"] .badge { color: var(--md-sys-color-primary); }
 .step[data-state="succeeded"] .badge { background: var(--tb-color-success-container); color: var(--tb-color-on-success-container); }
 .step[data-state="failed"] .badge { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .step[data-state="failed"] .body { background: color-mix(in srgb, var(--md-sys-color-error-container) 45%, transparent); }
 .step[data-state="skipped"] .badge, .step[data-state="cancelled"] .badge { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.step[data-state="skipped"] .head { opacity: .72; }
+.step[data-state="skipped"] .head { opacity: .8; }
 .step[data-state="waiting"] .badge { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
 .step[data-state="waiting"] .badge::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--tb-color-attention); animation: pulse 2.2s ease-out infinite; }
 .step[data-state="waiting"] .body { background: var(--tb-color-attention-container); color: var(--tb-color-on-attention-container); }
@@ -192,6 +192,8 @@ details.more[open] .card { margin-top: 8px; background: var(--md-sys-color-surfa
 @media (max-width: 760px) {
   .step { grid-template-columns: 34px minmax(0, 1fr); column-gap: 6px; }
   .head { padding-left: 12px; }
+  /* A condition or approval that does not fit goes under the executor. */
+  .meta:has(.tag) { flex-wrap: wrap; row-gap: 2px; }
   .panel-in { padding: 4px 12px 14px; }
   .call { grid-template-columns: 20px minmax(0, 1fr) auto; }
   .call code { grid-column: 2 / -1; grid-row: 2; }

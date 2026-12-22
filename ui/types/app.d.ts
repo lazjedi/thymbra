@@ -6,6 +6,9 @@
 
 type Theme = "system" | "light" | "dark";
 
+/** The pages the app opens in the browser (`Link`). */
+type AppLink = "guide" | "docs" | "source" | "issues" | "license";
+
 /** A folder as the app sees it (`workspace.rs`). */
 interface WorkspaceInfo {
   root: string;

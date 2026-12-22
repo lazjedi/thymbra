@@ -21,7 +21,7 @@ https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,100..1000&
 Icons: a new icon must be added to `icon_names`, which must stay sorted:
 
 ```
-https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..24,400..700,0..1,0&icon_names=add,arrow_back,block,check,close,cloud_off,commit,contrast,create_new_folder,dark_mode,delete,description,dns,error,event,expand_more,extension,folder,folder_off,folder_open,front_hand,history,hourglass_top,info,key,language,light_mode,menu,note_add,notifications,open_in_new,pending,person,play_arrow,refresh,restart_alt,schedule,settings,skip_next,smart_toy,stop,sync_problem,terminal,verified_user,visibility,visibility_off,warning&display=block
+https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..24,400..700,0..1,0&icon_names=add,arrow_back,block,check,close,cloud_off,code,commit,content_copy,contrast,create_new_folder,dark_mode,delete,description,dns,error,event,expand_more,extension,feedback,folder,folder_off,folder_open,front_hand,history,hourglass_top,info,key,language,light_mode,menu,menu_book,note_add,notifications,open_in_new,pending,person,play_arrow,refresh,restart_alt,schedule,settings,skip_next,smart_toy,stop,sync_problem,terminal,verified_user,visibility,visibility_off,warning&display=block
 ```
 
 An icon that is not in the file shows as its name in letters.
