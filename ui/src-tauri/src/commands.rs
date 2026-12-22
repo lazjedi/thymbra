@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -23,9 +23,31 @@ use crate::daemon::{self, Connection, Problem};
 use crate::tray::{self, Close, TrayView};
 use crate::workspace::{self, WorkspaceInfo};
 
-/// "How to write a procedure" (`docs/spec/ui.md`, *Window*): the guide's
-/// page on the documentation site.
-const GUIDE_URL: &str = "https://lazjedi.github.io/thymbra/guides/writing-procedures/";
+/// The pages the app may open in the browser. JavaScript names one of them
+/// and never passes a URL.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Link {
+    /// "How to write a procedure" (`docs/spec/ui.md`, *Window*).
+    Guide,
+    Docs,
+    Source,
+    /// "Feedback": the repository's issues.
+    Issues,
+    License,
+}
+
+impl Link {
+    fn url(self) -> &'static str {
+        match self {
+            Link::Guide => "https://lazjedi.github.io/thymbra/guides/writing-procedures/",
+            Link::Docs => "https://lazjedi.github.io/thymbra/",
+            Link::Source => "https://github.com/lazjedi/thymbra",
+            Link::Issues => "https://github.com/lazjedi/thymbra/issues",
+            Link::License => "https://github.com/lazjedi/thymbra/blob/main/LICENSE",
+        }
+    }
+}
 
 /// What the commands share.
 #[derive(Debug)]
@@ -575,12 +597,49 @@ fn events_arg(events: &[String]) -> String {
     }
 }
 
-/// Opens the guide to writing procedures in the browser.
+/// Opens one of the app's links in the browser.
 #[tauri::command]
-pub async fn open_guide(app: AppHandle) -> Result<(), String> {
+pub async fn open_link(link: Link, app: AppHandle) -> Result<(), String> {
     app.opener()
-        .open_url(GUIDE_URL, None::<&str>)
+        .open_url(link.url(), None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// The operating system for the About page, such as
+/// `Windows 11 (10.0.26200) · x64`.
+#[tauri::command]
+pub async fn system_name() -> String {
+    let info = os_info::get();
+    let version = info.version().to_string();
+    describe_system(
+        info.edition(),
+        &info.os_type().to_string(),
+        &version,
+        std::env::consts::ARCH,
+    )
+}
+
+/// Windows has an edition ("Windows 11 CoreSingleLanguage"), of which the
+/// name up to its number is enough, and a build; the others have a name and
+/// a version.
+fn describe_system(edition: Option<&str>, name: &str, version: &str, arch: &str) -> String {
+    let arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "ARM64",
+        other => other,
+    };
+    match edition {
+        Some(edition) => {
+            let words: Vec<&str> = edition.split(' ').collect();
+            let end = words
+                .iter()
+                .position(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+                .map_or(words.len(), |i| i + 1);
+            format!("{} ({version}) · {arch}", words[..end].join(" "))
+        }
+        None if version == "Unknown" => format!("{name} · {arch}"),
+        None => format!("{name} {version} · {arch}"),
+    }
 }
 
 /// What the tray shows. Once it has a menu, with "Quit", closing the window
@@ -634,6 +693,34 @@ mod tests {
             log_args(700, Some("12.0.0".into())),
             ["log", "--json", "-n", "700", "--after", "12.0.0"].map(OsString::from)
         );
+    }
+
+    #[test]
+    fn the_system_is_named_with_its_version_and_architecture() {
+        assert_eq!(
+            describe_system(
+                Some("Windows 11 CoreSingleLanguage"),
+                "Windows",
+                "10.0.26200",
+                "x86_64"
+            ),
+            "Windows 11 (10.0.26200) · x64"
+        );
+        assert_eq!(
+            describe_system(None, "Ubuntu", "24.4.0", "aarch64"),
+            "Ubuntu 24.4.0 · ARM64"
+        );
+        assert_eq!(
+            describe_system(None, "Linux", "Unknown", "riscv64"),
+            "Linux · riscv64"
+        );
+    }
+
+    #[test]
+    fn a_link_is_named_and_never_a_url() {
+        let link: Link = serde_json::from_str("\"issues\"").unwrap();
+        assert_eq!(link.url(), "https://github.com/lazjedi/thymbra/issues");
+        assert!(serde_json::from_str::<Link>("\"https://example.com\"").is_err());
     }
 
     #[test]

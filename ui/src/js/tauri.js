@@ -132,8 +132,11 @@ export const daemonLogKeep = (mb) => invoke("daemon_log_keep", { mb });
 /** Empties the log and removes its older file (`daemon log --clear`). @returns {Promise<void>} */
 export const daemonLogClear = () => invoke("daemon_log_clear");
 
-/** The guide to writing procedures, in the browser. @returns {Promise<void>} */
-export const openGuide = () => invoke("open_guide");
+/** Opens one of the app's links in the browser. @param {AppLink} link @returns {Promise<void>} */
+export const openLink = (link) => invoke("open_link", { link });
+
+/** The operating system, such as "Windows 11 (10.0.26200) · x64". @returns {Promise<string>} */
+export const systemName = () => invoke("system_name");
 
 /** What the tray shows. @param {import("./tray.js").TrayView} view @returns {Promise<void>} */
 export const setTray = (view) => invoke("set_tray", { view });

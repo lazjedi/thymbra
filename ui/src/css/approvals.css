@@ -4,7 +4,7 @@
 .approvals .lede { margin: 10px 0 0; max-width: 68ch; color: var(--md-sys-color-on-surface-variant); }
 .approvals .sec-note { margin: -4px 0 10px; font-size: 13px; }
 .approvals .secret { grid-template-columns: 24px minmax(0, 1fr) auto; }
-.approvals .unused > .icon, .approvals .unused .l1 { opacity: .7; }
+.approvals .unused > .icon, .approvals .unused .l1 { opacity: .8; }
 .approvals .link { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
 .approvals .link:hover { text-decoration: underline; }
 .plan-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }

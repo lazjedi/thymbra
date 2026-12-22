@@ -37,6 +37,7 @@ import {
 import { paintPlugins, revealPlugin } from "./plugins.js";
 import { paintSecrets } from "./secrets.js";
 import { paintNotifications } from "./notifications.js";
+import { paintAbout } from "./about.js";
 import { paintDaemonPage } from "./daemon.js";
 import { LogView } from "./daemonlog.js";
 import { LogState, MORE_LINES, POLL_MS } from "../daemonlog.js";
@@ -127,6 +128,8 @@ export class Shell {
     this.pluginToggles = new Map();
     /** @type {string | null} a plugin card to scroll to when the page has it */
     this.reveal = null;
+    /** @type {string | null} the operating system for the About page, asked for when it first opens */
+    this.system = null;
     /** @type {SecretList | null} the user's secrets by name, `null` until the daemon answers */
     this.secretList = null;
     /** @type {string | null} why `GET /secrets` failed */
@@ -281,6 +284,7 @@ export class Shell {
         } else if (view.state === "retrying" && this.selected?.kind === "daemon") {
           this.loadDaemonPage();
         }
+        if (this.selected?.kind === "about") this.paintDetail();
         this.paintDaemon();
         this.paintBars();
       },
@@ -710,6 +714,28 @@ export class Shell {
     };
     if (p.in_use) forgetPlanDialog(p, forget);
     else forget().catch((e) => snack(messageOf(e)));
+  }
+
+  /** The About page (docs/spec/ui.md, About). */
+  openAbout() {
+    this.drawer(false);
+    this.selected = { kind: "about" };
+    this.runView = null;
+    this.paintSidebar();
+    this.paintDetail();
+    if (this.system !== null) return;
+    rust
+      .systemName()
+      .then((name) => {
+        this.system = name;
+        if (this.selected?.kind === "about") this.paintDetail();
+      })
+      .catch((e) => snack(messageOf(e)));
+  }
+
+  /** Opens a page in the browser. @param {AppLink} link */
+  openLink(link) {
+    rust.openLink(link).catch((e) => snack(messageOf(e)));
   }
 
   /** The Daemon page (docs/spec/ui.md, Daemon page); it asks the CLI each time it opens. */
@@ -1241,7 +1267,8 @@ export class Shell {
   /**
    * The settings menu (docs/spec/ui.md, App settings): "Keep running in
    * the tray", off on a desktop without a tray, "Plugins…", "Secrets…",
-   * "Notifications…", "Approvals…" and "Daemon…".
+   * "Notifications…", "Approvals…" and "Daemon…"; then "About…" and
+   * "Feedback", which opens the repository's issues in the browser.
    * @param {HTMLElement} anchor
    */
   settingsMenu(anchor) {
@@ -1322,6 +1349,28 @@ export class Shell {
             { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openDaemonPage()) },
             icon("dns"),
             h("span", { class: "txt" }, t("settings.daemon")),
+          ),
+        ),
+        h("li", { class: "menu-sep", role: "separator" }),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", onclick: () => (closeMenu(), this.openAbout()) },
+            icon("info"),
+            h("span", { class: "txt" }, t("settings.about")),
+          ),
+        ),
+        h(
+          "li",
+          { role: "none" },
+          h(
+            "button",
+            { class: "menu-item", role: "menuitem", title: t("settings.feedback_title"), onclick: () => (closeMenu(), this.openLink("issues")) },
+            icon("feedback"),
+            h("span", { class: "txt" }, t("settings.feedback")),
+            icon("open_in_new"),
           ),
         ),
       ),
@@ -1437,6 +1486,7 @@ export class Shell {
     if (this.selected?.kind === "daemon") return this.paintDaemonPage(detail);
     if (this.selected?.kind === "history") return this.paintHistory(detail);
     if (this.selected?.kind === "approvals") return this.paintApprovals(detail);
+    if (this.selected?.kind === "about") return this.paintAbout(detail);
     const p = this.selectedProcedure();
     if (!p) {
       detail.replaceChildren(
@@ -1572,6 +1622,22 @@ export class Shell {
   }
 
   /** @param {HTMLElement} detail */
+  paintAbout(detail) {
+    const v = this.view;
+    paintAbout(detail, {
+      app: this.appVersion,
+      daemon: v.state === "connected" ? v.conn.version : null,
+      system: this.system,
+      copy: (text) =>
+        navigator.clipboard
+          .writeText(text)
+          .then(() => snack(t("about.copied")))
+          .catch((e) => snack(messageOf(e))),
+      open: (link) => this.openLink(link),
+    });
+  }
+
+  /** @param {HTMLElement} detail */
   paintDaemonPage(detail) {
     paintDaemonPage(detail, {
       report: this.daemonReport,
@@ -1604,7 +1670,7 @@ export class Shell {
         ),
         h(
           "button",
-          { class: "btn text", onclick: () => rust.openGuide().catch((e) => snack(messageOf(e))) },
+          { class: "btn text", onclick: () => rust.openLink("guide").catch((e) => snack(messageOf(e))) },
           icon("open_in_new"),
           t("action.guide"),
         ),

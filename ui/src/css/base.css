@@ -30,6 +30,24 @@ code, .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, C
 .icon.fill { font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 20; }
 .icon.bold { font-variation-settings: "FILL" 0, "wght" 650, "GRAD" 0, "opsz" 20; }
 
+/*
+  Scrollbars: thin, without a track, and shown only while the pointer is over
+  the part that scrolls. The thumb is 6px inside a 12px bar, so that it is
+  easy to grab. (`scrollbar-width` keeps Windows' arrows.) The color comes
+  from a variable on the scrolling element: Chromium does not paint the thumb
+  again when only a rule such as `:hover::-webkit-scrollbar-thumb` changes.
+*/
+.sidebar, .detail, .menu, .log, .dialog-body, dialog, body { --thumb: transparent; }
+.sidebar:hover, .detail:hover, .menu:hover, .log:hover, .dialog-body:hover, dialog:hover, body:hover { --thumb: var(--md-sys-color-outline); }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb { min-height: 36px; border: 3px solid transparent; border-radius: 6px; background: var(--thumb) content-box; }
+::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--md-sys-color-on-surface-variant); }
+/* The bar stops before the round corners. */
+.detail::-webkit-scrollbar-track, dialog::-webkit-scrollbar-track { margin: 22px 0; }
+.menu::-webkit-scrollbar-track, .log::-webkit-scrollbar-track { margin: 10px; }
+
 /* ---------- App frame ---------- */
 .app { display: grid; grid-template-columns: 304px minmax(0, 1fr); grid-template-rows: 64px auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; min-width: 0; }
@@ -282,6 +300,10 @@ dialog .actions { justify-content: flex-end; margin-top: 24px; }
   .daemon .label, .ws .path { display: none; }
   h1 { font-size: 24px; line-height: 32px; }
   .screen-card { padding: 28px 20px 20px; }
+}
+/* The settings menu fits the smallest window. */
+@media (max-height: 560px) {
+  .menu-item { min-height: 38px; }
 }
 @media (max-width: 440px) {
   .brand span { display: none; }

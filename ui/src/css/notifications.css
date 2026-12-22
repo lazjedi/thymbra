@@ -9,7 +9,7 @@
 .notify-row.event { padding-left: 40px; }
 .notify-row.event .l1 { font-weight: 400; }
 .notify-row .switch:disabled { opacity: .5; cursor: default; }
-.notify-row.faded label { opacity: .5; cursor: default; }
+.notify-row.faded label { opacity: .7; cursor: default; }
 .notifications .always { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; max-width: 68ch; }
 .notifications .always .icon { font-size: 18px; }
 .test-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
